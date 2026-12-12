@@ -60,6 +60,8 @@ cargo build --release          # needs Rust (MSVC) and the Windows SDK
 .\target\release\loomwm.exe
 ```
 
+Launching `loomwm.exe` again while it runs (Start menu, Raycast, Win+R) opens its settings.
+
 Run `loomwm --dry-run` to preview the default layout on the primary monitor without moving anything.
 
 | Flag | Meaning |

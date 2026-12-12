@@ -133,6 +133,10 @@ const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(windows)]
 fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    // Launching loomwm again (Start menu, Raycast…) while it runs opens its settings instead.
+    if !options.dry_run && open_running_settings() {
+        return Ok(());
+    }
     let (config, path, notice) = startup::config(options.config, options.dry_run)?;
     if options.dry_run {
         return dry_run(config.layout, out);
@@ -164,6 +168,25 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
     run_bar(&daemon, bar, with_bar, open_welcome, path);
     daemon.join()?;
     Ok(())
+}
+
+/// Asks a running daemon to show its settings; `false` when no daemon answers.
+#[cfg(windows)]
+fn open_running_settings() -> bool {
+    use std::io::{BufRead, BufReader};
+
+    let Ok(mut pipe) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(loom_win32::protocol::PIPE_PATH)
+    else {
+        return false;
+    };
+    if pipe.write_all(b"{\"command\":\"settings\"}\n").is_err() {
+        return false;
+    }
+    let mut reply = String::new();
+    BufReader::new(pipe).read_line(&mut reply).is_ok() && reply.contains("\"ok\":true")
 }
 
 /// Runs the GPUI bar on this thread until the daemon stops publishing updates.

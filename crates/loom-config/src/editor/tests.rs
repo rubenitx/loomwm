@@ -355,3 +355,20 @@ fn hex_colors_normalize_to_lowercase_rrggbb() {
         assert_eq!(normalize_hex_rgb(input).as_deref(), expected, "{input:?}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn saving_through_a_symlink_updates_the_target_and_keeps_the_link() {
+    let scratch = Scratch::new();
+    let target = scratch.file("[layout]\ngap = 4\n");
+    let link = target.with_file_name("link.toml");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    ConfigEditor::update_file(&link, &[ConfigEdit::LayoutGap(9)]).unwrap();
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(fs::read_to_string(&target).unwrap().contains("gap = 9"));
+}

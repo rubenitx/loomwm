@@ -194,6 +194,10 @@ impl ConfigEditor {
 }
 
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    // Write the file a symlink points at, so dotfile-managed links survive the rename.
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = resolved.as_path();
+    let permissions = fs::metadata(path).map(|meta| meta.permissions()).ok();
     let name = path.file_name().map_or_else(
         || "config.toml".into(),
         |name| name.to_string_lossy().into_owned(),
@@ -204,6 +208,9 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         drop(file);
+        if let Some(permissions) = permissions {
+            fs::set_permissions(&temporary, permissions)?;
+        }
         fs::rename(&temporary, path)
     })();
     if result.is_err() {

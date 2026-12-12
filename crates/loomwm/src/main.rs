@@ -8,6 +8,7 @@ use std::{
 
 use loom_core::{LayoutSettings, Strip};
 
+mod autostart;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod bar_link;
 #[cfg(test)]
@@ -15,7 +16,7 @@ mod cli_tests;
 #[cfg(windows)]
 mod startup;
 
-const USAGE: &str = "usage: loomwm [--config <path>] [--no-bar] [--dry-run] [--version] [--help]";
+const USAGE: &str = "usage: loomwm [--config <path>] [--no-bar] [--dry-run] [--version] [--help]\n       loomwm autostart enable [--config <path>]\n       loomwm autostart disable|status";
 
 #[derive(Default)]
 struct Options {
@@ -26,6 +27,7 @@ struct Options {
 
 enum Action {
     Run(Options),
+    Autostart(autostart::Action, Option<PathBuf>),
     Help,
     Version,
 }
@@ -35,20 +37,58 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => {
-                let value = args
-                    .next()
-                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
-                    .ok_or("--config needs a path")?;
-                options.config = Some(value.into());
+                options.config = Some(config_path(&mut args)?);
             }
             "--no-bar" => options.no_bar = true,
             "--dry-run" => options.dry_run = true,
             "-h" | "--help" => return Ok(Action::Help),
             "--version" => return Ok(Action::Version),
+            "autostart" if !options.no_bar && !options.dry_run => {
+                return parse_autostart(args, options.config);
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
     Ok(Action::Run(options))
+}
+
+fn config_path(args: &mut impl Iterator<Item = String>) -> Result<PathBuf, String> {
+    args.next()
+        .filter(|v| !v.is_empty() && !v.starts_with("--"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "--config needs a path".into())
+}
+
+fn parse_autostart(
+    mut args: impl Iterator<Item = String>,
+    mut config: Option<PathBuf>,
+) -> Result<Action, String> {
+    use autostart::Action::*;
+
+    let action = match args.next().as_deref() {
+        Some("enable") => Enable,
+        Some("disable") => Disable,
+        Some("status") => Status,
+        Some("-h" | "--help") => return Ok(Action::Help),
+        Some(other) => return Err(format!("unknown autostart operation: {other}")),
+        None => return Err("autostart needs enable, disable or status".into()),
+    };
+    if let Some(arg) = args.next() {
+        if matches!(arg.as_str(), "-h" | "--help") {
+            return Ok(Action::Help);
+        }
+        if arg != "--config" || action != Enable {
+            return Err(format!("unknown argument: {arg}"));
+        }
+        config = Some(config_path(&mut args)?);
+    }
+    if let Some(arg) = args.next() {
+        return Err(format!("unknown argument: {arg}"));
+    }
+    if action != Enable && config.is_some() {
+        return Err("--config is only supported with autostart enable".into());
+    }
+    Ok(Action::Autostart(action, config))
 }
 
 fn dry_run(
@@ -150,6 +190,9 @@ fn execute(args: impl Iterator<Item = String>, out: &mut impl Write, err: &mut i
             writeln!(out, "loomwm {}", env!("CARGO_PKG_VERSION")).map_err(Into::into)
         }
         Action::Run(options) => run(options, out),
+        Action::Autostart(action, config) => autostart::run(action, config.as_deref())
+            .and_then(|message| writeln!(out, "{message}"))
+            .map_err(Into::into),
     };
     if let Err(error) = result {
         let _ = writeln!(err, "loomwm: {error}");

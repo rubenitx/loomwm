@@ -120,6 +120,8 @@ impl Drop for InputLayer {
                 Instant::now() + Duration::from_millis(250),
                 "input hook",
             );
+            // If the hook thread did not stop in time, still lift any remapped key it holds down.
+            release_held_after_panic();
         }
     }
 }

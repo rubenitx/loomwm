@@ -1,0 +1,353 @@
+//! Comment-preserving edits of `config.toml`, validated before anything is written.
+
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+use loom_core::{Command, LayoutKind};
+use toml_edit::{DocumentMut, Item, Table, Value};
+
+use crate::{
+    Binding, Config, Error, Hotkey, RemapKey, TaskbarStyle, default_bindings, normalize_hex_rgb,
+};
+
+/// A boolean setting of the `[bar]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarToggle {
+    Enabled,
+    ShowLabels,
+    HideEmptyWorkspaces,
+    ShowClock,
+    ShowFocusedTitle,
+    ShowStats,
+}
+
+impl BarToggle {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Enabled => "enabled",
+            Self::ShowLabels => "show_labels",
+            Self::HideEmptyWorkspaces => "hide_empty_workspaces",
+            Self::ShowClock => "show_clock",
+            Self::ShowFocusedTitle => "show_focused_title",
+            Self::ShowStats => "show_stats",
+        }
+    }
+}
+
+/// One typed change to the configuration file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigEdit {
+    /// `[bar] accent`, as `#rrggbb`.
+    Accent(String),
+    /// `[border] color`, as `#rrggbb`.
+    BorderColor(String),
+    BorderEnabled(bool),
+    Bar(BarToggle, bool),
+    LayoutDefault(LayoutKind),
+    LayoutGap(i32),
+    AnimationsEnabled(bool),
+    DimEnabled(bool),
+    DoubleTapMs(u32),
+    InvertWheel(bool),
+    InvertHorizontalWheel(bool),
+    /// `[input.remap] from = to`; both are key names such as `capslock` or `ctrl`.
+    SetRemap {
+        from: String,
+        to: String,
+    },
+    ClearRemap(String),
+    TaskbarStyle(TaskbarStyle),
+    /// `[taskbar] color`, as `#rrggbb` or `#rrggbbaa`.
+    TaskbarColor(String),
+    TaskbarHide(bool),
+    /// Binds `hotkey` to `command`, replacing whatever the hotkey ran before.
+    SetKeybinding {
+        hotkey: Hotkey,
+        command: Command,
+    },
+    UnsetKeybinding(Hotkey),
+    WelcomeDone(bool),
+    /// Applied in order; the file only changes if the final result is valid.
+    Batch(Vec<ConfigEdit>),
+}
+
+/// The command already bound to `hotkey`, if any.
+pub fn bound_command(bindings: &[Binding], hotkey: Hotkey) -> Option<&Command> {
+    bindings
+        .iter()
+        .find(|binding| binding.hotkey == hotkey)
+        .map(|binding| &binding.command)
+}
+
+impl Config {
+    /// Applies `edit` to the parsed configuration, mirroring what [`ConfigEditor`] writes to
+    /// the file, so a UI can preview a change before the daemon reloads.
+    pub fn apply_edit(&mut self, edit: &ConfigEdit) {
+        use ConfigEdit::*;
+        match edit {
+            Accent(color) => self.bar.accent = normalize_hex_rgb(color).unwrap_or_default(),
+            BorderColor(color) => self.border.color = normalize_hex_rgb(color).unwrap_or_default(),
+            BorderEnabled(on) => self.border.enabled = *on,
+            Bar(toggle, on) => match toggle {
+                BarToggle::Enabled => self.bar.enabled = *on,
+                BarToggle::ShowLabels => self.bar.show_labels = *on,
+                BarToggle::HideEmptyWorkspaces => self.bar.hide_empty_workspaces = *on,
+                BarToggle::ShowClock => self.bar.show_clock = *on,
+                BarToggle::ShowFocusedTitle => self.bar.show_focused_title = *on,
+                BarToggle::ShowStats => self.bar.show_stats = *on,
+            },
+            LayoutDefault(kind) => self.layout.default_layout = *kind,
+            LayoutGap(gap) => self.layout.gap = *gap,
+            AnimationsEnabled(on) => self.animations.enabled = *on,
+            DimEnabled(on) => self.dim.enabled = *on,
+            DoubleTapMs(ms) => self.input.double_tap_ms = *ms,
+            InvertWheel(on) => self.input.invert_wheel = *on,
+            InvertHorizontalWheel(on) => self.input.invert_horizontal_wheel = *on,
+            SetRemap { from, to } => {
+                if let (Ok(from), Ok(to)) = (from.parse::<RemapKey>(), to.parse::<RemapKey>()) {
+                    self.input.remap.retain(|remap| remap.from != from);
+                    self.input.remap.push(crate::Remap { from, to });
+                }
+            }
+            ClearRemap(from) => {
+                if let Ok(from) = from.parse::<RemapKey>() {
+                    self.input.remap.retain(|remap| remap.from != from);
+                }
+            }
+            TaskbarStyle(style) => self.taskbar.style = *style,
+            TaskbarColor(color) => self.taskbar.color = color.trim().to_owned(),
+            TaskbarHide(on) => self.taskbar.hide = *on,
+            SetKeybinding { hotkey, command } => {
+                let name = self
+                    .keybindings
+                    .iter()
+                    .find(|binding| binding.hotkey == *hotkey)
+                    .map_or_else(|| hotkey.to_string(), |binding| binding.name.clone());
+                self.keybindings.retain(|binding| binding.hotkey != *hotkey);
+                self.keybindings.push(Binding {
+                    name,
+                    hotkey: *hotkey,
+                    command: command.clone(),
+                });
+                self.keybindings.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+            UnsetKeybinding(hotkey) => self.keybindings.retain(|binding| binding.hotkey != *hotkey),
+            WelcomeDone(done) => self.welcome.done = *done,
+            Batch(edits) => edits.iter().for_each(|edit| self.apply_edit(edit)),
+        }
+    }
+}
+
+/// An in-memory `config.toml` that keeps its comments and formatting across edits.
+#[derive(Debug, Clone)]
+pub struct ConfigEditor {
+    doc: DocumentMut,
+}
+
+impl ConfigEditor {
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        text.parse::<DocumentMut>()
+            .map(|doc| Self { doc })
+            .map_err(|error| Error(error.to_string()))
+    }
+
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref();
+        let text = fs::read_to_string(path)
+            .map_err(|error| Error(format!("{}: {error}", path.display())))?;
+        Self::parse(&text).map_err(|error| Error(format!("{}: {error}", path.display())))
+    }
+
+    /// Applies `edit`. A result that [`Config::from_str`] would reject is an error and leaves
+    /// the document unchanged.
+    pub fn apply(&mut self, edit: &ConfigEdit) -> Result<(), Error> {
+        let mut doc = self.doc.clone();
+        apply(&mut doc, edit)?;
+        Config::from_str(&doc.to_string())?;
+        self.doc = doc;
+        Ok(())
+    }
+
+    pub fn text(&self) -> String {
+        self.doc.to_string()
+    }
+
+    /// Writes the document next to `path` and renames it over the original, so a crash never
+    /// leaves a half-written configuration.
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), Error> {
+        let path = path.as_ref();
+        write_atomic(path, &self.text())
+            .map_err(|error| Error(format!("{}: {error}", path.display())))
+    }
+
+    /// Opens `path`, applies every edit and saves; nothing is written unless all of them are valid.
+    pub fn update_file(path: impl AsRef<Path>, edits: &[ConfigEdit]) -> Result<(), Error> {
+        let path = path.as_ref();
+        let mut editor = Self::open(path)?;
+        edits.iter().try_for_each(|edit| editor.apply(edit))?;
+        editor.save(path)
+    }
+}
+
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().map_or_else(
+        || "config.toml".into(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let temporary: PathBuf = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn color(input: &str) -> Result<String, Error> {
+    normalize_hex_rgb(input)
+        .ok_or_else(|| Error(format!("invalid color {input:?}: expected #RRGGBB")))
+}
+
+fn apply(doc: &mut DocumentMut, edit: &ConfigEdit) -> Result<(), Error> {
+    use ConfigEdit::*;
+    if let Batch(edits) = edit {
+        return edits.iter().try_for_each(|edit| apply(doc, edit));
+    }
+    let root = doc.as_table_mut();
+    match edit {
+        Accent(value) => set(table(root, "bar")?, "accent", color(value)?.into()),
+        BorderColor(value) => set(table(root, "border")?, "color", color(value)?.into()),
+        BorderEnabled(on) => set(table(root, "border")?, "enabled", (*on).into()),
+        Bar(toggle, on) => set(table(root, "bar")?, toggle.key(), (*on).into()),
+        LayoutDefault(kind) => set(
+            table(root, "layout")?,
+            "default",
+            match kind {
+                LayoutKind::Niri => "niri",
+                LayoutKind::Dwindle => "dwindle",
+            }
+            .into(),
+        ),
+        LayoutGap(gap) => {
+            if !(0..=200).contains(gap) {
+                return Err(Error(format!(
+                    "invalid layout.gap: {gap} (expected 0..=200)"
+                )));
+            }
+            set(table(root, "layout")?, "gap", i64::from(*gap).into());
+        }
+        AnimationsEnabled(on) => set(table(root, "animations")?, "enabled", (*on).into()),
+        DimEnabled(on) => set(table(root, "dim")?, "enabled", (*on).into()),
+        DoubleTapMs(ms) => set(
+            table(root, "input")?,
+            "double_tap_ms",
+            i64::from(*ms).into(),
+        ),
+        InvertWheel(on) => set(table(root, "input")?, "invert_wheel", (*on).into()),
+        InvertHorizontalWheel(on) => {
+            set(
+                table(root, "input")?,
+                "invert_horizontal_wheel",
+                (*on).into(),
+            );
+        }
+        SetRemap { from, to } => {
+            let remap = table(table(root, "input")?, "remap")?;
+            let key = find_key(remap, from, |name| name.parse::<RemapKey>().ok());
+            set(
+                remap,
+                &key.unwrap_or_else(|| from.to_ascii_lowercase()),
+                to.to_ascii_lowercase().into(),
+            );
+        }
+        ClearRemap(from) => {
+            let remap = table(table(root, "input")?, "remap")?;
+            if let Some(key) = find_key(remap, from, |name| name.parse::<RemapKey>().ok()) {
+                remap.remove(&key);
+            }
+        }
+        TaskbarStyle(style) => set(table(root, "taskbar")?, "style", style.as_str().into()),
+        TaskbarColor(value) => set(table(root, "taskbar")?, "color", value.trim().into()),
+        TaskbarHide(on) => set(table(root, "taskbar")?, "hide", (*on).into()),
+        SetKeybinding { hotkey, command } => {
+            let bindings = keybindings(root)?;
+            let key = find_key(bindings, &hotkey.to_string(), |name| {
+                name.parse::<Hotkey>().ok()
+            })
+            .unwrap_or_else(|| hotkey.to_string());
+            set(bindings, &key, command.to_string().into());
+        }
+        UnsetKeybinding(hotkey) => {
+            let bindings = keybindings(root)?;
+            while let Some(key) = find_key(bindings, &hotkey.to_string(), |name| {
+                name.parse::<Hotkey>().ok()
+            }) {
+                bindings.remove(&key);
+            }
+        }
+        WelcomeDone(done) => set(table(root, "welcome")?, "done", (*done).into()),
+        Batch(_) => unreachable!("handled above"),
+    }
+    Ok(())
+}
+
+/// The sub-table `key`, created when missing.
+fn table<'a>(parent: &'a mut Table, key: &str) -> Result<&'a mut Table, Error> {
+    parent
+        .entry(key)
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| Error(format!("[{key}] must be a regular table to be edited")))
+}
+
+/// `[keybindings]`. When the file omits it the defaults apply, so they are written out first:
+/// a single new entry must not silently discard every other shortcut.
+fn keybindings(root: &mut Table) -> Result<&mut Table, Error> {
+    if !root.contains_key("keybindings") {
+        let mut defaults = Table::new();
+        for binding in default_bindings() {
+            defaults.insert(
+                &binding.name,
+                Item::Value(binding.command.to_string().into()),
+            );
+        }
+        root.insert("keybindings", Item::Table(defaults));
+    }
+    table(root, "keybindings")
+}
+
+/// The spelling in `table` of the key that `wanted` also names, comparing parsed meanings.
+fn find_key<T: PartialEq>(
+    table: &Table,
+    wanted: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<String> {
+    let wanted = parse(wanted)?;
+    table
+        .iter()
+        .map(|(key, _)| key)
+        .find(|key| parse(key).is_some_and(|parsed| parsed == wanted))
+        .map(str::to_owned)
+}
+
+/// Sets `key`, keeping the surrounding whitespace and trailing comment of an existing value.
+fn set(table: &mut Table, key: &str, mut value: Value) {
+    if let Some(Item::Value(old)) = table.get_mut(key) {
+        *value.decor_mut() = old.decor().clone();
+        *old = value;
+    } else {
+        table.insert(key, Item::Value(value));
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -34,6 +34,9 @@ invert_horizontal_wheel = false
 # "capslock" = "ctrl"
 # "rctrl" = "f13"
 
+[welcome]
+done = false # the first-run tour sets this to true
+
 [dim]
 enabled = false
 strength = 0.05

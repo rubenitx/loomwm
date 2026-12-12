@@ -11,6 +11,7 @@ authors.workspace = true
 loom-core = { workspace = true, features = ["serde"] }
 serde.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 
 [lints]
 workspace = true

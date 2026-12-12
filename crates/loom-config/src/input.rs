@@ -68,6 +68,31 @@ pub enum RemapKey {
     NumLock,
 }
 
+impl RemapKey {
+    /// The name the configuration file uses for this key.
+    pub fn name(self) -> String {
+        match self {
+            Self::Key(key) => key.name(),
+            Self::CapsLock => "capslock".into(),
+            Self::LCtrl => "lctrl".into(),
+            Self::RCtrl => "rctrl".into(),
+            Self::LAlt => "lalt".into(),
+            Self::RAlt => "ralt".into(),
+            Self::LShift => "lshift".into(),
+            Self::RShift => "rshift".into(),
+            Self::LWin => "lwin".into(),
+            Self::RWin => "rwin".into(),
+            Self::Apps => "apps".into(),
+            Self::Insert => "insert".into(),
+            Self::Delete => "delete".into(),
+            Self::PrintScreen => "printscreen".into(),
+            Self::ScrollLock => "scrolllock".into(),
+            Self::Pause => "pause".into(),
+            Self::NumLock => "numlock".into(),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParseRemapKeyError(String);
 

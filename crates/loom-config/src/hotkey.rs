@@ -45,6 +45,59 @@ pub struct Hotkey {
     pub key: Key,
 }
 
+impl Key {
+    /// The name the configuration file uses for this key, e.g. `left` or `f5`.
+    pub fn name(self) -> String {
+        use Key::*;
+        match self {
+            Letter(letter) => letter.to_string(),
+            Digit(digit) => digit.to_string(),
+            Function(number) => format!("f{number}"),
+            Left => "left".into(),
+            Right => "right".into(),
+            Up => "up".into(),
+            Down => "down".into(),
+            Home => "home".into(),
+            End => "end".into(),
+            Enter => "enter".into(),
+            Space => "space".into(),
+            Tab => "tab".into(),
+            Escape => "escape".into(),
+            Backspace => "backspace".into(),
+            Minus => "minus".into(),
+            Equal => "equal".into(),
+            Comma => "comma".into(),
+            Period => "period".into(),
+            Backquote => "backquote".into(),
+            Slash => "slash".into(),
+            Semicolon => "semicolon".into(),
+            Quote => "quote".into(),
+            BracketLeft => "bracketleft".into(),
+            BracketRight => "bracketright".into(),
+            Backslash => "backslash".into(),
+            PageUp => "pageup".into(),
+            PageDown => "pagedown".into(),
+        }
+    }
+}
+
+/// Canonical spelling: modifiers in the order ctrl, alt, shift, win, then the key.
+impl fmt::Display for Hotkey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (held, name) in [
+            (self.mods.ctrl, "ctrl"),
+            (self.mods.alt, "alt"),
+            (self.mods.shift, "shift"),
+            (self.mods.win, "win"),
+        ] {
+            if held {
+                write!(f, "{name}+")?;
+            }
+        }
+        f.write_str(&self.key.name())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParseHotkeyError(String);
 

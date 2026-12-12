@@ -11,6 +11,16 @@ pub enum TaskbarStyle {
 }
 
 impl TaskbarStyle {
+    /// The spelling used in the configuration file.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Clear => "clear",
+            Self::Blur => "blur",
+            Self::Acrylic => "acrylic",
+        }
+    }
+
     /// `ACCENT_STATE` value for `SetWindowCompositionAttribute`:
     /// 0 = ACCENT_DISABLED, 2 = ACCENT_ENABLE_TRANSPARENTGRADIENT,
     /// 3 = ACCENT_ENABLE_BLURBEHIND, 4 = ACCENT_ENABLE_ACRYLICBLURBEHIND.

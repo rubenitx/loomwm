@@ -41,6 +41,8 @@ pub struct Effects {
     pub toggle_bar: bool,
     pub toggle_palette: bool,
     pub toggle_overview: bool,
+    pub show_welcome: bool,
+    pub show_settings: bool,
     pub window_switcher: Option<Step>,
     pub toggle_dim: bool,
     pub launch_quake: bool,
@@ -587,6 +589,8 @@ impl World {
             ToggleBar => effects.toggle_bar = true,
             TogglePalette => effects.toggle_palette = true,
             ToggleOverview => effects.toggle_overview = true,
+            Welcome => effects.show_welcome = true,
+            Settings => effects.show_settings = true,
             WindowSwitcher(step) => effects.window_switcher = Some(*step),
             ToggleDim => effects.toggle_dim = true,
             Scratchpad(slot) => {

@@ -1,5 +1,6 @@
 //! TOML configuration and platform-independent hotkeys for loomwm.
 
+mod editor;
 mod hotkey;
 mod input;
 pub mod taskbar;
@@ -14,6 +15,7 @@ use std::{
 use loom_core::{CenterMode, Command, LayoutKind, LayoutSettings, WorkspaceConfig};
 use serde::Deserialize;
 
+pub use editor::{BarToggle, ConfigEdit, ConfigEditor, bound_command};
 pub use hotkey::{Hotkey, Key, Modifiers, ParseHotkeyError};
 pub use input::{DoubleTapBinding, DoubleTapModifier, InputConfig, Remap, RemapKey};
 pub use taskbar::{TaskbarConfig, TaskbarStyle};
@@ -46,6 +48,7 @@ pub struct Config {
     pub double_taps: Vec<DoubleTapBinding>,
     pub input: InputConfig,
     pub taskbar: TaskbarConfig,
+    pub welcome: WelcomeConfig,
     pub rules: Vec<Rule>,
 }
 
@@ -111,6 +114,7 @@ impl Default for Config {
             double_taps: Vec::new(),
             input: InputConfig::default(),
             taskbar: TaskbarConfig::default(),
+            welcome: WelcomeConfig::default(),
             rules: Vec::new(),
         }
     }
@@ -177,6 +181,7 @@ impl FromStr for Config {
             double_taps,
             input,
             taskbar: raw.taskbar,
+            welcome: raw.welcome,
             rules: raw.rules,
         })
     }
@@ -305,6 +310,32 @@ impl Default for DimConfig {
     }
 }
 
+/// First-run state: the welcome tour opens until `done` is true.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WelcomeConfig {
+    pub done: bool,
+}
+
+/// Normalizes `#rrggbb`, `rrggbb`, `#rgb` or `rgb` to the lowercase `#rrggbb` the file uses.
+pub fn normalize_hex_rgb(input: &str) -> Option<String> {
+    let hex = input.trim().trim_start_matches('#');
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        6 => Some(format!("#{}", hex.to_ascii_lowercase())),
+        3 => Some(format!(
+            "#{}",
+            hex.chars()
+                .flat_map(|digit| [digit, digit])
+                .collect::<String>()
+                .to_ascii_lowercase()
+        )),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScratchpadConfig {
     pub labels: BTreeMap<u8, String>,
@@ -372,6 +403,7 @@ struct RawConfig {
     dim: DimConfig,
     input: input::RawInput,
     taskbar: TaskbarConfig,
+    welcome: WelcomeConfig,
     scratchpads: RawScratchpads,
     quake: QuakeConfig,
     workspaces: Option<Vec<Workspace>>,

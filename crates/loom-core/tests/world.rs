@@ -533,6 +533,20 @@ fn backend_actions_return_only_their_effect_and_do_not_mutate_the_world() {
             },
         ),
         (
+            "welcome",
+            Effects {
+                show_welcome: true,
+                ..Effects::default()
+            },
+        ),
+        (
+            "settings",
+            Effects {
+                show_settings: true,
+                ..Effects::default()
+            },
+        ),
+        (
             "window-switcher next",
             Effects {
                 window_switcher: Some(loom_core::Step::Next),
@@ -605,6 +619,8 @@ fn every_command_parses_and_displays_round_trip() {
         "toggle-bar",
         "toggle-palette",
         "toggle-overview",
+        "welcome",
+        "settings",
         "window-switcher next",
         "window-switcher prev",
         "toggle-dim",

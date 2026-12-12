@@ -246,6 +246,7 @@ mod tests {
     fn includes_hidden_tiled_and_floating_windows_with_workspace_labels_and_icons() {
         let model = BarModel {
             snapshot: Snapshot {
+                scratchpads: vec![],
                 monitors: vec![],
                 workspaces: vec![WorkspaceSnapshot {
                     name: "2".into(),
@@ -292,6 +293,7 @@ mod tests {
     fn shows_unbound_commands_and_combines_configured_shortcuts() {
         let model = BarModel {
             snapshot: Snapshot {
+                scratchpads: vec![],
                 monitors: vec![],
                 workspaces: vec![],
                 focused_window: None,

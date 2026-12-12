@@ -1,8 +1,10 @@
 //! Workspace and monitor state built on the strip layout engine.
 
+use std::collections::BTreeMap;
+
 use crate::{
     ColumnDirection, Command, Direction, LayoutSettings, Placement, Rect, Step, Strip, WindowId,
-    WorkspaceTarget,
+    WorkspaceTarget, command::SCRATCHPAD_SLOTS,
 };
 
 /// Stable identifier of a backend monitor.
@@ -40,6 +42,7 @@ pub struct Effects {
     pub toggle_overview: bool,
     pub window_switcher: Option<Step>,
     pub toggle_dim: bool,
+    pub launch_quake: bool,
 }
 
 /// Read-only state for UI and IPC clients.
@@ -49,6 +52,25 @@ pub struct Snapshot {
     pub monitors: Vec<MonitorSnapshot>,
     pub workspaces: Vec<WorkspaceSnapshot>,
     pub focused_window: Option<WindowId>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub scratchpads: Vec<ScratchpadSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScratchpadSnapshot {
+    pub slot: u8,
+    pub window: Option<WindowId>,
+    pub visible: bool,
+    pub label: Option<String>,
+}
+
+/// Placement policy for a managed window floating outside the tiled layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatingMode {
+    Workspace,
+    Scratchpad,
+    Quake,
 }
 
 /// Monitor state including the effective work area and displayed workspace.
@@ -165,6 +187,10 @@ pub struct World {
     focused_monitor: Option<usize>,
     previous_workspace: Option<usize>,
     reserved_top: i32,
+    scratchpads: [Option<WindowId>; SCRATCHPAD_SLOTS as usize],
+    scratchpad_labels: BTreeMap<u8, String>,
+    quake: Option<WindowId>,
+    quake_height: Option<f32>,
 }
 
 impl World {
@@ -177,6 +203,10 @@ impl World {
             focused_monitor: None,
             previous_workspace: None,
             reserved_top: 0,
+            scratchpads: [None; SCRATCHPAD_SLOTS as usize],
+            scratchpad_labels: BTreeMap::new(),
+            quake: None,
+            quake_height: None,
         };
         if workspaces.is_empty() {
             for i in 1..=9 {
@@ -247,6 +277,49 @@ impl World {
         self.reserved_top = px.max(0);
     }
 
+    pub fn set_scratchpad_labels(&mut self, labels: BTreeMap<u8, String>) {
+        self.scratchpad_labels = labels;
+    }
+
+    /// Enables Quake at the given height, or disables and parks it.
+    pub fn set_quake_height(&mut self, height: Option<f32>) {
+        self.quake_height = height.filter(|height| *height > 0.0 && *height <= 1.0);
+        if self.quake_height.is_none()
+            && let Some(id) = self.quake
+        {
+            self.park_overlay(id);
+        }
+    }
+
+    /// Adopts one newly launched terminal into the current workspace.
+    pub fn adopt_quake(&mut self, id: WindowId) -> bool {
+        if self.quake_height.is_none()
+            || self.quake.is_some()
+            || !self.add_floating_window(id, None)
+        {
+            return false;
+        }
+        self.quake = Some(id);
+        true
+    }
+
+    pub fn floating_mode(&self, id: WindowId) -> FloatingMode {
+        if self.quake == Some(id) {
+            FloatingMode::Quake
+        } else if self.scratchpads.contains(&Some(id)) {
+            FloatingMode::Scratchpad
+        } else {
+            FloatingMode::Workspace
+        }
+    }
+
+    /// Hides a special window without forgetting it (for instance on OS minimize).
+    pub fn park_overlay(&mut self, id: WindowId) {
+        if self.floating_mode(id) != FloatingMode::Workspace {
+            self.detach_window(id);
+        }
+    }
+
     /// Opens a window on a named workspace or the focused workspace.
     /// Unknown names are created on the primary monitor.
     pub fn add_window(&mut self, id: WindowId, workspace: Option<&str>) -> bool {
@@ -260,8 +333,10 @@ impl World {
 
     /// Whether a managed window currently floats above its workspace's tiles.
     pub fn is_floating(&self, id: WindowId) -> bool {
-        self.window_workspace(id)
-            .is_some_and(|index| self.workspaces[index].floating.contains(&id))
+        self.floating_mode(id) != FloatingMode::Workspace
+            || self
+                .window_workspace(id)
+                .is_some_and(|index| self.workspaces[index].floating.contains(&id))
     }
 
     fn add_window_in_mode(
@@ -270,7 +345,8 @@ impl World {
         workspace: Option<&str>,
         floating: bool,
     ) -> bool {
-        if self.window_workspace(id).is_some() {
+        if self.window_workspace(id).is_some() || self.floating_mode(id) != FloatingMode::Workspace
+        {
             return false;
         }
         let workspace = match workspace {
@@ -292,8 +368,54 @@ impl World {
 
     /// Stops managing a window, returning whether it was managed.
     pub fn remove_window(&mut self, id: WindowId) -> bool {
+        let special = self.floating_mode(id) != FloatingMode::Workspace;
+        if self.quake == Some(id) {
+            self.quake = None;
+        }
+        if let Some(slot) = self.scratchpads.iter_mut().find(|slot| **slot == Some(id)) {
+            *slot = None;
+        }
+        self.detach_window(id) || special
+    }
+
+    fn detach_window(&mut self, id: WindowId) -> bool {
         self.window_workspace(id)
             .is_some_and(|index| self.workspaces[index].remove_window(id))
+    }
+
+    fn overlay_visible(&self, id: WindowId) -> bool {
+        self.window_workspace(id)
+            .is_some_and(|index| self.is_active(index))
+    }
+
+    fn toggle_overlay(&mut self, id: WindowId) -> Option<WindowId> {
+        let target = self.active_workspace()?;
+        let visible = self.overlay_visible(id);
+        self.detach_window(id);
+        if !visible {
+            self.workspaces[target].add_window(id, true);
+        }
+        self.focused_window()
+    }
+
+    fn assign_scratchpad(&mut self, slot: usize) -> Option<WindowId> {
+        let id = self.focused_window()?;
+        if self.quake == Some(id) {
+            return None;
+        }
+        match self.scratchpads[slot] {
+            Some(window) if window == id => self.scratchpads[slot] = None,
+            Some(_) => return None,
+            None => {
+                if let Some(previous) = self.scratchpads.iter_mut().find(|item| **item == Some(id))
+                {
+                    *previous = None;
+                }
+                self.scratchpads[slot] = Some(id);
+                self.park_overlay(id);
+            }
+        }
+        self.focused_window()
     }
 
     /// Synchronizes an OS focus event, showing the window's workspace if necessary.
@@ -348,8 +470,31 @@ impl World {
             ToggleOverview => effects.toggle_overview = true,
             WindowSwitcher(step) => effects.window_switcher = Some(*step),
             ToggleDim => effects.toggle_dim = true,
+            Scratchpad(slot) => {
+                if let Some(id) = scratchpad_index(*slot).and_then(|index| self.scratchpads[index])
+                {
+                    effects.focus = self.toggle_overlay(id);
+                }
+            }
+            ScratchpadAssign(slot) => {
+                effects.focus =
+                    scratchpad_index(*slot).and_then(|index| self.assign_scratchpad(index));
+            }
+            ToggleQuake => {
+                if self.quake_height.is_some() && self.active_workspace().is_some() {
+                    if let Some(id) = self.quake {
+                        effects.focus = self.toggle_overlay(id);
+                    } else {
+                        effects.launch_quake = true;
+                    }
+                }
+            }
             ToggleFloating => {
-                if let Some(index) = self.active_workspace() {
+                if let Some(index) = self.active_workspace()
+                    && self
+                        .focused_window()
+                        .is_some_and(|id| self.floating_mode(id) == FloatingMode::Workspace)
+                {
                     self.workspaces[index].toggle_floating();
                 }
             }
@@ -385,11 +530,29 @@ impl World {
             }
             placements.extend(workspace.floating.iter().map(|&id| Placement {
                 id,
-                rect: area,
+                rect: if self.quake == Some(id) {
+                    quake_rect(area, self.settings.gap, self.quake_height.unwrap_or(0.45))
+                } else {
+                    area
+                },
                 visible,
                 floating: true,
             }));
         }
+        placements.extend(
+            self.scratchpads
+                .iter()
+                .flatten()
+                .copied()
+                .chain(self.quake)
+                .filter(|&id| self.window_workspace(id).is_none())
+                .map(|id| Placement {
+                    id,
+                    rect: Rect::default(),
+                    visible: false,
+                    floating: true,
+                }),
+        );
         placements
     }
 
@@ -433,6 +596,15 @@ impl World {
                 })
                 .collect(),
             focused_window: self.focused_window(),
+            scratchpads: (1..=SCRATCHPAD_SLOTS)
+                .zip(self.scratchpads)
+                .map(|(slot, window)| ScratchpadSnapshot {
+                    slot,
+                    window,
+                    visible: window.is_some_and(|id| self.overlay_visible(id)),
+                    label: self.scratchpad_labels.get(&slot).cloned(),
+                })
+                .collect(),
         }
     }
 
@@ -600,6 +772,24 @@ impl World {
         self.workspaces[source].remove_window(id);
         self.workspaces[target].add_window(id, floating)
     }
+}
+
+fn scratchpad_index(slot: u8) -> Option<usize> {
+    (1..=SCRATCHPAD_SLOTS)
+        .contains(&slot)
+        .then(|| usize::from(slot - 1))
+}
+
+fn quake_rect(area: Rect, gap: i32, height: f32) -> Rect {
+    let x_gap = gap.clamp(0, (area.w.saturating_sub(1) / 2).max(0));
+    let y_gap = gap.clamp(0, area.h.saturating_sub(1).max(0));
+    let h = (area.h as f32 * height).round() as i32;
+    Rect::new(
+        area.x + x_gap,
+        area.y + y_gap,
+        area.w - 2 * x_gap,
+        h.clamp(0, (area.h - y_gap).max(0)),
+    )
 }
 
 fn wrapped(index: usize, len: usize, step: Step) -> usize {

@@ -18,6 +18,7 @@ pub(crate) struct Grid {
     pub cards: Vec<(WindowId, Rect)>,
     pub selected: Option<WindowId>,
     pub height: i32,
+    pub no_matches: bool,
 }
 
 pub(crate) fn grid(
@@ -71,11 +72,13 @@ pub(crate) fn grid(
         .focused_window
         .filter(|&focused| cards.iter().any(|&(id, _)| id == focused))
         .or_else(|| cards.first().map(|&(id, _)| id));
+    let no_matches = !query.is_empty() && cards.is_empty();
     Grid {
         sections,
         cards,
         selected,
         height: y + GAP,
+        no_matches,
     }
 }
 

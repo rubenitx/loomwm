@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::HashMap, mem::size_of};
 
 use loom_config::Config;
-use loom_core::{Placement, Rect, WindowId};
+use loom_core::{FloatingMode, Placement, Rect, WindowId};
 use windows::Win32::{
     Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
     Graphics::Dwm::{
@@ -15,9 +15,10 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{
         EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
         GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
-        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow,
-        WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+        GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible,
+        IsZoomed, PostMessageW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowPos, ShowWindow, WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_THICKFRAME,
     },
 };
 use windows::core::{BOOL, PWSTR};
@@ -44,12 +45,15 @@ pub(super) struct Candidate {
 #[derive(Clone, Copy)]
 pub(super) struct Original {
     pub(super) rect: Rect,
-    pid: u32,
+    pub(super) pid: u32,
+    topmost: bool,
 }
 
 struct Tracked {
     original: Original,
     floating: Option<Floating>,
+    quake: bool,
+    raised: bool,
 }
 
 struct Floating {
@@ -98,6 +102,8 @@ pub(super) fn remember(id: WindowId, original: Original, floating: bool) {
         let tracked = || Tracked {
             original,
             floating: floating.then(|| Floating::new(original.rect)),
+            quake: false,
+            raised: false,
         };
         let entry = entries.entry(id).or_insert_with(tracked);
         if entry.original.pid != original.pid {
@@ -125,6 +131,9 @@ fn restore(id: WindowId, tracked: Tracked, restore_minimized: bool) {
             return;
         }
         border(id, DEFAULT_BORDER);
+        if tracked.raised {
+            let _ = set_topmost(window, false);
+        }
         let iconic = IsIconic(window).as_bool();
         if iconic && !restore_minimized {
             return;
@@ -135,7 +144,7 @@ fn restore(id: WindowId, tracked: Tracked, restore_minimized: bool) {
         iconic
     };
     let rect = tracked.floating.map_or(tracked.original.rect, |floating| {
-        if floating.parked || iconic {
+        if tracked.quake || floating.parked || iconic {
             floating.rect
         } else {
             window_rect(window).unwrap_or(floating.rect)
@@ -218,6 +227,7 @@ pub(super) fn inspect(id: WindowId, config: &Config) -> Option<Candidate> {
             original: Original {
                 rect: window_rect(window)?,
                 pid,
+                topmost: ex_style & WS_EX_TOPMOST.0 != 0,
             },
             workspace: rules.workspace.map(str::to_owned),
             width: rules.width,
@@ -255,9 +265,16 @@ pub(super) fn minimized(id: WindowId) -> bool {
     unsafe { IsIconic(hwnd(id)).as_bool() }
 }
 
-pub(super) fn apply(placement: Placement, screen: Rect) {
+pub(super) fn restore_minimized(id: WindowId) {
+    if minimized(id) {
+        // SAFETY: this restores a managed HWND without activating it before placement.
+        let _ = unsafe { ShowWindow(hwnd(id), SW_SHOWNOACTIVATE) };
+    }
+}
+
+pub(super) fn apply(placement: Placement, screen: Rect, mode: FloatingMode) {
     let window = hwnd(placement.id);
-    if minimized(placement.id) || super::events::ending_session() {
+    if super::events::ending_session() {
         return;
     }
     let result = ORIGINALS.with(|entries| {
@@ -265,17 +282,30 @@ pub(super) fn apply(placement: Placement, screen: Rect) {
         let Some(tracked) = entries.get_mut(&placement.id) else {
             return Ok(());
         };
+        let minimized = minimized(placement.id);
+        if mode == FloatingMode::Quake {
+            return apply_quake(window, tracked, placement, screen, minimized);
+        }
+        if minimized {
+            return Ok(());
+        }
         if placement.floating {
+            let scratchpad = mode == FloatingMode::Scratchpad;
             if let Some(floating) = &mut tracked.floating {
                 if !placement.visible {
                     unmaximize(window);
                 }
-                apply_floating(window, floating, placement, screen, false)
+                apply_floating(window, floating, placement, screen, false, scratchpad)
             } else {
                 unmaximize(window);
-                let size = window_rect(window).unwrap_or(tracked.original.rect);
-                let mut floating = Floating::new(centered_float(size, placement.rect));
-                apply_floating(window, &mut floating, placement, screen, true)?;
+                let rect = window_rect(window).unwrap_or(tracked.original.rect);
+                let rect = if scratchpad {
+                    rect
+                } else {
+                    centered_float(rect, placement.rect)
+                };
+                let mut floating = Floating::new(rect);
+                apply_floating(window, &mut floating, placement, screen, true, scratchpad)?;
                 tracked.floating = Some(floating);
                 Ok(())
             }
@@ -291,6 +321,55 @@ pub(super) fn apply(placement: Placement, screen: Rect) {
     });
     if let Err(error) = result {
         log::debug!("could not place a managed window: {error}");
+    }
+}
+
+fn apply_quake(
+    window: HWND,
+    tracked: &mut Tracked,
+    placement: Placement,
+    screen: Rect,
+    minimized: bool,
+) -> windows::core::Result<()> {
+    tracked.quake = true;
+    if !placement.visible || minimized {
+        if tracked.raised {
+            set_topmost(window, false)?;
+            tracked.raised = false;
+        }
+        if !minimized {
+            unmaximize(window);
+            park(window, screen)?;
+        }
+        return Ok(());
+    }
+
+    unmaximize(window);
+    move_window(window, from_visible_frame(window, placement.rect), false)?;
+    if !tracked.raised && !tracked.original.topmost {
+        set_topmost(window, true)?;
+        tracked.raised = true;
+    }
+    Ok(())
+}
+
+fn set_topmost(window: HWND, topmost: bool) -> windows::core::Result<()> {
+    let order = if topmost {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
+    // SAFETY: SetWindowPos validates the managed HWND; this changes only its Z-order.
+    unsafe {
+        SetWindowPos(
+            window,
+            Some(order),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
     }
 }
 
@@ -314,6 +393,7 @@ fn apply_floating(
     placement: Placement,
     screen: Rect,
     center: bool,
+    recenter: bool,
 ) -> windows::core::Result<()> {
     if !floating.parked && !center {
         floating.rect = window_rect(window).unwrap_or(floating.rect);
@@ -327,7 +407,9 @@ fn apply_floating(
     let area_changed = floating.last_area != Some(placement.rect);
     let fit = area_changed && !contains_center(placement.rect, floating.rect);
     if center || floating.parked || fit {
-        let target = if fit {
+        let target = if recenter && (center || floating.parked || area_changed) {
+            centered_float(floating.rect, placement.rect)
+        } else if fit {
             fit_on_screen(floating.rect, placement.rect)
         } else {
             floating.rect

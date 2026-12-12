@@ -33,6 +33,8 @@ pub struct Config {
     pub bar: BarConfig,
     pub border: BorderConfig,
     pub dim: DimConfig,
+    pub scratchpads: ScratchpadConfig,
+    pub quake: QuakeConfig,
     pub workspaces: Vec<WorkspaceConfig>,
     pub keybindings: Vec<Binding>,
     pub rules: Vec<Rule>,
@@ -92,6 +94,8 @@ impl Default for Config {
             bar: BarConfig::default(),
             border: BorderConfig::default(),
             dim: DimConfig::default(),
+            scratchpads: ScratchpadConfig::default(),
+            quake: QuakeConfig::default(),
             workspaces: default_workspaces(),
             keybindings: default_bindings(),
             rules: Vec::new(),
@@ -104,11 +108,38 @@ impl FromStr for Config {
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         let raw: RawConfig = toml::from_str(input).map_err(|error| Error(error.to_string()))?;
+        let labels = raw
+            .scratchpads
+            .labels
+            .into_iter()
+            .map(|(key, label)| {
+                let slot = key
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|slot| {
+                        (1..=loom_core::SCRATCHPAD_SLOTS).contains(slot) && key == slot.to_string()
+                    })
+                    .ok_or_else(|| {
+                        Error(format!(
+                            "invalid scratchpad label slot: {key:?} (expected 1..=10)"
+                        ))
+                    })?;
+                Ok((slot, label))
+            })
+            .collect::<Result<_, Error>>()?;
+        if !(raw.quake.height > 0.0 && raw.quake.height <= 1.0) {
+            return Err(Error(format!(
+                "invalid quake.height: {} (expected 0 < height <= 1)",
+                raw.quake.height
+            )));
+        }
         Ok(Self {
             layout: raw.layout.into(),
             bar: raw.bar,
             border: raw.border,
             dim: raw.dim,
+            scratchpads: ScratchpadConfig { labels },
+            quake: raw.quake,
             workspaces: raw
                 .workspaces
                 .map_or_else(default_workspaces, |workspaces| {
@@ -238,6 +269,27 @@ impl Default for DimConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScratchpadConfig {
+    pub labels: BTreeMap<u8, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuakeConfig {
+    pub command: String,
+    pub height: f32,
+}
+
+impl Default for QuakeConfig {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            height: 0.45,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
@@ -265,9 +317,17 @@ struct RawConfig {
     bar: BarConfig,
     border: BorderConfig,
     dim: DimConfig,
+    scratchpads: RawScratchpads,
+    quake: QuakeConfig,
     workspaces: Option<Vec<Workspace>>,
     keybindings: Option<BTreeMap<String, String>>,
     rules: Vec<Rule>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawScratchpads {
+    labels: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]

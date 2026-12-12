@@ -183,6 +183,14 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                 },
             ],
             focused_window: Some(WindowId(7)),
+            scratchpads: (1..=10)
+                .map(|slot| loom_core::ScratchpadSnapshot {
+                    slot,
+                    window: None,
+                    visible: false,
+                    label: None,
+                })
+                .collect(),
         }
     );
     world.set_monitors(vec![monitor(10, 0)]);

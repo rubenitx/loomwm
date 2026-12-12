@@ -429,6 +429,24 @@ impl Render for Overview {
                             self.query.clone()
                         },
                     ))
+                    .when(!self.query.is_empty(), |header| {
+                        header.child(
+                            div()
+                                .id("overview-clear-search")
+                                .flex_none()
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .text_color(muted)
+                                .cursor_pointer()
+                                .hover(|el| el.bg(rgb(0x151b26)))
+                                .child("Clear search")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let end = this.query.encode_utf16().count();
+                                    this.replace_text_in_range(Some(0..end), "", window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .text_color(muted)
@@ -473,6 +491,18 @@ impl Render for Overview {
                         })
                     }))
                     .children(cards.into_iter().map(|(id, rect)| self.card(id, rect, cx)))
+                    .when(self.grid.no_matches, |workspace| {
+                        workspace.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(muted)
+                                .child("No windows match your search"),
+                        )
+                    })
                     .child(
                         canvas(
                             |_, _, _| {},
@@ -578,7 +608,8 @@ impl OverviewHost {
         let accent = rgb(self.accent).into();
         let icons = self.icons.clone();
         let pending_focus = self.pending_focus.clone();
-        let first = grid(&model, id, [0; 2], "");
+        let query = String::new();
+        let first = grid(&model, id, [0; 2], &query);
         let selected = first.selected;
         let result = cx
             .update(move |cx: &mut App| {
@@ -619,7 +650,7 @@ impl OverviewHost {
                                 last_preview_refresh: Instant::now(),
                                 activated: window.is_window_active(),
                                 closing: false,
-                                query: String::new(),
+                                query,
                                 marked: None,
                                 model,
                                 grid: first,

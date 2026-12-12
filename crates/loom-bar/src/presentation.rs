@@ -131,6 +131,7 @@ mod tests {
     fn model() -> BarModel {
         BarModel {
             snapshot: Snapshot {
+                scratchpads: vec![],
                 monitors: vec![],
                 workspaces: vec![
                     workspace("Dev", 1, true, &[&[3, 1], &[2]]),

@@ -16,6 +16,7 @@ use std::{
         mpsc::{self, Receiver},
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
 use ::windows::Win32::{
@@ -28,11 +29,11 @@ use ::windows::Win32::{
 };
 use ::windows::core::w;
 use loom_config::Config;
-use loom_core::{Command, MonitorInfo, Step, WindowId, World};
+use loom_core::{Command, FloatingMode, MonitorInfo, Step, WindowId, World};
 
 use super::{
     Update, WindowMeta,
-    decisions::{FocusHistory, border_color, dim_target},
+    decisions::{FocusHistory, QuakeLaunch, border_color, dim_target},
 };
 use crate::{Error, Result};
 use events::{Event, WAKE_EVENTS};
@@ -321,6 +322,8 @@ struct State {
     switcher_requests: [u64; 2],
     focus_history: FocusHistory,
     overlay_visible: bool,
+    pending_quake: Option<(Instant, QuakeLaunch)>,
+    quake_focus: Option<WindowId>,
     dim: dim::Overlays,
     hotkeys: hotkeys::Hotkeys,
     accent: Option<u32>,
@@ -344,6 +347,8 @@ impl State {
             switcher_requests: [0; 2],
             focus_history: FocusHistory::default(),
             overlay_visible: false,
+            pending_quake: None,
+            quake_focus: None,
             dim: dim::Overlays::default(),
             hotkeys: hotkeys::Hotkeys::default(),
             accent: None,
@@ -380,6 +385,11 @@ impl State {
 
     fn configure(&mut self) {
         self.reserve_bar();
+        self.world
+            .set_scratchpad_labels(self.config.scratchpads.labels.clone());
+        self.world.set_quake_height(
+            (!self.config.quake.command.trim().is_empty()).then_some(self.config.quake.height),
+        );
         self.accent = self
             .config
             .border
@@ -417,6 +427,26 @@ impl State {
             return;
         };
         if !self.metadata.contains_key(&id) {
+            if self
+                .pending_quake
+                .as_ref()
+                .is_some_and(|(started, launch)| {
+                    launch.matches(
+                        started.elapsed(),
+                        id,
+                        candidate.original.pid,
+                        &candidate.meta.process_path,
+                    )
+                })
+                && self.world.adopt_quake(id)
+            {
+                self.pending_quake = None;
+                self.quake_focus = Some(id);
+                windows::remember(id, candidate.original, true);
+                self.focus_history.track(id);
+                self.metadata.insert(id, candidate.meta);
+                return;
+            }
             let snapshot = self.world.snapshot();
             let suspended = self.minimized_workspaces.remove(&id);
             let (workspace, floating) = suspended.as_ref().map_or_else(
@@ -456,7 +486,43 @@ impl State {
         self.metadata.insert(id, candidate.meta);
     }
 
+    fn launch_quake(&mut self) {
+        if self
+            .pending_quake
+            .as_ref()
+            .is_some_and(|(started, _)| QuakeLaunch::pending(started.elapsed()))
+        {
+            return;
+        }
+        self.pending_quake = None;
+        let existing = match windows::all() {
+            Ok(ids) => ids.into_iter().collect(),
+            Err(error) => {
+                log::warn!("could not enumerate existing windows before starting Quake: {error}");
+                return;
+            }
+        };
+        let started = Instant::now();
+        let executable = self.config.quake.command.trim();
+        match process::Command::new(executable).spawn() {
+            Ok(child) => {
+                self.pending_quake = Some((
+                    started,
+                    QuakeLaunch {
+                        pid: child.id(),
+                        executable: executable.to_owned(),
+                        existing,
+                    },
+                ))
+            }
+            Err(error) => log::warn!("could not start Quake terminal: {error}"),
+        }
+    }
+
     fn remove(&mut self, id: WindowId, restore: bool) {
+        if self.quake_focus == Some(id) {
+            self.quake_focus = None;
+        }
         self.metadata.remove(&id);
         self.focus_history.forget(id);
         self.world.remove_window(id);
@@ -465,6 +531,14 @@ impl State {
     }
 
     fn suspend(&mut self, id: WindowId) {
+        if self.world.floating_mode(id) != FloatingMode::Workspace {
+            if self.quake_focus == Some(id) {
+                self.quake_focus = None;
+            }
+            self.world.park_overlay(id);
+            windows::border(id, windows::DEFAULT_BORDER);
+            return;
+        }
         if let Some(workspace) = self.world.workspace_of(id) {
             self.minimized_workspaces
                 .insert(id, (workspace.to_owned(), self.world.is_floating(id)));
@@ -500,6 +574,9 @@ impl State {
                         .spawn()
                 {
                     log::warn!("could not launch command: {error}");
+                }
+                if effects.launch_quake {
+                    self.launch_quake();
                 }
                 if effects.reload {
                     self.reload();
@@ -552,6 +629,9 @@ impl State {
                     log::warn!("workspace configuration changes require restarting loomwm");
                     config.workspaces.clone_from(&self.config.workspaces);
                 }
+                if config.quake.command != self.config.quake.command {
+                    self.pending_quake = None;
+                }
                 self.config = config;
                 self.world.set_settings(self.config.layout.clone());
                 self.configure();
@@ -566,12 +646,22 @@ impl State {
     }
 
     fn refresh(&mut self, target: Option<WindowId>, channels: &Channels) {
+        let adopted = self
+            .quake_focus
+            .take()
+            .filter(|&id| self.world.on_focus(id));
+        let target = adopted.or(target);
+        if let Some(id) = target
+            && self.world.floating_mode(id) != FloatingMode::Workspace
+        {
+            windows::restore_minimized(id);
+        }
         let screen = monitors::screen();
         for placement in self.world.layout() {
             if events::ending_session() {
                 return;
             }
-            windows::apply(placement, screen);
+            windows::apply(placement, screen, self.world.floating_mode(placement.id));
         }
         if events::ending_session() {
             return;
@@ -610,7 +700,16 @@ impl State {
             palette_requests: self.palette_requests,
             overview_requests: self.overview_requests,
             switcher_requests: self.switcher_requests,
-            recent_windows: self.focus_history.recent().to_vec(),
+            recent_windows: self
+                .focus_history
+                .recent()
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    self.world.floating_mode(id) == FloatingMode::Workspace
+                        || self.world.workspace_of(id).is_some()
+                })
+                .collect(),
             managed_foreground,
             bindings: self.config.keybindings.clone(),
         };

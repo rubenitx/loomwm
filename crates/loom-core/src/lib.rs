@@ -10,10 +10,12 @@ mod geometry;
 mod strip;
 pub mod world;
 
-pub use command::{ColumnDirection, Command, Direction, ParseCommandError, Step, WorkspaceTarget};
+pub use command::{
+    ColumnDirection, Command, Direction, ParseCommandError, SCRATCHPAD_SLOTS, Step, WorkspaceTarget,
+};
 pub use geometry::Rect;
 pub use strip::{CenterMode, Column, LayoutSettings, Placement, Strip, WindowId};
 pub use world::{
-    Effects, MonitorId, MonitorInfo, MonitorSnapshot, Snapshot, WorkspaceConfig, WorkspaceSnapshot,
-    World,
+    Effects, FloatingMode, MonitorId, MonitorInfo, MonitorSnapshot, ScratchpadSnapshot, Snapshot,
+    WorkspaceConfig, WorkspaceSnapshot, World,
 };

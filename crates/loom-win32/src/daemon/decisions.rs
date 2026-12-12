@@ -1,3 +1,5 @@
+use std::{collections::HashSet, time::Duration};
+
 use loom_config::{Hotkey, Key};
 use loom_core::{MonitorSnapshot, Rect, WindowId};
 
@@ -24,6 +26,34 @@ impl FocusHistory {
     pub fn recent(&self) -> &[WindowId] {
         &self.0
     }
+}
+
+pub(super) struct QuakeLaunch {
+    pub pid: u32,
+    pub executable: String,
+    pub existing: HashSet<WindowId>,
+}
+
+impl QuakeLaunch {
+    pub fn pending(elapsed: Duration) -> bool {
+        elapsed < Duration::from_secs(5)
+    }
+
+    pub fn matches(&self, elapsed: Duration, id: WindowId, pid: u32, process_path: &str) -> bool {
+        let expected = executable_name(&self.executable);
+        let actual = executable_name(process_path);
+        let same_executable = !actual.is_empty()
+            && (actual.eq_ignore_ascii_case(expected)
+                || (!expected.contains('.')
+                    && actual.eq_ignore_ascii_case(&format!("{expected}.exe"))));
+        Self::pending(elapsed)
+            && !self.existing.contains(&id)
+            && (pid == self.pid || same_executable)
+    }
+}
+
+fn executable_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or_default()
 }
 
 pub(super) fn dim_target(
@@ -198,6 +228,22 @@ mod monitor_order_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quake_adopts_only_new_windows_matching_the_launch_before_timeout() {
+        let launch = QuakeLaunch {
+            pid: 13,
+            executable: r"C:\Program Files\WezTerm\wezterm-gui.exe".to_owned(),
+            existing: [WindowId(1)].into(),
+        };
+        let open = Duration::from_secs(4);
+        let matching = r"C:\WEZTERM\WEZTERM-GUI.EXE";
+        assert!(launch.matches(open, WindowId(2), 13, ""));
+        assert!(launch.matches(open, WindowId(2), 99, matching));
+        assert!(!launch.matches(open, WindowId(1), 13, matching));
+        assert!(!launch.matches(open, WindowId(2), 99, r"C:\wezterm-gui.exe\other.exe"));
+        assert!(!launch.matches(Duration::from_secs(5), WindowId(2), 13, matching));
+    }
+
     use super::*;
 
     #[test]

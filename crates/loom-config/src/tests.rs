@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn configures_scratchpad_labels_and_opt_in_quake() {
+    let defaults = Config::default();
+    assert!(defaults.scratchpads.labels.is_empty());
+    assert!(defaults.quake.command.is_empty());
+    assert_eq!(defaults.quake.height, 0.45);
+    assert!(!defaults.keybindings.iter().any(|binding| {
+        matches!(
+            binding.command,
+            Command::Scratchpad(_) | Command::ScratchpadAssign(_)
+        )
+    }));
+
+    let custom: Config = r#"
+        [scratchpads]
+        labels = { "1" = "Notes", "10" = "Music" }
+        [quake]
+        command = "wezterm-gui.exe"
+        height = 1.0
+        [keybindings]
+        "ctrl+shift+1" = "scratchpad 1"
+    "#
+    .parse()
+    .unwrap();
+    assert_eq!(
+        custom.scratchpads.labels,
+        [(1, "Notes".into()), (10, "Music".into())].into()
+    );
+    assert_eq!(custom.quake.command, "wezterm-gui.exe");
+    assert_eq!(custom.quake.height, 1.0);
+    assert_eq!(custom.keybindings.len(), 1);
+    assert_eq!(custom.keybindings[0].command, Command::Scratchpad(1));
+
+    for slot in ["0", "11", "foo"] {
+        let config = format!("[scratchpads]\nlabels = {{ {slot:?} = \"Notes\" }}");
+        assert_eq!(
+            config.parse::<Config>().unwrap_err().to_string(),
+            format!("invalid scratchpad label slot: {slot:?} (expected 1..=10)")
+        );
+    }
+    for (input, message) in [("0.0", "0"), ("1.1", "1.1"), ("nan", "NaN")] {
+        assert_eq!(
+            format!("[quake]\nheight = {input}")
+                .parse::<Config>()
+                .unwrap_err()
+                .to_string(),
+            format!("invalid quake.height: {message} (expected 0 < height <= 1)")
+        );
+    }
+}
+
+#[test]
 fn parses_opt_in_dimming_with_the_default_strength() {
     let default = "".parse::<Config>().unwrap().dim;
     assert!(!default.enabled);
@@ -78,6 +129,7 @@ fn documented_file_matches_defaults_and_has_every_binding() {
         ("ctrl+alt+space", "toggle-palette"),
         ("alt+shift+o", "toggle-overview"),
         ("alt+backquote", "window-switcher next"),
+        ("ctrl+alt+backquote", "toggle-quake"),
         ("alt+shift+backquote", "window-switcher prev"),
     ];
     assert_eq!(parsed.keybindings.len(), expected.len());

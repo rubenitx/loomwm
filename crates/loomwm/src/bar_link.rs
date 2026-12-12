@@ -80,6 +80,7 @@ mod tests {
             monitors: vec![],
             workspaces: vec![],
             focused_window: Some(id),
+            scratchpads: vec![],
         };
         let path = r"C:\Windows\notepad.exe";
         let bindings = loom_config::Config::default().keybindings;

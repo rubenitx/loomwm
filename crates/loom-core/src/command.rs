@@ -55,6 +55,9 @@ pub enum Command {
     ToggleFullWidth,
     ToggleFullscreen,
     ToggleFloating,
+    Scratchpad(u8),
+    ScratchpadAssign(u8),
+    ToggleQuake,
     Balance,
     Center,
     Close,
@@ -135,6 +138,9 @@ fn parse(input: &str) -> Option<Command> {
         ("toggle-full-width", "") => ToggleFullWidth,
         ("toggle-fullscreen", "") => ToggleFullscreen,
         ("toggle-floating", "") => ToggleFloating,
+        ("scratchpad", slot) => Scratchpad(parse_scratchpad(slot)?),
+        ("scratchpad-assign", slot) => ScratchpadAssign(parse_scratchpad(slot)?),
+        ("toggle-quake", "") => ToggleQuake,
         ("balance", "") => Balance,
         ("center", "") => Center,
         ("close", "") => Close,
@@ -148,6 +154,13 @@ fn parse(input: &str) -> Option<Command> {
         ("exec", command_line) if !command_line.is_empty() => Exec(command_line.into()),
         _ => return None,
     })
+}
+
+pub const SCRATCHPAD_SLOTS: u8 = 10;
+
+fn parse_scratchpad(arg: &str) -> Option<u8> {
+    let slot = arg.parse().ok()?;
+    (1..=SCRATCHPAD_SLOTS).contains(&slot).then_some(slot)
 }
 
 fn parse_step(arg: &str) -> Option<Step> {
@@ -187,6 +200,9 @@ impl fmt::Display for Command {
             ToggleFullWidth => f.write_str("toggle-full-width"),
             ToggleFullscreen => f.write_str("toggle-fullscreen"),
             ToggleFloating => f.write_str("toggle-floating"),
+            Scratchpad(slot) => write!(f, "scratchpad {slot}"),
+            ScratchpadAssign(slot) => write!(f, "scratchpad-assign {slot}"),
+            ToggleQuake => f.write_str("toggle-quake"),
             Balance => f.write_str("balance"),
             Center => f.write_str("center"),
             Close => f.write_str("close"),

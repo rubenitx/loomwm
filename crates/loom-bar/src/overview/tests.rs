@@ -22,6 +22,7 @@ fn model() -> BarModel {
         };
     BarModel {
         snapshot: Snapshot {
+            scratchpads: vec![],
             monitors: vec![],
             workspaces: vec![
                 workspace("Dev", 1, vec![vec![3, 2], vec![1]], vec![4]),
@@ -94,7 +95,59 @@ fn filters_case_insensitively_by_title_and_executable_name_but_not_path() {
             expected.into_iter().collect::<Vec<_>>()
         );
         assert_eq!(grid.selected, expected.map(WindowId));
+        assert_eq!(grid.no_matches, expected.is_none());
     }
+}
+
+#[test]
+fn overview_distinguishes_a_missing_search_match_from_an_empty_workspace() {
+    let mut model = model();
+    let workspaces = &mut model.snapshot.workspaces;
+    workspaces[0].name = "2".into();
+    workspaces[0].label = Some("Term".into());
+    workspaces[0].columns = vec![vec![WindowId(3)], vec![WindowId(2)]];
+    workspaces[0].floating.clear();
+    workspaces[1].name = "3".into();
+    workspaces[1].label = Some("Comms".into());
+    workspaces[2].name = "1".into();
+    for (id, title, process) in [
+        (3, "PowerShell", "pwsh.exe"),
+        (2, "WezTerm", "wezterm-gui.exe"),
+    ] {
+        model.windows.insert(
+            WindowId(id),
+            WindowMeta {
+                title: title.into(),
+                process_path: PathBuf::from(process),
+            },
+        );
+    }
+    let monitor = MonitorId(1);
+    let viewport = [1280, 656];
+
+    let filtered = grid(&model, monitor, viewport, "ecta");
+    assert!(filtered.no_matches);
+    assert!(filtered.cards.is_empty());
+    assert_eq!(filtered.selected, None);
+
+    let reopened = grid(&model, monitor, viewport, "");
+    assert!(!reopened.no_matches);
+    assert_eq!(filtered.sections[0].name, "2 · Term");
+    assert_eq!(reopened.sections[1].name, "3 · Comms");
+    assert_eq!(reopened.selected, Some(WindowId(2)));
+    assert_eq!(
+        reopened.cards.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
+        [WindowId(3), WindowId(2)],
+    );
+    let clip = Rect::new(0, 0, viewport[0], viewport[1]);
+    for &(_, card) in &reopened.cards {
+        assert!(card.w > 0 && card.h > 0 && card.intersects(&clip));
+    }
+
+    model.snapshot.workspaces[0].columns.clear();
+    let empty = grid(&model, monitor, viewport, "  ");
+    assert!(empty.cards.is_empty());
+    assert!(!empty.no_matches);
 }
 
 #[test]

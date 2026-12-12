@@ -24,6 +24,13 @@ color = "#17fff9"
 enabled = false
 strength = 0.05
 
+# [scratchpads]
+# labels = { "1" = "Notes" }
+
+# [quake]
+# command = "wezterm-gui.exe" # executable name on PATH or an absolute path; empty disables Quake
+# height = 0.45
+
 # Unpinned workspaces cycle through the connected monitors in order:
 # 0 = primary, then left to right. An out-of-range pin falls back to monitor 0.
 # Optional label = "Web" adds a caption in the bar; commands still use name.
@@ -72,6 +79,10 @@ name = "9"
 "alt+shift+o" = "toggle-overview"
 "alt+backquote" = "window-switcher next"
 "alt+shift+backquote" = "window-switcher prev"
+"ctrl+alt+backquote" = "toggle-quake"
+# Optional scratchpad bindings; slots 1 through 10 are unbound by default.
+# "ctrl+shift+1" = "scratchpad 1"
+# "ctrl+shift+alt+1" = "scratchpad-assign 1"
 "alt+1" = "workspace 1"
 "alt+shift+1" = "move-to-workspace 1"
 "ctrl+alt+1" = "focus-column 1"

@@ -182,6 +182,12 @@ mod tests {
                 monitors: vec![],
                 workspaces: vec![],
                 focused_window: Some(WindowId(42)),
+                scratchpads: vec![loom_core::ScratchpadSnapshot {
+                    slot: 1,
+                    window: Some(WindowId(7)),
+                    visible: false,
+                    label: Some("Notes".into()),
+                }],
             },
             windows: [(
                 WindowId(42),
@@ -198,7 +204,10 @@ mod tests {
             serde_json::from_str::<Value>(&response).unwrap(),
             json!({
                 "ok": true,
-                "state": {"monitors": [], "workspaces": [], "focused_window": 42},
+                "state": {
+                    "monitors": [], "workspaces": [], "focused_window": 42,
+                    "scratchpads": [{"slot": 1, "window": 7, "visible": false, "label": "Notes"}]
+                },
                 "windows": {"42": {"title": "Editor\nDocument", "process_path": r"C:\editor.exe"}}
             })
         );

@@ -34,6 +34,9 @@ AutoHotkey together.
   locale. Click a chip to switch, or click an icon to focus that window.
 - **Floating windows**: toggle a window out of the tiled layout without losing workspace
   membership. Floating windows return to their last position when their workspace reopens.
+- **Scratchpads**: park up to ten windows and summon them centred on the current workspace.
+- **Quake terminal**: launch a configured terminal on demand and toggle it as an always-on-top
+  drop-down on the focused monitor.
 - **Focus border** in the accent colour on the active window (Windows 11). Optional
   **inactive-window dimming** keeps the foreground window undimmed.
 - **TOML config** (reload with `Alt+Shift+R`), OmniWM-style default shortcuts and window rules.
@@ -94,6 +97,8 @@ to check the current user's registration and `loomwm autostart disable` to remov
 | `Ctrl+Alt+Space` | Toggle the command palette |
 | `Alt+Shift+O` | Toggle the workspace Overview |
 | `Alt+Backquote` / `Alt+Shift+Backquote` | Cycle forward / backward through recent windows |
+| `Ctrl+Alt+Backquote` | Toggle the Quake terminal (when configured) |
+| Unbound | Show/hide a scratchpad or assign the focused window to a slot |
 | `Alt+Shift+Q` | Close the focused window |
 | `Alt+Shift+R` | Reload the config |
 | `Alt+Shift+E` | Quit loomwm (windows are restored) |
@@ -140,6 +145,13 @@ show_focused_title = true
 enabled = false
 strength = 0.05               # black overlay opacity, from 0.0 to 1.0
 
+[scratchpads]
+labels = { "1" = "Notes" }    # optional names for slots 1–10
+
+[quake]
+command = "wezterm-gui.exe"  # executable on PATH or an absolute path; empty by default
+height = 0.45                # fraction of the available work area, greater than 0 and at most 1
+
 [[workspaces]]
 name = "1"
 label = "Web"                 # optional: display “1 Web”; commands still use "1"
@@ -157,6 +169,9 @@ ignore = true                 # leave the window completely unmanaged
 [keybindings]
 "alt+1" = "workspace 1"
 "alt+shift+e" = "quit"
+"ctrl+alt+backquote" = "toggle-quake"
+"ctrl+shift+1" = "scratchpad 1"
+"ctrl+alt+shift+1" = "scratchpad-assign 1"
 ```
 
 A new window normally joins the active workspace on the monitor containing its centre;
@@ -167,6 +182,18 @@ previously used `float = true` to exclude a window, use `ignore = true` instead.
 Dimming is suspended when an unmanaged window has focus or while the palette, Overview, or
 switcher is open.
 
+Run `loomc scratchpad-assign 1` with a window focused to park it. Run `loomc scratchpad 1`
+to summon or park it, and assign it to the same slot again while focused to release it as
+a regular floating window. Assigning to an occupied slot leaves it unchanged. Slots are
+session-only; closing a window frees its slot. The state returned by `loomc state` includes
+each slot's number, window ID, visibility, and optional label.
+
+Quake is disabled until you set `command` to an executable that opens a new window. On
+first toggle loomwm waits up to five seconds for that window; an already-open window is
+not adopted. Toggle again to park it, or show it on the now-focused monitor. Closing the
+terminal lets the next toggle launch it again. If you have an existing `[keybindings]`
+table, add `"ctrl+alt+backquote" = "toggle-quake"` to enable the shortcut.
+
 Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down`,
 `move left|right|up|down`, `focus-first`, `focus-last`, `focus-column <n>`,
 `move-column left|right|first|last`, `workspace <name>|next|prev|back`,
@@ -174,6 +201,7 @@ Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down
 `cycle-width next|prev`, `set-width <0.1-1.0>`, `resize <±fraction>`, `toggle-full-width`,
 `toggle-fullscreen`, `toggle-floating`, `balance`, `center`, `close`, `reload`, `quit`,
 `toggle-palette`, `toggle-overview`, `window-switcher next|prev`, `toggle-dim`,
+`scratchpad <1–10>`, `scratchpad-assign <1–10>`, `toggle-quake`,
 `exec <command line>` (configured bindings and palette only; refused over IPC).
 
 ## Scripting with `loomc`

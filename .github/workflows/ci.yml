@@ -12,7 +12,7 @@ jobs:
   core:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -24,7 +24,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -32,7 +32,18 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --workspace --release
-      - uses: actions/upload-artifact@v4
+      - name: Collect GPUI shaders for cross builds
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force gpui-shaders | Out-Null
+          Get-ChildItem target/release/build -Recurse -Filter *.cso |
+            Where-Object { $_.FullName -match 'gpui_renderer_d3d11' } |
+            Copy-Item -Destination gpui-shaders
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gpui-shaders
+          path: gpui-shaders/*.cso
+      - uses: actions/upload-artifact@v7
         with:
           name: loomwm-windows-x64
           path: |

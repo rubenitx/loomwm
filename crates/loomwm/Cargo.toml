@@ -12,5 +12,8 @@ readme = "../../README.md"
 loom-core.workspace = true
 loom-win32.workspace = true
 
+[build-dependencies]
+embed-resource.workspace = true
+
 [lints]
 workspace = true

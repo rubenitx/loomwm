@@ -1,6 +1,6 @@
 use std::{collections::HashSet, time::Duration};
 
-use loom_config::{Hotkey, Key};
+use loom_config::{Hotkey, Key, RuleMatch};
 use loom_core::{MonitorSnapshot, Rect, WindowId};
 
 #[derive(Default)]
@@ -36,7 +36,7 @@ pub(super) struct QuakeLaunch {
 
 impl QuakeLaunch {
     pub fn pending(elapsed: Duration) -> bool {
-        elapsed < Duration::from_secs(5)
+        elapsed < Duration::from_secs(10)
     }
 
     pub fn matches(&self, elapsed: Duration, id: WindowId, pid: u32, process_path: &str) -> bool {
@@ -49,6 +49,31 @@ impl QuakeLaunch {
         Self::pending(elapsed)
             && !self.existing.contains(&id)
             && (pid == self.pid || same_executable)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Adoption {
+    Ignore,
+    Quake,
+    Workspace,
+}
+
+pub(super) fn window_adoption(
+    pending: Option<(&QuakeLaunch, Duration)>,
+    id: WindowId,
+    pid: u32,
+    process_path: &str,
+    rules: &RuleMatch<'_>,
+) -> Adoption {
+    if rules.ignore == Some(true) {
+        Adoption::Ignore
+    } else if pending
+        .is_some_and(|(launch, elapsed)| launch.matches(elapsed, id, pid, process_path))
+    {
+        Adoption::Quake
+    } else {
+        Adoption::Workspace
     }
 }
 
@@ -79,7 +104,6 @@ pub(super) struct WindowFacts<'a> {
     pub own_process: bool,
     pub class: &'a str,
     pub title: &'a str,
-    pub ignore: bool,
 }
 
 pub(super) fn manageable(facts: &WindowFacts<'_>) -> bool {
@@ -91,7 +115,6 @@ pub(super) fn manageable(facts: &WindowFacts<'_>) -> bool {
         && facts.resizable
         && !facts.own_process
         && !facts.title.trim().is_empty()
-        && !facts.ignore
         && ![
             "Progman",
             "WorkerW",
@@ -228,6 +251,8 @@ mod monitor_order_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn quake_adopts_only_new_windows_matching_the_launch_before_timeout() {
         let launch = QuakeLaunch {
@@ -241,10 +266,41 @@ mod tests {
         assert!(launch.matches(open, WindowId(2), 99, matching));
         assert!(!launch.matches(open, WindowId(1), 13, matching));
         assert!(!launch.matches(open, WindowId(2), 99, r"C:\wezterm-gui.exe\other.exe"));
-        assert!(!launch.matches(Duration::from_secs(5), WindowId(2), 13, matching));
+        assert!(launch.matches(Duration::from_millis(9_999), WindowId(2), 99, matching));
+        assert!(!launch.matches(Duration::from_secs(10), WindowId(2), 13, matching));
     }
 
-    use super::*;
+    #[test]
+    fn quake_takes_precedence_over_workspace_placement_but_keeps_explicit_ignores() {
+        let launch = QuakeLaunch {
+            pid: 13,
+            executable: "wezterm-gui.exe".to_owned(),
+            existing: [WindowId(1)].into(),
+        };
+        let rules = RuleMatch {
+            workspace: Some("2"),
+            float: Some(false),
+            width: Some(0.5),
+            ..RuleMatch::default()
+        };
+        let choose = |secs, id, rules| {
+            window_adoption(
+                Some((&launch, Duration::from_secs(secs))),
+                WindowId(id),
+                99,
+                r"C:\Program Files\WezTerm\wezterm-gui.exe",
+                rules,
+            )
+        };
+        assert_eq!(choose(9, 2, &rules), Adoption::Quake);
+        assert_eq!(choose(9, 1, &rules), Adoption::Workspace);
+        assert_eq!(choose(10, 2, &rules), Adoption::Workspace);
+        let ignored = RuleMatch {
+            ignore: Some(true),
+            ..rules
+        };
+        assert_eq!(choose(9, 2, &ignored), Adoption::Ignore);
+    }
 
     #[test]
     fn history_promotes_confirmed_focus_without_duplicates_and_forgets_removed_windows() {
@@ -289,7 +345,6 @@ mod tests {
             own_process: false,
             class: "Editor",
             title: "Document",
-            ignore: false,
         }
     }
 
@@ -327,10 +382,6 @@ mod tests {
             },
             WindowFacts {
                 title: " ",
-                ..candidate()
-            },
-            WindowFacts {
-                ignore: true,
                 ..candidate()
             },
         ] {

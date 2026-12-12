@@ -220,10 +220,13 @@ session-only; closing a window frees its slot. The state returned by `loomc stat
 each slot's number, window ID, visibility, and optional label.
 
 Quake is disabled until you set `command` to an executable that opens a new window. On
-first toggle loomwm waits up to five seconds for that window; an already-open window is
-not adopted. Toggle again to park it, or show it on the now-focused monitor. Closing the
-terminal lets the next toggle launch it again. If you have an existing `[keybindings]`
-table, add `"ctrl+alt+backquote" = "toggle-quake"` to enable the shortcut.
+first toggle loomwm waits up to ten seconds for a manageable new window from the launched
+process or from an existing process with the same executable name. Already-open windows
+are not adopted. Quake takes precedence over workspace placement rules. If no eligible
+window opens in time, loomwm logs a warning and the next toggle retries. Toggle an adopted
+terminal to park it or show it on the now-focused monitor; closing it also lets the next
+toggle launch it again. If you have an existing `[keybindings]` table, add
+`"ctrl+alt+backquote" = "toggle-quake"` to enable the shortcut.
 
 Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down`,
 `move left|right|up|down`, `focus-first`, `focus-last`, `focus-column <n>`,

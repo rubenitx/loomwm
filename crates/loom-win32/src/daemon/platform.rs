@@ -28,12 +28,12 @@ use ::windows::Win32::{
     },
 };
 use ::windows::core::w;
-use loom_config::Config;
+use loom_config::{Config, RuleMatch};
 use loom_core::{Command, FloatingMode, MonitorInfo, Step, WindowId, World};
 
 use super::{
     Update, WindowMeta,
-    decisions::{FocusHistory, QuakeLaunch, border_color, dim_target},
+    decisions::{Adoption, FocusHistory, QuakeLaunch, border_color, dim_target, window_adoption},
 };
 use crate::{Error, Result};
 use events::{Event, WAKE_EVENTS};
@@ -294,6 +294,11 @@ fn run(
             WM_TIMER if message.hwnd.is_invalid() && animation_timer.matches(message.wParam) => {
                 windows::animate_frame(Instant::now(), false);
             }
+            WM_TIMER if message.hwnd.is_invalid() && state.quake_timer_matches(message.wParam) => {
+                if state.poll_quake() {
+                    state.refresh(None, &channels);
+                }
+            }
             WM_HOTKEY if message.hwnd.is_invalid() => {
                 if let Some(command) = state.hotkeys.command(message.wParam.0 as i32)
                     && state.request(Request::Command(command), &channels)
@@ -353,6 +358,29 @@ impl Drop for AnimationTimer {
     }
 }
 
+struct QuakeTimer(usize);
+
+impl QuakeTimer {
+    fn start() -> Option<Self> {
+        // SAFETY: this timer belongs to the WM thread and delivers WM_TIMER to its queue.
+        let id = unsafe { SetTimer(None, 0, 100, None) };
+        if id == 0 { None } else { Some(Self(id)) }
+    }
+}
+
+impl Drop for QuakeTimer {
+    fn drop(&mut self) {
+        // SAFETY: the pending launch drops its timer on the same thread that created it.
+        let _ = unsafe { KillTimer(None, self.0) };
+    }
+}
+
+struct PendingQuake {
+    started: Instant,
+    launch: QuakeLaunch,
+    timer: QuakeTimer,
+}
+
 struct State {
     config: Config,
     reload_path: Option<PathBuf>,
@@ -366,7 +394,7 @@ struct State {
     switcher_requests: [u64; 2],
     focus_history: FocusHistory,
     overlay_visible: bool,
-    pending_quake: Option<(Instant, QuakeLaunch)>,
+    pending_quake: Option<PendingQuake>,
     quake_focus: Option<WindowId>,
     dim: dim::Overlays,
     hotkeys: hotkeys::Hotkeys,
@@ -466,31 +494,25 @@ impl State {
             self.suspend(id);
             return;
         }
-        let Some(candidate) = windows::inspect(id, &self.config) else {
+        let Some(candidate) = windows::inspect(id) else {
             self.remove(id, true);
             return;
         };
-        if !self.metadata.contains_key(&id) {
-            if self
-                .pending_quake
-                .as_ref()
-                .is_some_and(|(started, launch)| {
-                    launch.matches(
-                        started.elapsed(),
-                        id,
-                        candidate.original.pid,
-                        &candidate.meta.process_path,
-                    )
-                })
-                && self.world.adopt_quake(id)
-            {
-                self.pending_quake = None;
-                self.quake_focus = Some(id);
-                windows::remember(id, candidate.original, true);
-                self.focus_history.track(id);
-                self.metadata.insert(id, candidate.meta);
+        let mut rules = candidate.rules(&self.config);
+        match self.adoption(id, &candidate, &rules) {
+            Adoption::Ignore => {
+                self.remove(id, true);
                 return;
             }
+            Adoption::Quake => {
+                if self.adopt_quake(id, &candidate) {
+                    return;
+                }
+                rules = candidate.rules(&self.config);
+            }
+            Adoption::Workspace => {}
+        }
+        if !self.metadata.contains_key(&id) {
             let snapshot = self.world.snapshot();
             let suspended = self.minimized_workspaces.remove(&id);
             let (workspace, floating) = suspended.as_ref().map_or_else(
@@ -498,16 +520,16 @@ impl State {
                     (
                         super::decisions::adoption_workspace(
                             candidate.original.rect,
-                            candidate.workspace.as_deref(),
+                            rules.workspace,
                             &snapshot.monitors,
                         ),
-                        candidate.floating,
+                        rules.float.unwrap_or(false),
                     )
                 },
                 |(workspace, floating)| (Some(workspace.as_str()), *floating),
             );
             // World takes its new-column width from the current layout settings.
-            let width = candidate.width.filter(|_| !floating);
+            let width = rules.width.filter(|_| !floating);
             if let Some(width) = width {
                 let mut settings = self.config.layout.clone();
                 settings.default_width = width;
@@ -530,15 +552,87 @@ impl State {
         self.metadata.insert(id, candidate.meta);
     }
 
-    fn launch_quake(&mut self) {
-        if self
+    fn adoption(
+        &self,
+        id: WindowId,
+        candidate: &windows::Candidate,
+        rules: &RuleMatch<'_>,
+    ) -> Adoption {
+        let pending = self
             .pending_quake
             .as_ref()
-            .is_some_and(|(started, _)| QuakeLaunch::pending(started.elapsed()))
-        {
-            return;
+            .filter(|_| !self.metadata.contains_key(&id))
+            .map(|pending| (&pending.launch, pending.started.elapsed()));
+        window_adoption(
+            pending,
+            id,
+            candidate.original.pid,
+            &candidate.meta.process_path,
+            rules,
+        )
+    }
+
+    fn adopt_quake(&mut self, id: WindowId, candidate: &windows::Candidate) -> bool {
+        if !self.world.adopt_quake(id) {
+            return false;
         }
         self.pending_quake = None;
+        self.quake_focus = Some(id);
+        windows::remember(id, candidate.original, true);
+        self.focus_history.track(id);
+        self.metadata.insert(id, candidate.meta.clone());
+        true
+    }
+
+    fn quake_timer_matches(&self, id: WPARAM) -> bool {
+        self.pending_quake
+            .as_ref()
+            .is_some_and(|pending| pending.timer.0 == id.0)
+    }
+
+    fn expire_quake(&mut self) {
+        if let Some(pending) = &self.pending_quake
+            && !QuakeLaunch::pending(pending.started.elapsed())
+        {
+            log::warn!(
+                "Quake terminal {:?} did not open a new manageable window before the timeout",
+                pending.launch.executable
+            );
+            self.pending_quake = None;
+        }
+    }
+
+    fn poll_quake(&mut self) -> bool {
+        self.expire_quake();
+        let Some(pending) = &self.pending_quake else {
+            return false;
+        };
+        // A show event can arrive before a window meets the manageability checks. Retry only
+        // new windows, without applying any ordinary workspace rules during this scan.
+        let Ok(ids) = windows::all() else {
+            return false;
+        };
+        for id in ids {
+            if pending.launch.existing.contains(&id)
+                || self.metadata.contains_key(&id)
+                || windows::minimized(id)
+            {
+                continue;
+            }
+            if let Some(candidate) = windows::inspect(id)
+                && self.adoption(id, &candidate, &candidate.rules(&self.config)) == Adoption::Quake
+            {
+                return self.adopt_quake(id, &candidate);
+            }
+        }
+        false
+    }
+
+    fn launch_quake(&mut self) {
+        self.expire_quake();
+        if self.pending_quake.is_some() {
+            return;
+        }
         let existing = match windows::all() {
             Ok(ids) => ids.into_iter().collect(),
             Err(error) => {
@@ -546,18 +640,23 @@ impl State {
                 return;
             }
         };
+        let Some(timer) = QuakeTimer::start() else {
+            log::warn!("could not start the Quake window discovery timer");
+            return;
+        };
         let started = Instant::now();
         let executable = self.config.quake.command.trim();
         match process::Command::new(executable).spawn() {
             Ok(child) => {
-                self.pending_quake = Some((
+                self.pending_quake = Some(PendingQuake {
                     started,
-                    QuakeLaunch {
+                    launch: QuakeLaunch {
                         pid: child.id(),
                         executable: executable.to_owned(),
                         existing,
                     },
-                ))
+                    timer,
+                });
             }
             Err(error) => log::warn!("could not start Quake terminal: {error}"),
         }

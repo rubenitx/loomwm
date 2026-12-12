@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use loom_config::Config;
+use loom_config::{Config, RuleMatch};
 use loom_core::{FloatingMode, MonitorInfo, Placement, Rect, WindowId};
 use windows::Win32::{
     Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
@@ -45,9 +45,13 @@ pub(super) const DEFAULT_BORDER: u32 = 0xffff_ffff;
 pub(super) struct Candidate {
     pub meta: WindowMeta,
     pub original: Original,
-    pub workspace: Option<String>,
-    pub width: Option<f32>,
-    pub floating: bool,
+    class: String,
+}
+
+impl Candidate {
+    pub fn rules<'a>(&self, config: &'a Config) -> RuleMatch<'a> {
+        config.match_rules(&self.meta.process_path, &self.class, &self.meta.title)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -181,7 +185,7 @@ unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
     true.into()
 }
 
-pub(super) fn inspect(id: WindowId, config: &Config) -> Option<Candidate> {
+pub(super) fn inspect(id: WindowId) -> Option<Candidate> {
     let window = hwnd(id);
     // SAFETY: queries validate window handles and only write into the supplied buffers.
     unsafe {
@@ -216,32 +220,21 @@ pub(super) fn inspect(id: WindowId, config: &Config) -> Option<Candidate> {
             own_process: pid == GetCurrentProcessId(),
             class: &class,
             title: &title,
-            ignore: false,
         };
         if !manageable(&facts) {
-            return None;
-        }
-        let process_path = process_path(pid);
-        let rules = config.match_rules(&process_path, &class, &title);
-        if !manageable(&WindowFacts {
-            ignore: rules.ignore.unwrap_or(false),
-            ..facts
-        }) {
             return None;
         }
         Some(Candidate {
             meta: WindowMeta {
                 title,
-                process_path,
+                process_path: process_path(pid),
             },
             original: Original {
                 rect: window_rect(window)?,
                 pid,
                 topmost: ex_style & WS_EX_TOPMOST.0 != 0,
             },
-            workspace: rules.workspace.map(str::to_owned),
-            width: rules.width,
-            floating: rules.float.unwrap_or(false),
+            class,
         })
     }
 }

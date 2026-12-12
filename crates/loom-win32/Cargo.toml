@@ -1,0 +1,17 @@
+[package]
+name = "loom-win32"
+description = "Win32 backend for loomwm: window discovery and placement."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+loom-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[lints]
+workspace = true

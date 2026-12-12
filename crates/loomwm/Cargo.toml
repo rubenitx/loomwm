@@ -1,0 +1,16 @@
+[package]
+name = "loomwm"
+description = "A scrolling tiling window manager for Windows, inspired by niri and OmniWM."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+loom-core.workspace = true
+loom-win32.workspace = true
+
+[lints]
+workspace = true

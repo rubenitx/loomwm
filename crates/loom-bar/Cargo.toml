@@ -1,0 +1,15 @@
+[package]
+name = "loom-bar"
+description = "GPU-rendered status bar for loomwm, built with GPUI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+
+[lints]
+workspace = true

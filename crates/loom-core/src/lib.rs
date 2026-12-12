@@ -1,0 +1,12 @@
+//! Platform-independent layout engine for loomwm.
+//!
+//! The core idea comes from niri (and OmniWM on macOS): windows live in
+//! **columns** laid out on an infinite horizontal **strip**. The monitor is a
+//! viewport that scrolls over the strip so the focused column is always fully
+//! visible. Nothing here talks to the OS, so every rule is unit-testable.
+
+mod geometry;
+mod strip;
+
+pub use geometry::Rect;
+pub use strip::{Column, Placement, Strip, WindowId};

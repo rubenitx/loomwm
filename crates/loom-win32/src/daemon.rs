@@ -24,6 +24,7 @@ pub struct Update {
     pub snapshot: Snapshot,
     pub windows: HashMap<WindowId, WindowMeta>,
     pub palette_requests: u64,
+    pub overview_requests: u64,
     pub bindings: Vec<Binding>,
 }
 

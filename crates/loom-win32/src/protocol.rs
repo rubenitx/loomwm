@@ -104,6 +104,10 @@ mod tests {
             parse_request(br#"{"command":"toggle-palette"}"#),
             Ok(Request::Command(Command::TogglePalette))
         );
+        assert_eq!(
+            parse_request(br#"{"command":"toggle-overview"}"#),
+            Ok(Request::Command(Command::ToggleOverview))
+        );
         assert_eq!(parse_request(br#"{"query":"state"}"#), Ok(Request::State));
         assert_eq!(
             parse_request(br#"{"subscribe":true}"#),
@@ -153,6 +157,7 @@ mod tests {
         let update = Update {
             // UI-only metadata must never change the wire response.
             palette_requests: 1,
+            overview_requests: 1,
             bindings: loom_config::Config::default().keybindings,
             snapshot: Snapshot {
                 monitors: vec![],

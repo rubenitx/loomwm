@@ -37,6 +37,7 @@ pub struct Effects {
     pub reload: bool,
     pub toggle_bar: bool,
     pub toggle_palette: bool,
+    pub toggle_overview: bool,
 }
 
 /// Read-only state for UI and IPC clients.
@@ -342,6 +343,7 @@ impl World {
             Reload => effects.reload = true,
             ToggleBar => effects.toggle_bar = true,
             TogglePalette => effects.toggle_palette = true,
+            ToggleOverview => effects.toggle_overview = true,
             ToggleFloating => {
                 if let Some(index) = self.active_workspace() {
                     self.workspaces[index].toggle_floating();

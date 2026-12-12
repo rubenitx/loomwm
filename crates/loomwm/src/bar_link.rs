@@ -30,6 +30,7 @@ pub fn bar_model(update: loom_win32::daemon::Update) -> BarModel {
     BarModel {
         snapshot: update.snapshot,
         palette_requests: update.palette_requests,
+        overview_requests: update.overview_requests,
         bindings: update.bindings,
         windows: update
             .windows
@@ -69,7 +70,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bar_model_carries_palette_requests_and_configured_bindings() {
+    fn bar_model_carries_overlay_requests_and_configured_bindings() {
         let id = loom_core::WindowId(42);
         let snapshot = loom_core::Snapshot {
             monitors: vec![],
@@ -89,6 +90,7 @@ mod tests {
             )]
             .into(),
             palette_requests: 2,
+            overview_requests: 3,
             bindings: bindings.clone(),
         });
         assert_eq!(model.snapshot, snapshot);
@@ -100,6 +102,7 @@ mod tests {
             }
         );
         assert_eq!(model.palette_requests, 2);
+        assert_eq!(model.overview_requests, 3);
         assert_eq!(model.bindings, bindings);
     }
 

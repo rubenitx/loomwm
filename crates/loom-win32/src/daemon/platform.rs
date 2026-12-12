@@ -309,6 +309,7 @@ struct State {
     metadata: HashMap<WindowId, WindowMeta>,
     minimized_workspaces: HashMap<WindowId, (String, bool)>,
     palette_requests: u64,
+    overview_requests: u64,
     hotkeys: hotkeys::Hotkeys,
     accent: Option<u32>,
 }
@@ -327,6 +328,7 @@ impl State {
             metadata: HashMap::new(),
             minimized_workspaces: HashMap::new(),
             palette_requests: 0,
+            overview_requests: 0,
             hotkeys: hotkeys::Hotkeys::default(),
             accent: None,
         };
@@ -486,6 +488,9 @@ impl State {
                 if effects.toggle_palette {
                     self.palette_requests = self.palette_requests.wrapping_add(1);
                 }
+                if effects.toggle_overview {
+                    self.overview_requests = self.overview_requests.wrapping_add(1);
+                }
                 effects.focus
             }
             Request::Focus(id) => self.world.on_focus(id).then_some(id),
@@ -552,6 +557,7 @@ impl State {
             snapshot: self.world.snapshot(),
             windows: self.metadata.clone(),
             palette_requests: self.palette_requests,
+            overview_requests: self.overview_requests,
             bindings: self.config.keybindings.clone(),
         };
         let mut updates = lock(&channels.updates);

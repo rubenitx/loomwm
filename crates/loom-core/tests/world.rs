@@ -512,6 +512,13 @@ fn backend_actions_return_only_their_effect_and_do_not_mutate_the_world() {
                 ..Effects::default()
             },
         ),
+        (
+            "toggle-overview",
+            Effects {
+                toggle_overview: true,
+                ..Effects::default()
+            },
+        ),
     ] {
         assert_eq!(run(&mut world, cmd), expected);
         assert_eq!(world.snapshot(), before);
@@ -563,6 +570,7 @@ fn every_command_parses_and_displays_round_trip() {
         "quit",
         "toggle-bar",
         "toggle-palette",
+        "toggle-overview",
         "exec app --flag  \"two words\"",
     ] {
         let parsed: Command = input.parse().unwrap();
@@ -650,6 +658,7 @@ fn parse_error_names_the_input() {
         "set-width 1.01",
         "resize +NaN",
         "quit later",
+        "toggle-overview extra",
     ] {
         assert_eq!(
             input.parse::<Command>().unwrap_err().to_string(),

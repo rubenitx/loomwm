@@ -11,6 +11,8 @@ use std::{
 #[cfg(any(windows, test))]
 mod bmp;
 #[cfg(any(windows, test))]
+mod overview;
+#[cfg(any(windows, test))]
 mod palette;
 #[cfg(any(windows, test))]
 mod presentation;
@@ -57,6 +59,8 @@ pub struct BarModel {
     pub windows: HashMap<WindowId, WindowMeta>,
     /// Cumulative toggle requests; ordinary updates leave this unchanged.
     pub palette_requests: u64,
+    /// Cumulative Overview toggle requests.
+    pub overview_requests: u64,
     pub bindings: Vec<Binding>,
 }
 
@@ -81,7 +85,7 @@ pub fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sender<BarAc
     run_with_bar_visibility(config, true, updates, actions);
 }
 
-/// Runs the palette even when the workspace bar windows are disabled.
+/// Runs the palette and Overview even when the workspace bar windows are disabled.
 pub fn run_with_bar_visibility(
     config: BarConfig,
     show_bar: bool,

@@ -1,8 +1,10 @@
 mod clock;
 mod icons;
 mod native;
+mod overview;
 mod palette;
 mod stats;
+mod thumbnails;
 
 use std::{
     cell::RefCell,
@@ -486,6 +488,8 @@ pub(super) fn run(
                 let icons = Rc::new(RefCell::new(Icons::default()));
                 let mut palette =
                     palette::PaletteHost::new(config.accent, actions.clone(), icons.clone());
+                let mut overview =
+                    overview::OverviewHost::new(config.accent, actions.clone(), icons.clone());
                 loop {
                     let mut changed = false;
                     // Bound each drain so continuous updates cannot starve the UI.
@@ -504,6 +508,7 @@ pub(super) fn run(
                     }
                     if let Some(model) = &model {
                         palette.sync(cx, model, changed).await;
+                        overview.sync(cx, model, changed).await;
                     }
                     let now = Instant::now();
                     if show_bar && config.show_clock && now >= next_clock_update {

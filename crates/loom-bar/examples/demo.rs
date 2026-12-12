@@ -53,6 +53,7 @@ fn main() {
     let (actions, input) = mpsc::channel();
     let feed = thread::spawn(move || {
         let mut palette_requests = 0u64;
+        let mut overview_requests = 0u64;
         let mut cycle = [1, 2, 3, 4, 5].into_iter().cycle().map(WindowId);
         world.on_focus(cycle.next().unwrap());
         loop {
@@ -60,6 +61,7 @@ fn main() {
                 snapshot: world.snapshot(),
                 windows: metadata.clone(),
                 palette_requests,
+                overview_requests,
                 bindings: vec![],
             };
             if updates.send(model).is_err() {
@@ -79,6 +81,9 @@ fn main() {
                     }
                     if effects.toggle_palette {
                         palette_requests = palette_requests.wrapping_add(1);
+                    }
+                    if effects.toggle_overview {
+                        overview_requests = overview_requests.wrapping_add(1);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {

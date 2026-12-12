@@ -28,6 +28,7 @@ pub(super) struct PerMonitorDpi(DPI_AWARENESS_CONTEXT);
 
 impl PerMonitorDpi {
     pub(super) fn enter() -> Self {
+        // SAFETY: This modifies only the current thread and uses a predefined DPI context.
         Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
     }
 }
@@ -35,6 +36,7 @@ impl PerMonitorDpi {
 impl Drop for PerMonitorDpi {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: The saved context was returned for the current UI thread.
             unsafe { SetThreadDpiAwarenessContext(self.0) };
         }
     }
@@ -56,6 +58,7 @@ impl BarPlacement {
         };
         // The snapshot area has already reserved space for the bar; the native
         // area excludes only shell appbars (e.g. the taskbar).
+        // SAFETY: info has the required size and remains writable during the call.
         let area = if unsafe { GetMonitorInfoW(handle, &mut info).as_bool() } {
             let shell = info.rcWork;
             Rect::new(
@@ -75,31 +78,45 @@ impl BarPlacement {
     }
 
     pub(super) fn window_bounds(&self) -> WindowBounds {
-        let (mut dpi_x, mut dpi_y) = (0, 0);
-        let result =
-            unsafe { GetDpiForMonitor(self.monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
-        let dpi = if result.is_ok() && dpi_x != 0 {
-            dpi_x
-        } else {
-            96
-        };
-        let [x, y, w, h] = logical_bar_bounds(self.rect, dpi);
-        WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+        logical_window_bounds(self.monitor, self.rect)
+    }
+}
+
+pub(super) fn overlay_bounds(monitor: &MonitorSnapshot) -> WindowBounds {
+    logical_window_bounds(HMONITOR(monitor.id.0 as usize as _), monitor.bounds)
+}
+
+fn logical_window_bounds(monitor: HMONITOR, rect: Rect) -> WindowBounds {
+    let (mut dpi_x, mut dpi_y) = (0, 0);
+    // SAFETY: The monitor comes from the current snapshot; both DPI outputs are writable.
+    let result = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+    let dpi = if result.is_ok() && dpi_x != 0 {
+        dpi_x
+    } else {
+        96
+    };
+    let [x, y, w, h] = logical_bar_bounds(rect, dpi);
+    WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+}
+
+pub(super) fn window_handle(window: &mut gpui::Window, kind: &str, monitor: u64) -> Option<HWND> {
+    // SAFETY: GetCurrentThreadId takes no arguments and returns the calling thread's ID.
+    let thread = unsafe { GetCurrentThreadId() };
+    let title = format!("loomwm {kind} / {thread} / {monitor}");
+    // GPUI does not re-export its raw handle trait. Name this window
+    // before looking it up, and verify it belongs to our GUI thread.
+    window.set_window_title(&title);
+    // SAFETY: The title is a live NUL-terminated string; no output pointer is needed.
+    unsafe {
+        let hwnd = FindWindowW(PCWSTR::null(), &HSTRING::from(title)).ok()?;
+        (GetWindowThreadProcessId(hwnd, None) == thread).then_some(hwnd)
     }
 }
 
 pub(super) fn nonactivating_window(window: &mut gpui::Window, monitor: u64) -> Option<HWND> {
-    let title = format!("loomwm bar / {} / {monitor}", unsafe {
-        GetCurrentThreadId()
-    });
-    // GPUI does not re-export its raw handle trait. Name this window
-    // before looking it up, and verify it belongs to our GUI thread.
-    window.set_window_title(&title);
+    let hwnd = window_handle(window, "bar", monitor)?;
+    // SAFETY: The handle belongs to this GUI thread and the subclass uses no custom data.
     unsafe {
-        let hwnd = FindWindowW(PCWSTR::null(), &HSTRING::from(title)).ok()?;
-        if GetWindowThreadProcessId(hwnd, None) != GetCurrentThreadId() {
-            return None;
-        }
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE.0 as isize) == 0
             || !SetWindowSubclass(hwnd, Some(no_activate), 1, 0).as_bool()
@@ -123,11 +140,13 @@ unsafe extern "system" fn no_activate(
         // without swallowing the click or preventing GPUI from delivering input.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_POINTERACTIVATE => LRESULT(PA_NOACTIVATE as isize),
+        // SAFETY: Forward the original message arguments within the active subclass callback.
         _ => unsafe { DefSubclassProc(hwnd, message, wparam, lparam) },
     }
 }
 
 pub(super) fn place(hwnd: HWND, rect: Rect) -> windows::core::Result<()> {
+    // SAFETY: HWND is an opaque handle validated by Win32; no pointer buffers are passed.
     unsafe {
         SetWindowPos(
             hwnd,

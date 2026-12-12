@@ -91,6 +91,7 @@ to check the current user's registration and `loomwm autostart disable` to remov
 | `Ctrl+Alt+Shift+↑/↓` | Move the window to the previous / next workspace |
 | `Ctrl+Win+Tab` | Focus the next monitor |
 | `Ctrl+Alt+Space` | Toggle the command palette |
+| `Alt+Shift+O` | Toggle the workspace Overview |
 | `Alt+Shift+Q` | Close the focused window |
 | `Alt+Shift+R` | Reload the config |
 | `Alt+Shift+E` | Quit loomwm (windows are restored) |
@@ -99,6 +100,12 @@ The palette searches windows across all workspaces and lists commands with their
 shortcuts. Type to filter, use the arrows or Tab / Shift+Tab to select, and press Enter to
 activate the result. Esc or switching away closes the palette. If you have an existing
 `[keybindings]` table, add `"ctrl+alt+space" = "toggle-palette"` to enable the shortcut.
+
+Overview shows the focused monitor’s workspaces with live window previews where Windows
+supports them and app icons otherwise. Type to filter by title or app, use arrows or
+Tab / Shift+Tab to select, and press Enter or click a card to focus its window. Use Esc,
+the same shortcut, or a backdrop click to dismiss. With a custom `[keybindings]` table,
+add `"alt+shift+o" = "toggle-overview"` to enable the shortcut.
 
 ## Configuration
 
@@ -150,7 +157,7 @@ Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down
 `move-to-workspace <name>|next|prev`, `focus-monitor next|prev`, `move-to-monitor next|prev`,
 `cycle-width next|prev`, `set-width <0.1-1.0>`, `resize <±fraction>`, `toggle-full-width`,
 `toggle-fullscreen`, `toggle-floating`, `balance`, `center`, `close`, `reload`, `quit`,
-`toggle-palette`, `exec <command line>` (configured bindings and palette only; refused over IPC).
+`toggle-palette`, `toggle-overview`, `exec <command line>` (configured bindings and palette only; refused over IPC).
 
 ## Scripting with `loomc`
 
@@ -189,7 +196,7 @@ crates/
 - [ ] Smooth scroll animations
 - [x] Command palette (GPUI)
 - [ ] Window switcher (GPUI)
-- [ ] Overview of all workspaces
+- [x] Overview of the focused monitor’s workspaces (GPUI)
 - [ ] Dwindle (BSP) layout per workspace
 
 ## Contributing

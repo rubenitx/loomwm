@@ -297,14 +297,63 @@ fn execute(args: impl Iterator<Item = String>, out: &mut impl Write, err: &mut i
     0
 }
 
+/// A GUI-subsystem process starts without standard handles. When launched from a terminal,
+/// attach to it and point stdout/stderr at its console unless they were redirected, so CLI
+/// output and errors still show up. Launches from Start/Raycast have no console to attach to.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE},
+        Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        },
+        System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE,
+            STD_OUTPUT_HANDLE, SetStdHandle,
+        },
+    };
+    use windows::core::w;
+
+    fn missing(kind: STD_HANDLE) -> bool {
+        // SAFETY: GetStdHandle only reads the process parameter block.
+        unsafe { GetStdHandle(kind) }.map_or(true, |handle| {
+            handle.is_invalid() || handle == HANDLE::default()
+        })
+    }
+
+    let (out_missing, err_missing) = (missing(STD_OUTPUT_HANDLE), missing(STD_ERROR_HANDLE));
+    // SAFETY: attaching to the parent's console has no preconditions; failure means no terminal.
+    if !(out_missing || err_missing) || unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_err() {
+        return;
+    }
+    // SAFETY: CONOUT$ is the attached console's screen buffer; the handle lives for the process.
+    let Ok(console) = (unsafe {
+        CreateFileW(
+            w!("CONOUT$"),
+            (GENERIC_READ | GENERIC_WRITE).0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }) else {
+        return;
+    };
+    // SAFETY: `console` is a valid handle owned by the process for its whole lifetime.
+    unsafe {
+        if out_missing {
+            let _ = SetStdHandle(STD_OUTPUT_HANDLE, console);
+        }
+        if err_missing {
+            let _ = SetStdHandle(STD_ERROR_HANDLE, console);
+        }
+    }
+}
+
 fn main() -> ExitCode {
     #[cfg(windows)]
-    {
-        use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-
-        // Reuse a terminal if present, but never allocate a console for GUI launches.
-        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
-    }
+    attach_parent_console();
     ExitCode::from(execute(
         std::env::args().skip(1),
         &mut io::stdout(),

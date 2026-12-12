@@ -1,0 +1,117 @@
+[layout]
+gap = 16
+default_width = 0.5
+width_presets = [0.3333333333, 0.5, 0.6666666667]
+single_window_fill = true
+center = "never" # "never", "always", or "on-overflow"
+
+[bar]
+enabled = true
+height = 32
+show_labels = true
+hide_empty_workspaces = false
+background_opacity = 0.85
+accent = "#17fff9"
+show_clock = true
+show_focused_title = true
+
+[border]
+enabled = true
+color = "#17fff9"
+
+# Optional zero-based monitor indices assign workspaces to displays (primary = 0).
+[[workspaces]]
+name = "1"
+
+[[workspaces]]
+name = "2"
+
+[[workspaces]]
+name = "3"
+
+[[workspaces]]
+name = "4"
+
+[[workspaces]]
+name = "5"
+
+[[workspaces]]
+name = "6"
+
+[[workspaces]]
+name = "7"
+
+[[workspaces]]
+name = "8"
+
+[[workspaces]]
+name = "9"
+
+# Rules are optional. All specified match fields must match (case-insensitive substring).
+# Each setting comes from the first matching rule that sets it.
+# [[rules]]
+# match_process = "example.exe"
+# match_class = "Example"
+# match_title = "Editor"
+# float = true
+# workspace = "3"
+# width = 0.33
+
+# Omit this table to use the defaults, or use an empty table to disable all bindings.
+[keybindings]
+"alt+1" = "workspace 1"
+"alt+shift+1" = "move-to-workspace 1"
+"ctrl+alt+1" = "focus-column 1"
+"alt+2" = "workspace 2"
+"alt+shift+2" = "move-to-workspace 2"
+"ctrl+alt+2" = "focus-column 2"
+"alt+3" = "workspace 3"
+"alt+shift+3" = "move-to-workspace 3"
+"ctrl+alt+3" = "focus-column 3"
+"alt+4" = "workspace 4"
+"alt+shift+4" = "move-to-workspace 4"
+"ctrl+alt+4" = "focus-column 4"
+"alt+5" = "workspace 5"
+"alt+shift+5" = "move-to-workspace 5"
+"ctrl+alt+5" = "focus-column 5"
+"alt+6" = "workspace 6"
+"alt+shift+6" = "move-to-workspace 6"
+"ctrl+alt+6" = "focus-column 6"
+"alt+7" = "workspace 7"
+"alt+shift+7" = "move-to-workspace 7"
+"ctrl+alt+7" = "focus-column 7"
+"alt+8" = "workspace 8"
+"alt+shift+8" = "move-to-workspace 8"
+"ctrl+alt+8" = "focus-column 8"
+"alt+9" = "workspace 9"
+"alt+shift+9" = "move-to-workspace 9"
+"ctrl+alt+9" = "focus-column 9"
+"alt+left" = "focus left"
+"alt+shift+left" = "move left"
+"alt+right" = "focus right"
+"alt+shift+right" = "move right"
+"alt+up" = "focus up"
+"alt+shift+up" = "move up"
+"alt+down" = "focus down"
+"alt+shift+down" = "move down"
+"alt+home" = "focus-first"
+"alt+end" = "focus-last"
+"ctrl+alt+shift+left" = "move-column left"
+"ctrl+alt+shift+right" = "move-column right"
+"ctrl+alt+home" = "move-column first"
+"ctrl+alt+end" = "move-column last"
+"alt+period" = "cycle-width next"
+"alt+comma" = "cycle-width prev"
+"alt+minus" = "resize -0.05"
+"alt+equal" = "resize +0.05"
+"alt+shift+f" = "toggle-full-width"
+"alt+enter" = "toggle-fullscreen"
+"alt+shift+b" = "balance"
+"alt+c" = "center"
+"ctrl+alt+tab" = "workspace back"
+"ctrl+alt+shift+up" = "move-to-workspace prev"
+"ctrl+alt+shift+down" = "move-to-workspace next"
+"ctrl+win+tab" = "focus-monitor next"
+"alt+shift+q" = "close"
+"alt+shift+r" = "reload"
+"alt+shift+e" = "quit"

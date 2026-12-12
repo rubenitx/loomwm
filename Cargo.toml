@@ -11,6 +11,7 @@ authors = ["rubenitx"]
 
 [workspace.dependencies]
 loom-core = { path = "crates/loom-core", version = "0.0.1" }
+loom-config = { path = "crates/loom-config", version = "0.0.1" }
 loom-win32 = { path = "crates/loom-win32", version = "0.0.1" }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -20,6 +21,8 @@ gpui = "0.3"
 gpui_platform = "0.3"
 embed-resource = "3"
 serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+log = "0.4"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

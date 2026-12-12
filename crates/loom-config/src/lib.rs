@@ -1,0 +1,302 @@
+//! TOML configuration and platform-independent hotkeys for loomwm.
+
+mod hotkey;
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt, fs,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+use loom_core::{CenterMode, Command, LayoutSettings, WorkspaceConfig};
+use serde::Deserialize;
+
+pub use hotkey::{Hotkey, Key, Modifiers, ParseHotkeyError};
+
+pub const DEFAULT_TOML: &str = include_str!("../default.toml");
+
+#[derive(Debug)]
+pub struct Error(String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub layout: LayoutSettings,
+    pub bar: BarConfig,
+    pub border: BorderConfig,
+    pub workspaces: Vec<WorkspaceConfig>,
+    pub keybindings: Vec<Binding>,
+    pub rules: Vec<Rule>,
+}
+
+impl Config {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref();
+        fs::read_to_string(path)
+            .map_err(|error| Error(error.to_string()))
+            .and_then(|input| input.parse())
+            .map_err(|error| Error(format!("{}: {error}", path.display())))
+    }
+
+    /// The standard per-user Windows configuration path, when APPDATA is set.
+    pub fn default_path() -> Option<PathBuf> {
+        std::env::var_os("APPDATA")
+            .filter(|p| !p.is_empty())
+            .map(|p| PathBuf::from(p).join("loomwm").join("config.toml"))
+    }
+
+    pub fn match_rules(&self, process_path: &str, class: &str, title: &str) -> RuleMatch<'_> {
+        let process_path = process_path.to_lowercase();
+        let class = class.to_lowercase();
+        let title = title.to_lowercase();
+        let mut matched = RuleMatch::default();
+        for rule in &self.rules {
+            if contains(&process_path, &rule.match_process)
+                && contains(&class, &rule.match_class)
+                && contains(&title, &rule.match_title)
+            {
+                matched.float = matched.float.or(rule.float);
+                matched.workspace = matched.workspace.or(rule.workspace.as_deref());
+                matched.width = matched.width.or(rule.width);
+            }
+        }
+        matched
+    }
+}
+
+fn contains(value: &str, pattern: &Option<String>) -> bool {
+    pattern
+        .as_ref()
+        .is_none_or(|pattern| value.contains(&pattern.to_lowercase()))
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            layout: LayoutSettings::default(),
+            bar: BarConfig::default(),
+            border: BorderConfig::default(),
+            workspaces: default_workspaces(),
+            keybindings: default_bindings(),
+            rules: Vec::new(),
+        }
+    }
+}
+
+impl FromStr for Config {
+    type Err = Error;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let raw: RawConfig = toml::from_str(input).map_err(|error| Error(error.to_string()))?;
+        Ok(Self {
+            layout: raw.layout.into(),
+            bar: raw.bar,
+            border: raw.border,
+            workspaces: raw
+                .workspaces
+                .map_or_else(default_workspaces, |workspaces| {
+                    workspaces
+                        .into_iter()
+                        .map(|w| WorkspaceConfig {
+                            name: w.name,
+                            monitor: w.monitor,
+                        })
+                        .collect()
+                }),
+            keybindings: match raw.keybindings {
+                Some(bindings) => parse_bindings(bindings)?,
+                None => default_bindings(),
+            },
+            rules: raw.rules,
+        })
+    }
+}
+
+fn default_workspaces() -> Vec<WorkspaceConfig> {
+    (1..=9)
+        .map(|name| WorkspaceConfig {
+            name: name.to_string(),
+            monitor: None,
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Binding {
+    pub name: String,
+    pub hotkey: Hotkey,
+    pub command: Command,
+}
+
+fn default_bindings() -> Vec<Binding> {
+    let raw: RawConfig = toml::from_str(DEFAULT_TOML).expect("embedded default.toml is valid");
+    parse_bindings(raw.keybindings.expect("embedded keybindings are present"))
+        .expect("embedded keybindings are valid")
+}
+
+fn parse_bindings(bindings: BTreeMap<String, String>) -> Result<Vec<Binding>, Error> {
+    let mut seen = HashSet::new();
+    bindings
+        .into_iter()
+        .map(|(name, input)| {
+            let hotkey = name
+                .parse()
+                .map_err(|error| Error(format!("binding {name:?}: {error}")))?;
+            if !seen.insert(hotkey) {
+                return Err(Error(format!("duplicate hotkey for binding {name:?}")));
+            }
+            let command = input
+                .parse()
+                .map_err(|error| Error(format!("binding {name:?}: {error}")))?;
+            Ok(Binding {
+                name,
+                hotkey,
+                command,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BarConfig {
+    pub enabled: bool,
+    pub height: i32,
+    pub show_labels: bool,
+    pub hide_empty_workspaces: bool,
+    pub background_opacity: f32,
+    pub accent: String,
+    pub show_clock: bool,
+    pub show_focused_title: bool,
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            height: 32,
+            show_labels: true,
+            hide_empty_workspaces: false,
+            background_opacity: 0.85,
+            accent: "#17fff9".into(),
+            show_clock: true,
+            show_focused_title: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BorderConfig {
+    pub enabled: bool,
+    pub color: String,
+}
+
+impl Default for BorderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            color: "#17fff9".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub match_process: Option<String>,
+    pub match_class: Option<String>,
+    pub match_title: Option<String>,
+    pub float: Option<bool>,
+    pub workspace: Option<String>,
+    pub width: Option<f32>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct RuleMatch<'a> {
+    pub float: Option<bool>,
+    pub workspace: Option<&'a str>,
+    pub width: Option<f32>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawConfig {
+    layout: Layout,
+    bar: BarConfig,
+    border: BorderConfig,
+    workspaces: Option<Vec<Workspace>>,
+    keybindings: Option<BTreeMap<String, String>>,
+    rules: Vec<Rule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Workspace {
+    name: String,
+    monitor: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Layout {
+    gap: i32,
+    default_width: f32,
+    width_presets: Vec<f32>,
+    single_window_fill: bool,
+    center: Center,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Center {
+    Never,
+    Always,
+    OnOverflow,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        let LayoutSettings {
+            gap,
+            default_width,
+            width_presets,
+            single_window_fill,
+            ..
+        } = LayoutSettings::default();
+        Self {
+            gap,
+            default_width,
+            width_presets,
+            single_window_fill,
+            center: Center::Never,
+        }
+    }
+}
+
+impl From<Layout> for LayoutSettings {
+    fn from(layout: Layout) -> Self {
+        Self {
+            gap: layout.gap,
+            default_width: layout.default_width,
+            width_presets: layout.width_presets,
+            single_window_fill: layout.single_window_fill,
+            center: match layout.center {
+                Center::Never => CenterMode::Never,
+                Center::Always => CenterMode::Always,
+                Center::OnOverflow => CenterMode::OnOverflow,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

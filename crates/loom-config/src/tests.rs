@@ -1,0 +1,315 @@
+use super::*;
+
+#[test]
+fn documented_file_matches_defaults_and_has_every_binding() {
+    let parsed = Config::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("default.toml")).unwrap();
+    assert_eq!(parsed, Config::default());
+    let expected = [
+        ("alt+1", "workspace 1"),
+        ("alt+shift+1", "move-to-workspace 1"),
+        ("ctrl+alt+1", "focus-column 1"),
+        ("alt+2", "workspace 2"),
+        ("alt+shift+2", "move-to-workspace 2"),
+        ("ctrl+alt+2", "focus-column 2"),
+        ("alt+3", "workspace 3"),
+        ("alt+shift+3", "move-to-workspace 3"),
+        ("ctrl+alt+3", "focus-column 3"),
+        ("alt+4", "workspace 4"),
+        ("alt+shift+4", "move-to-workspace 4"),
+        ("ctrl+alt+4", "focus-column 4"),
+        ("alt+5", "workspace 5"),
+        ("alt+shift+5", "move-to-workspace 5"),
+        ("ctrl+alt+5", "focus-column 5"),
+        ("alt+6", "workspace 6"),
+        ("alt+shift+6", "move-to-workspace 6"),
+        ("ctrl+alt+6", "focus-column 6"),
+        ("alt+7", "workspace 7"),
+        ("alt+shift+7", "move-to-workspace 7"),
+        ("ctrl+alt+7", "focus-column 7"),
+        ("alt+8", "workspace 8"),
+        ("alt+shift+8", "move-to-workspace 8"),
+        ("ctrl+alt+8", "focus-column 8"),
+        ("alt+9", "workspace 9"),
+        ("alt+shift+9", "move-to-workspace 9"),
+        ("ctrl+alt+9", "focus-column 9"),
+        ("alt+left", "focus left"),
+        ("alt+shift+left", "move left"),
+        ("alt+right", "focus right"),
+        ("alt+shift+right", "move right"),
+        ("alt+up", "focus up"),
+        ("alt+shift+up", "move up"),
+        ("alt+down", "focus down"),
+        ("alt+shift+down", "move down"),
+        ("alt+home", "focus-first"),
+        ("alt+end", "focus-last"),
+        ("ctrl+alt+shift+left", "move-column left"),
+        ("ctrl+alt+shift+right", "move-column right"),
+        ("ctrl+alt+home", "move-column first"),
+        ("ctrl+alt+end", "move-column last"),
+        ("alt+period", "cycle-width next"),
+        ("alt+comma", "cycle-width prev"),
+        ("alt+minus", "resize -0.05"),
+        ("alt+equal", "resize +0.05"),
+        ("alt+shift+f", "toggle-full-width"),
+        ("alt+enter", "toggle-fullscreen"),
+        ("alt+shift+b", "balance"),
+        ("alt+c", "center"),
+        ("ctrl+alt+tab", "workspace back"),
+        ("ctrl+alt+shift+up", "move-to-workspace prev"),
+        ("ctrl+alt+shift+down", "move-to-workspace next"),
+        ("ctrl+win+tab", "focus-monitor next"),
+        ("alt+shift+q", "close"),
+        ("alt+shift+r", "reload"),
+        ("alt+shift+e", "quit"),
+    ];
+    assert_eq!(parsed.keybindings.len(), expected.len());
+    for (key, command) in expected {
+        assert!(
+            parsed
+                .keybindings
+                .iter()
+                .any(|binding| binding.hotkey == key.parse().unwrap()
+                    && binding.command == command.parse().unwrap()),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        parsed
+            .workspaces
+            .iter()
+            .map(|w| (w.name.clone(), w.monitor))
+            .collect::<Vec<_>>(),
+        (1..=9).map(|i| (i.to_string(), None)).collect::<Vec<_>>()
+    );
+    assert_eq!(parsed.layout, LayoutSettings::default());
+    assert_eq!(
+        parsed.bar,
+        BarConfig {
+            enabled: true,
+            height: 32,
+            show_labels: true,
+            hide_empty_workspaces: false,
+            background_opacity: 0.85,
+            accent: "#17fff9".into(),
+            show_clock: true,
+            show_focused_title: true,
+        }
+    );
+    assert_eq!(
+        parsed.border,
+        BorderConfig {
+            enabled: true,
+            color: "#17fff9".into()
+        }
+    );
+    assert!(parsed.rules.is_empty());
+}
+
+#[test]
+fn partial_sections_override_only_specified_values() {
+    assert_eq!("".parse::<Config>().unwrap(), Config::default());
+    let parsed = Config::from_str(
+        r#"
+        [layout]
+        gap = 24
+        default_width = 0.6
+        width_presets = [0.2, 0.6, 0.8]
+        single_window_fill = false
+        center = "on-overflow"
+        [bar]
+        enabled = false
+        [border]
+        enabled = false
+        [[workspaces]]
+        name = "coding"
+        monitor = 1
+        [keybindings]
+        "alt+shift+1" = "move-to-workspace 1"
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed.layout,
+        LayoutSettings {
+            gap: 24,
+            default_width: 0.6,
+            width_presets: vec![0.2, 0.6, 0.8],
+            single_window_fill: false,
+            center: CenterMode::OnOverflow
+        }
+    );
+    assert_eq!(
+        Config::from_str("[layout]\ncenter = \"always\"")
+            .unwrap()
+            .layout
+            .center,
+        CenterMode::Always
+    );
+    assert!(!parsed.bar.enabled);
+    assert!(parsed.bar.show_clock);
+    assert!(!parsed.border.enabled);
+    assert_eq!(parsed.border.color, "#17fff9");
+    assert_eq!(
+        parsed.workspaces,
+        [WorkspaceConfig {
+            name: "coding".into(),
+            monitor: Some(1)
+        }]
+    );
+    assert_eq!(parsed.keybindings.len(), 1);
+    assert_eq!(
+        parsed.keybindings[0].command.to_string(),
+        "move-to-workspace 1"
+    );
+    assert!(
+        Config::from_str("[keybindings]")
+            .unwrap()
+            .keybindings
+            .is_empty()
+    );
+}
+
+#[test]
+fn hotkeys_parse_all_key_families_and_modifiers() {
+    for c in 'a'..='z' {
+        assert_eq!(c.to_string().parse::<Hotkey>().unwrap().key, Key::Letter(c));
+    }
+    for n in 0..=9 {
+        assert_eq!(n.to_string().parse::<Hotkey>().unwrap().key, Key::Digit(n));
+    }
+    for n in 1..=24 {
+        assert_eq!(
+            format!("f{n}").parse::<Hotkey>().unwrap().key,
+            Key::Function(n)
+        );
+    }
+    use Key::*;
+    let keys = [
+        ("left", Left),
+        ("right", Right),
+        ("up", Up),
+        ("down", Down),
+        ("home", Home),
+        ("end", End),
+        ("enter", Enter),
+        ("space", Space),
+        ("tab", Tab),
+        ("escape", Escape),
+        ("backspace", Backspace),
+        ("minus", Minus),
+        ("equal", Equal),
+        ("comma", Comma),
+        ("period", Period),
+        ("backquote", Backquote),
+        ("slash", Slash),
+        ("semicolon", Semicolon),
+        ("quote", Quote),
+        ("bracketleft", BracketLeft),
+        ("bracketright", BracketRight),
+        ("backslash", Backslash),
+        ("pageup", PageUp),
+        ("pagedown", PageDown),
+    ];
+    for (name, key) in keys {
+        assert_eq!(
+            format!("alt+ctrl+shift+win+{name}").parse(),
+            Ok(Hotkey {
+                mods: Modifiers {
+                    alt: true,
+                    ctrl: true,
+                    shift: true,
+                    win: true
+                },
+                key
+            })
+        );
+    }
+}
+
+#[test]
+fn rejects_hotkeys_and_commands_with_the_offending_input() {
+    for (input, invalid) in [
+        ("alt+F25", "F25"),
+        ("alt+f0", "f0"),
+        ("alt+bad-key", "bad-key"),
+        ("wrong+a", "wrong"),
+        ("alt+alt+a", "alt"),
+        ("ctrl+", "\"\""),
+        ("alt+a+b", "a"),
+    ] {
+        assert!(
+            input
+                .parse::<Hotkey>()
+                .unwrap_err()
+                .to_string()
+                .contains(invalid)
+        );
+    }
+    let error = Config::from_str("[keybindings]\n\"alt+z\" = \"not-a-command\"")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("alt+z") && error.contains("not-a-command"),
+        "{error}"
+    );
+    let error = Config::from_str("[layout]\ncenter = \"somewhere\"")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("somewhere"), "{error}");
+}
+
+#[test]
+fn every_rule_predicate_must_match_and_first_match_wins_per_field() {
+    let config = Config::from_str(
+        r#"
+        [[rules]]
+        match_class = "editor"
+        match_process = "tool.exe"
+        match_title = "draft"
+        float = false
+        [[rules]]
+        match_title = "DRAFT"
+        float = true
+        workspace = "3"
+        [[rules]]
+        match_process = "TOOL.EXE"
+        width = 0.33
+        workspace = "4"
+        [[rules]]
+        width = 0.7
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        config.match_rules("C:\\Tool.EXE", "SomeEditor", "A Draft"),
+        RuleMatch {
+            float: Some(false),
+            workspace: Some("3"),
+            width: Some(0.33)
+        }
+    );
+    assert_eq!(
+        config
+            .match_rules("C:\\Tool.EXE", "OtherClass", "A Draft")
+            .float,
+        Some(true)
+    );
+    assert_eq!(
+        config
+            .match_rules("OTHER.EXE", "SomeEditor", "A Draft")
+            .width,
+        Some(0.7)
+    );
+    assert_eq!(
+        config.match_rules("C:\\Tool.EXE", "SomeEditor", "Final"),
+        RuleMatch {
+            float: None,
+            workspace: Some("4"),
+            width: Some(0.33)
+        }
+    );
+    assert_eq!(
+        Config::default().match_rules("", "", ""),
+        RuleMatch::default()
+    );
+}

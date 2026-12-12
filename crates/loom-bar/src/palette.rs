@@ -267,7 +267,7 @@ mod tests {
             switcher_requests: [0; 2],
             recent_windows: vec![],
             managed_foreground: None,
-            bindings: vec![],
+            bindings: Default::default(),
             windows: [(2, "Browser", "brave.exe"), (3, "Downloads", "brave.exe")]
                 .into_iter()
                 .map(|(id, title, process_path)| {
@@ -306,7 +306,7 @@ mod tests {
             switcher_requests: [0; 2],
             recent_windows: vec![],
             managed_foreground: None,
-            bindings: vec![],
+            bindings: Default::default(),
         };
         let command = Command::Exec("example.exe".into());
         let bindings: Vec<_> = ["alt+a", "ctrl+space"]

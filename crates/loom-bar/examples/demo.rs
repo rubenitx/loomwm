@@ -74,7 +74,7 @@ fn main() {
                 switcher_requests,
                 recent_windows: recent_windows.to_vec(),
                 managed_foreground,
-                bindings: vec![],
+                bindings: Default::default(),
             };
             if updates.send(model).is_err() {
                 break;

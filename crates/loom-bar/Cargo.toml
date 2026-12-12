@@ -12,6 +12,7 @@ loom-core.workspace = true
 loom-config.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+log.workspace = true
 windows = { workspace = true, features = [
     "Win32_Globalization",
     "Win32_Graphics_Dwm",

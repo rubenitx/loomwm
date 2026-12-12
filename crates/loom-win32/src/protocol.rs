@@ -181,7 +181,7 @@ mod tests {
             switcher_requests: [3, 5],
             recent_windows: vec![WindowId(42)],
             managed_foreground: Some(WindowId(42)),
-            bindings: loom_config::Config::default().keybindings,
+            bindings: loom_config::Config::default().keybindings.into(),
             snapshot: Snapshot {
                 monitors: vec![],
                 workspaces: vec![loom_core::WorkspaceSnapshot {

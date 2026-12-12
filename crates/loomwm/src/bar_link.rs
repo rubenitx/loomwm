@@ -83,7 +83,7 @@ mod tests {
             scratchpads: vec![],
         };
         let path = r"C:\Windows\notepad.exe";
-        let bindings = loom_config::Config::default().keybindings;
+        let bindings = std::sync::Arc::from(loom_config::Config::default().keybindings);
         let model = bar_model(loom_win32::daemon::Update {
             snapshot: snapshot.clone(),
             windows: [(
@@ -99,7 +99,7 @@ mod tests {
             switcher_requests: [4, 5],
             recent_windows: vec![id],
             managed_foreground: Some(id),
-            bindings: bindings.clone(),
+            bindings: std::sync::Arc::clone(&bindings),
         });
         assert_eq!(model.snapshot, snapshot);
         assert_eq!(
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(model.switcher_requests, [4, 5]);
         assert_eq!(model.recent_windows, [id]);
         assert_eq!(model.managed_foreground, Some(id));
-        assert_eq!(model.bindings, bindings);
+        assert!(std::sync::Arc::ptr_eq(&model.bindings, &bindings));
     }
 
     #[test]

@@ -96,6 +96,26 @@ fn rejects_malformed_autostart_commands_before_touching_the_registry() {
     assert_eq!(invoke(&["autostart", "--help"]), invoke(&["--help"]));
 }
 
+#[test]
+fn rejects_config_for_disable_and_status_consistently() {
+    for operation in ["disable", "status"] {
+        for args in [
+            vec!["autostart", operation, "--config", "my.toml"],
+            vec!["autostart", operation, "--config"],
+            vec!["--config", "my.toml", "autostart", operation],
+        ] {
+            assert_eq!(
+                invoke(&args),
+                (
+                    2,
+                    String::new(),
+                    format!("--config is only supported with autostart enable\n{EXPECTED_USAGE}")
+                )
+            );
+        }
+    }
+}
+
 #[cfg(not(windows))]
 #[test]
 fn autostart_accepts_every_operation_but_requires_windows() {

@@ -1,6 +1,10 @@
 //! Dedicated Win32 window-manager thread and its cross-thread interface.
 
-use std::{collections::HashMap, path::PathBuf, sync::mpsc::Receiver};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, mpsc::Receiver},
+};
 
 use loom_config::{Binding, Config};
 use loom_core::{Command, Snapshot, WindowId};
@@ -31,7 +35,7 @@ pub struct Update {
     pub switcher_requests: [u64; 2],
     pub recent_windows: Vec<WindowId>,
     pub managed_foreground: Option<WindowId>,
-    pub bindings: Vec<Binding>,
+    pub bindings: Arc<[Binding]>,
 }
 
 /// Owns the daemon; dropping it requests shutdown and waits for restoration.

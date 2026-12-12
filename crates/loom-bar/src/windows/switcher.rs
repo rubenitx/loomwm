@@ -14,20 +14,19 @@ use loom_core::{MonitorId, Rect, WindowId};
 use windows::Win32::{
     Foundation::HWND,
     Graphics::Gdi::HMONITOR,
-    UI::{
-        Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_MENU},
-        WindowsAndMessaging::GetForegroundWindow,
-    },
+    UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_MENU},
 };
 
 use crate::{
     BarAction, BarModel,
-    switcher::{SHADOW_MARGIN, layout, placement, selection},
+    switcher::{
+        KeyGate, Opening, SHADOW_MARGIN, layout, opening, placement, selection, take_steps,
+    },
 };
 
 use super::{
     icons::Icons,
-    native::{logical_window_bounds, monitor_dpi, place, window_handle},
+    native::{foreground, logical_window_bounds, monitor_dpi, place, window_handle},
     thumbnails::Thumbnails,
 };
 
@@ -37,11 +36,6 @@ const FOOTER: i32 = 40;
 fn held(key: VIRTUAL_KEY) -> bool {
     // SAFETY: This reads the async state of one predefined virtual key.
     unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
-}
-
-fn foreground() -> HWND {
-    // SAFETY: GetForegroundWindow only returns an opaque handle.
-    unsafe { GetForegroundWindow() }
 }
 
 struct Switcher {
@@ -61,6 +55,7 @@ struct Switcher {
     _activation: Subscription,
     activated: bool,
     closing: bool,
+    keys: Rc<KeyGate>,
     pending: Rc<Cell<Option<WindowId>>>,
 }
 
@@ -83,6 +78,7 @@ impl Switcher {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
+            self.keys.cancel();
             self.cancel(window);
             cx.stop_propagation();
             window.prevent_default();
@@ -117,6 +113,7 @@ impl Switcher {
             return;
         }
         if held(VK_ESCAPE) {
+            self.keys.cancel();
             self.cancel(window);
             return;
         }
@@ -333,6 +330,7 @@ pub(super) struct SwitcherHost {
     accent: Hsla,
     actions: Sender<BarAction>,
     icons: Rc<RefCell<Icons>>,
+    keys: Rc<KeyGate>,
     pending: Rc<Cell<Option<WindowId>>>,
 }
 
@@ -344,6 +342,7 @@ impl SwitcherHost {
             accent: rgb(accent).into(),
             actions,
             icons,
+            keys: Rc::default(),
             pending: Rc::default(),
         }
     }
@@ -353,8 +352,9 @@ impl SwitcherHost {
     }
 
     pub async fn sync(&mut self, cx: &mut AsyncApp, model: &Rc<BarModel>, changed: bool) {
-        let steps =
-            std::array::from_fn(|i| model.switcher_requests[i].wrapping_sub(self.requests[i]));
+        let steps = take_steps(&mut self.requests, model.switcher_requests);
+        let alt = held(VK_MENU);
+        let suppressed = self.keys.suppress_request(alt, held(VK_ESCAPE));
         if let Some(open) = self.handle {
             if open
                 .update(cx, |view, window, cx| {
@@ -362,7 +362,6 @@ impl SwitcherHost {
                 })
                 .is_ok()
             {
-                self.requests = model.switcher_requests;
                 return;
             }
             self.handle = None;
@@ -372,8 +371,7 @@ impl SwitcherHost {
                 return;
             }
         }
-        self.requests = model.switcher_requests;
-        if steps == [0; 2] || held(VK_ESCAPE) {
+        if steps == [0; 2] || suppressed {
             return;
         }
         let ids = model.recent_windows.clone();
@@ -385,7 +383,7 @@ impl SwitcherHost {
         ) else {
             return;
         };
-        if !held(VK_MENU) {
+        if !alt {
             self.focus(ids[selected]);
             return;
         }
@@ -411,10 +409,11 @@ impl SwitcherHost {
         };
         let bounds = logical_window_bounds(native_monitor, rect);
         let origin = foreground();
-        let (model, icons, accent, pending) = (
+        let (model, icons, accent, keys, pending) = (
             model.clone(),
             self.icons.clone(),
             self.accent,
+            self.keys.clone(),
             self.pending.clone(),
         );
         let result = cx
@@ -463,6 +462,7 @@ impl SwitcherHost {
                                 _activation: activation,
                                 activated: window.is_window_active(),
                                 closing: false,
+                                keys,
                                 pending,
                             }
                         })
@@ -474,15 +474,34 @@ impl SwitcherHost {
             Ok(open) => {
                 let hwnd = open.update(cx, |view, _, _| view.hwnd).unwrap_or_default();
                 // Move outside the GPUI borrow because SetWindowPos synchronously dispatches WM_SIZE.
-                if hwnd.is_invalid() {
-                    eprintln!("loom-bar: cannot find window switcher HWND");
-                    let _ = open.update(cx, |view, window, _| view.cancel(window));
-                } else if let Err(error) = place(hwnd, rect) {
-                    eprintln!("loom-bar: cannot position window switcher: {error}");
-                    let _ = open.update(cx, |view, window, _| view.cancel(window));
+                let positioned = if hwnd.is_invalid() {
+                    false
                 } else {
-                    let _ = open.update(cx, |_, window, _| window.activate_window());
-                }
+                    place(hwnd, rect)
+                        .map_err(|error| {
+                            eprintln!("loom-bar: cannot position window switcher: {error}");
+                        })
+                        .is_ok()
+                };
+                let _ = open.update(cx, |view, window, _| {
+                    let current = foreground();
+                    let alt = held(VK_MENU);
+                    let escape = held(VK_ESCAPE);
+                    if escape {
+                        view.keys.cancel();
+                    }
+                    match opening(
+                        positioned,
+                        current == origin || current == hwnd,
+                        alt,
+                        escape,
+                    ) {
+                        Opening::Cancel => view.cancel(window),
+                        Opening::Commit => view.close(window, view.ids.get(view.selected).copied()),
+                        Opening::Activate if !window.is_window_active() => window.activate_window(),
+                        Opening::Activate => {}
+                    }
+                });
                 self.handle = Some(open);
             }
             Err(error) => eprintln!("loom-bar: cannot open window switcher: {error}"),

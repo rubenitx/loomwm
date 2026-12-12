@@ -35,9 +35,57 @@ pub(crate) fn format_percent(percent: Option<u8>) -> String {
     percent.map_or_else(|| "—".to_owned(), |value| format!("{value}%"))
 }
 
+/// Keep polling after an error, but report only the first failure for this source.
+#[derive(Default)]
+pub(crate) struct FailureNotice(bool);
+
+impl FailureNotice {
+    pub fn sample<T, E>(&mut self, result: Result<T, E>, report: impl FnOnce(E)) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                if !std::mem::replace(&mut self.0, true) {
+                    report(error);
+                }
+                None
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_sensors_report_the_first_error_without_hiding_recovery() {
+        let (mut ram, mut power) = (FailureNotice::default(), FailureNotice::default());
+        let mut warnings = Vec::new();
+        assert_eq!(
+            power.sample(Ok::<_, &str>(None::<Battery>), |e| warnings.push(e)),
+            Some(None)
+        );
+        assert_eq!(
+            ram.sample(Err::<u8, _>("RAM failed"), |e| warnings.push(e)),
+            None
+        );
+        assert_eq!(
+            ram.sample(Err::<u8, _>("RAM failed again"), |e| warnings.push(e)),
+            None
+        );
+        assert_eq!(ram.sample(Ok(52), |e| warnings.push(e)), Some(52));
+        assert_eq!(
+            power.sample(Err::<Option<Battery>, _>("power failed"), |e| warnings
+                .push(e)),
+            None
+        );
+        assert_eq!(
+            ram.sample(Err::<u8, _>("RAM failed after recovery"), |e| warnings
+                .push(e)),
+            None
+        );
+        assert_eq!(warnings, ["RAM failed", "power failed"]);
+    }
 
     #[test]
     fn bar_config_defaults_to_showing_stats_and_the_clock() {

@@ -14,15 +14,20 @@ use windows::{
             },
             Shell::{DefSubclassProc, SetWindowSubclass},
             WindowsAndMessaging::{
-                FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowThreadProcessId,
-                MA_NOACTIVATE, PA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-                SetWindowLongPtrW, SetWindowPos, WM_MOUSEACTIVATE, WM_POINTERACTIVATE,
-                WS_EX_NOACTIVATE,
+                FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
+                GetWindowThreadProcessId, MA_NOACTIVATE, PA_NOACTIVATE, SWP_NOACTIVATE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, WM_MOUSEACTIVATE,
+                WM_POINTERACTIVATE, WS_EX_NOACTIVATE,
             },
         },
     },
     core::{HSTRING, PCWSTR},
 };
+
+pub(super) fn foreground() -> HWND {
+    // SAFETY: This only reads the current foreground HWND and does not dereference it.
+    unsafe { GetForegroundWindow() }
+}
 
 pub(super) struct PerMonitorDpi(DPI_AWARENESS_CONTEXT);
 

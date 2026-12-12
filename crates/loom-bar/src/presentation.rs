@@ -147,7 +147,7 @@ mod tests {
             switcher_requests: [0; 2],
             recent_windows: vec![],
             managed_foreground: None,
-            bindings: vec![],
+            bindings: Default::default(),
             windows: [(
                 WindowId(1),
                 WindowMeta {

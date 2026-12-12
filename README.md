@@ -71,6 +71,7 @@ Logs go to `%LOCALAPPDATA%\loomwm\loomwm.log`.
 To start loomwm when you sign in to Windows, run `loomwm autostart enable` (or
 `loomwm autostart enable --config "C:\My Config\config.toml"`). Use `loomwm autostart status`
 to check the current user's registration and `loomwm autostart disable` to remove it.
+Only `autostart enable` accepts `--config`.
 
 ## Default shortcuts
 

@@ -3,6 +3,16 @@ use std::path::PathBuf;
 use loom_core::{Snapshot, WorkspaceSnapshot};
 
 use super::*;
+
+#[test]
+fn closing_overview_reopens_on_a_new_toggle_instead_of_dispatching_stale_focus() {
+    let target = Some(WindowId(7));
+    assert_eq!(after_close(11, 12, target), AfterClose::Reopen);
+    assert_eq!(after_close(11, 11, target), AfterClose::Focus(WindowId(7)));
+    assert_eq!(after_close(11, 13, target), AfterClose::Focus(WindowId(7)));
+    assert_eq!(after_close(11, 11, None), AfterClose::Idle);
+    assert_eq!(after_close(u64::MAX, 0, target), AfterClose::Reopen);
+}
 use crate::WindowMeta;
 
 fn model() -> BarModel {
@@ -52,7 +62,7 @@ fn model() -> BarModel {
         switcher_requests: [0; 2],
         recent_windows: vec![],
         managed_foreground: None,
-        bindings: vec![],
+        bindings: Default::default(),
     }
 }
 

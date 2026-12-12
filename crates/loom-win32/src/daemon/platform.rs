@@ -28,7 +28,7 @@ use ::windows::Win32::{
     },
 };
 use ::windows::core::w;
-use loom_config::{Config, RuleMatch};
+use loom_config::{Binding, Config, RuleMatch};
 use loom_core::{Command, FloatingMode, MonitorInfo, Step, WindowId, World};
 
 use super::{
@@ -383,6 +383,7 @@ struct PendingQuake {
 
 struct State {
     config: Config,
+    bindings: Arc<[Binding]>,
     reload_path: Option<PathBuf>,
     no_bar: bool,
     world: World,
@@ -407,6 +408,7 @@ impl State {
         let monitors = monitors::all()?;
         world.set_monitors(monitors.clone());
         let mut state = Self {
+            bindings: Arc::from(config.keybindings.as_slice()),
             config,
             reload_path,
             no_bar,
@@ -473,7 +475,7 @@ impl State {
                 })
             })
             .flatten();
-        self.hotkeys.replace(&self.config.keybindings);
+        self.hotkeys.replace(&self.bindings);
     }
 
     fn reserve_bar(&mut self) {
@@ -776,6 +778,9 @@ impl State {
                 if config.quake.command != self.config.quake.command {
                     self.pending_quake = None;
                 }
+                if *self.bindings != config.keybindings {
+                    self.bindings = Arc::from(config.keybindings.as_slice());
+                }
                 self.config = config;
                 self.world.set_settings(self.config.layout.clone());
                 self.configure();
@@ -873,7 +878,7 @@ impl State {
                 })
                 .collect(),
             managed_foreground,
-            bindings: self.config.keybindings.clone(),
+            bindings: Arc::clone(&self.bindings),
         };
         let mut updates = lock(&channels.updates);
         if updates.latest.as_ref() != Some(&update) {

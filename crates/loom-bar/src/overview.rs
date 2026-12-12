@@ -5,6 +5,12 @@ use crate::BarModel;
 const EDGE: i32 = 24;
 const GAP: i32 = 12;
 const HEADING: i32 = 29;
+const INSET_WIDTH_DIVISOR: i32 = 4;
+const CARD_HEIGHT_DIVISOR: i32 = 4;
+const MIN_CARD_WIDTH: i32 = 180;
+const MAX_CARD_WIDTH: i32 = 248;
+const MIN_CARD_HEIGHT: i32 = 84;
+const MAX_CARD_HEIGHT: i32 = 150;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Section {
@@ -21,6 +27,22 @@ pub(crate) struct Grid {
     pub no_matches: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AfterClose {
+    Idle,
+    Focus(WindowId),
+    Reopen,
+}
+
+pub(crate) fn after_close(seen: u64, requests: u64, pending: Option<WindowId>) -> AfterClose {
+    if requests.wrapping_sub(seen) % 2 == 1 {
+        // A new toggle wins over focus from the previous popup.
+        AfterClose::Reopen
+    } else {
+        pending.map_or(AfterClose::Idle, AfterClose::Focus)
+    }
+}
+
 pub(crate) fn grid(
     model: &BarModel,
     monitor: MonitorId,
@@ -28,11 +50,11 @@ pub(crate) fn grid(
     query: &str,
 ) -> Grid {
     let query = query.trim().to_lowercase();
-    let inset = EDGE.min(width / 4).max(0);
+    let inset = EDGE.min(width / INSET_WIDTH_DIVISOR).max(0);
     let available = (width - 2 * inset).max(1);
-    let columns = ((available + GAP) / (180 + GAP)).max(1);
-    let w = ((available - (columns - 1) * GAP) / columns).min(248);
-    let h = (height / 4).clamp(84, 150);
+    let columns = ((available + GAP) / (MIN_CARD_WIDTH + GAP)).max(1);
+    let w = ((available - (columns - 1) * GAP) / columns).min(MAX_CARD_WIDTH);
+    let h = (height / CARD_HEIGHT_DIVISOR).clamp(MIN_CARD_HEIGHT, MAX_CARD_HEIGHT);
     let mut y = GAP;
     let mut sections = Vec::new();
     let mut cards = Vec::new();

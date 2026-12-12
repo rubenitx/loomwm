@@ -13,17 +13,17 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use loom_core::{Direction, MonitorId, Rect, WindowId};
-use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
+use windows::Win32::Foundation::HWND;
 
 use crate::{
     BarAction, BarModel,
-    overview::{Grid, grid, spatial},
+    overview::{AfterClose, Grid, after_close, grid, spatial},
     palette::move_selection,
 };
 
 use super::{
     icons::Icons,
-    native::{overlay_bounds, place, window_handle},
+    native::{foreground, overlay_bounds, place, window_handle},
     thumbnails::Thumbnails,
 };
 
@@ -557,6 +557,10 @@ impl OverviewHost {
         let toggle = model.overview_requests.wrapping_sub(self.requests) % 2 == 1;
         if let Some(open) = self.handle {
             let result = open.update(cx, |this, window, cx| {
+                if this.closing {
+                    // A toggle arriving while the HWND closes belongs to the next popup.
+                    return false;
+                }
                 let monitor_unchanged = model.snapshot.monitors.iter().any(|monitor| {
                     monitor.id == this.monitor && monitor.bounds == this.monitor_bounds
                 });
@@ -572,21 +576,31 @@ impl OverviewHost {
                     this.last_preview_refresh = Instant::now();
                     cx.notify();
                 }
+                true
             });
-            if result.is_ok() {
-                self.requests = model.overview_requests;
+            if let Ok(consume) = result {
+                if consume {
+                    self.requests = model.overview_requests;
+                }
                 return;
             }
             self.handle = None;
-            // Avoid racing the popup shutdown with the WM's foreground activation.
-            if let Some(id) = self.pending_focus.take() {
+        }
+        // Avoid racing popup shutdown with activation, or focusing an old selection
+        // just as a new Overview opens.
+        let action = after_close(
+            self.requests,
+            model.overview_requests,
+            self.pending_focus.take(),
+        );
+        self.requests = model.overview_requests;
+        match action {
+            AfterClose::Idle => return,
+            AfterClose::Focus(id) => {
                 let _ = self.actions.send(BarAction::FocusWindow(id));
                 return;
             }
-        }
-        self.requests = model.overview_requests;
-        if !toggle {
-            return;
+            AfterClose::Reopen => {}
         }
         let Some(monitor) = model
             .snapshot
@@ -598,12 +612,9 @@ impl OverviewHost {
             return;
         };
         let (id, rect, bounds) = (monitor.id, monitor.bounds, overlay_bounds(monitor));
-        // SAFETY: This only reads the current foreground HWND and does not dereference it.
-        let foreground = WindowId(unsafe { GetForegroundWindow() }.0 as usize as u64);
-        let previous = model
-            .windows
-            .contains_key(&foreground)
-            .then_some(foreground);
+        let origin = foreground();
+        let previous = WindowId(origin.0 as usize as u64);
+        let previous = model.windows.contains_key(&previous).then_some(previous);
         let model = model.clone();
         let accent = rgb(self.accent).into();
         let icons = self.icons.clone();
@@ -673,12 +684,21 @@ impl OverviewHost {
             Ok(open) => {
                 // Place outside the app borrow: SetWindowPos synchronously re-enters GPUI.
                 let hwnd = open.update(cx, |view, _, _| view.hwnd).ok().flatten();
-                if let Some(hwnd) = hwnd
-                    && let Err(error) = place(hwnd, rect)
-                {
-                    eprintln!("loom-bar: cannot position Overview: {error}");
-                }
-                let _ = open.update(cx, |_, window, _| window.activate_window());
+                let positioned = hwnd.is_some_and(|hwnd| {
+                    place(hwnd, rect)
+                        .map_err(|error| {
+                            eprintln!("loom-bar: cannot position Overview: {error}");
+                        })
+                        .is_ok()
+                });
+                let _ = open.update(cx, |view, window, _| {
+                    let current = foreground();
+                    if !positioned || (current != origin && Some(current) != hwnd) {
+                        view.close(None, window);
+                    } else if !window.is_window_active() {
+                        window.activate_window();
+                    }
+                });
                 self.handle = Some(open);
             }
             Err(error) => eprintln!("loom-bar: cannot open Overview: {error}"),

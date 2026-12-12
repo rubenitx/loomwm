@@ -7,7 +7,7 @@ use windows::Win32::{
     },
 };
 
-use crate::stats::{Battery, CpuTimes, battery, cpu_percent};
+use crate::stats::{Battery, CpuTimes, FailureNotice, battery, cpu_percent};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Stats {
@@ -19,6 +19,8 @@ pub(super) struct Stats {
 #[derive(Default)]
 pub(super) struct Sampler {
     previous_cpu: Option<CpuTimes>,
+    ram_notice: FailureNotice,
+    power_notice: FailureNotice,
 }
 
 impl Sampler {
@@ -29,8 +31,15 @@ impl Sampler {
             cpu: previous
                 .zip(current)
                 .and_then(|(old, new)| cpu_percent(old, new)),
-            ram: ram_percent(),
-            battery: battery_status(),
+            ram: self.ram_notice.sample(ram_percent(), |error| {
+                log::warn!("could not sample RAM usage: {error}");
+            }),
+            battery: self
+                .power_notice
+                .sample(battery_status(), |error| {
+                    log::warn!("could not sample battery status: {error}");
+                })
+                .flatten(),
         }
     }
 }
@@ -41,6 +50,7 @@ fn cpu_times() -> Option<CpuTimes> {
         FILETIME::default(),
         FILETIME::default(),
     );
+    // SAFETY: Each output points to a separate, writable FILETIME.
     unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
     let ticks =
         |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
@@ -51,17 +61,19 @@ fn cpu_times() -> Option<CpuTimes> {
     })
 }
 
-fn ram_percent() -> Option<u8> {
+fn ram_percent() -> windows::core::Result<u8> {
     let mut memory = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
-    unsafe { GlobalMemoryStatusEx(&mut memory) }.ok()?;
-    Some(memory.dwMemoryLoad as u8)
+    // SAFETY: The initialized structure has the required size in dwLength.
+    unsafe { GlobalMemoryStatusEx(&mut memory) }?;
+    Ok(memory.dwMemoryLoad as u8)
 }
 
-fn battery_status() -> Option<Battery> {
+fn battery_status() -> windows::core::Result<Option<Battery>> {
     let mut power = SYSTEM_POWER_STATUS::default();
-    unsafe { GetSystemPowerStatus(&mut power) }.ok()?;
-    battery(power.BatteryFlag, power.BatteryLifePercent)
+    // SAFETY: The output points to a live, writable SYSTEM_POWER_STATUS.
+    unsafe { GetSystemPowerStatus(&mut power) }?;
+    Ok(battery(power.BatteryFlag, power.BatteryLifePercent))
 }

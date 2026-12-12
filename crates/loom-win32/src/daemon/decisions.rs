@@ -147,6 +147,32 @@ pub(super) fn contains_center(area: Rect, rect: Rect) -> bool {
     (left..left + i64::from(area.w)).contains(&x) && (top..top + i64::from(area.h)).contains(&y)
 }
 
+/// A failed native overlay creation may be retried, but not on every refresh.
+pub(super) struct DimRetry(std::time::Instant);
+
+impl DimRetry {
+    pub fn after_failure(now: std::time::Instant) -> Self {
+        Self(now + std::time::Duration::from_secs(5))
+    }
+
+    pub fn ready(&self, now: std::time::Instant) -> bool {
+        now >= self.0
+    }
+}
+
+pub(super) fn entering_float_rect(
+    last_float: Option<Rect>,
+    tiled: Rect,
+    area: Rect,
+    scratchpad: bool,
+) -> Rect {
+    if scratchpad {
+        tiled
+    } else {
+        last_float.unwrap_or_else(|| centered_float(tiled, area))
+    }
+}
+
 pub(super) fn centered_float(rect: Rect, area: Rect) -> Rect {
     let cap = |dimension: i32| (i64::from(dimension) * 4 / 5).max(1) as i32;
     let w = rect.w.clamp(1, cap(area.w));
@@ -432,6 +458,33 @@ mod tests {
             adoption_workspace(Rect::new(0, -200, 100, 50), None, monitors),
             None
         );
+    }
+
+    #[test]
+    fn dim_creation_retries_only_after_the_backoff() {
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        let retry = DimRetry::after_failure(now);
+        assert!(!retry.ready(now));
+        assert!(!retry.ready(now + Duration::from_millis(4999)));
+        assert!(retry.ready(now + Duration::from_secs(5)));
+        let retry = DimRetry::after_failure(now + Duration::from_secs(5));
+        assert!(!retry.ready(now + Duration::from_secs(5)));
+        assert!(retry.ready(now + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn refloat_uses_the_moved_rect_instead_of_the_latest_tiled_rect() {
+        let area = Rect::new(-1000, 32, 1000, 800);
+        let tiled = Rect::new(-984, 48, 968, 768);
+        let moved = Rect::new(-930, 190, 445, 341);
+        assert_eq!(entering_float_rect(Some(moved), tiled, area, false), moved);
+        assert_eq!(
+            entering_float_rect(None, tiled, area, false),
+            centered_float(tiled, area)
+        );
+        assert_eq!(entering_float_rect(Some(moved), tiled, area, true), tiled);
     }
 
     #[test]

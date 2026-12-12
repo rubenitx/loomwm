@@ -34,7 +34,8 @@ use super::super::{
     WindowMeta,
     animation::Motion,
     decisions::{
-        WindowFacts, centered_float, contains_center, fit_on_screen, manageable, parking_position,
+        WindowFacts, centered_float, contains_center, entering_float_rect, fit_on_screen,
+        manageable, parking_position,
     },
 };
 use super::{monitors, os_error};
@@ -64,6 +65,7 @@ pub(super) struct Original {
 struct Tracked {
     original: Original,
     floating: Option<Floating>,
+    last_float_rect: Option<Rect>,
     quake: bool,
     raised: bool,
     motion: Motion,
@@ -115,6 +117,7 @@ pub(super) fn remember(id: WindowId, original: Original, floating: bool) {
         let tracked = || Tracked {
             original,
             floating: floating.then(|| Floating::new(original.rect)),
+            last_float_rect: None,
             quake: false,
             raised: false,
             motion: Motion::default(),
@@ -294,6 +297,7 @@ impl PlacementPass<'_> {
                 return Ok(());
             };
             let minimized = minimized(placement.id);
+            let was_animating = tracked.motion.is_active();
             let animate = tracked
                 .motion
                 .update_visibility(placement.visible && !minimized, fullscreen);
@@ -312,7 +316,14 @@ impl PlacementPass<'_> {
                     animate,
                 )
             } else {
-                tracked.floating = None;
+                if let Some(floating) = tracked.floating.take() {
+                    let actual = if floating.parked || was_animating {
+                        None
+                    } else {
+                        window_rect(window)
+                    };
+                    tracked.last_float_rect = Some(actual.unwrap_or(floating.rect));
+                }
                 let restored = unmaximize(window);
                 if placement.visible {
                     self.place(
@@ -396,18 +407,19 @@ impl PlacementPass<'_> {
         scratchpad: bool,
         animate: bool,
     ) -> windows::core::Result<()> {
-        let center = tracked.floating.is_none();
-        let restored = (center || !placement.visible) && unmaximize(window);
+        let entering = tracked.floating.is_none();
+        let restored = (entering || !placement.visible) && unmaximize(window);
         let mut floating = tracked.floating.take().unwrap_or_else(|| {
             let rect = window_rect(window).unwrap_or(tracked.original.rect);
-            Floating::new(if scratchpad {
-                rect
-            } else {
-                centered_float(rect, placement.rect)
-            })
+            Floating::new(entering_float_rect(
+                tracked.last_float_rect,
+                rect,
+                placement.rect,
+                scratchpad,
+            ))
         });
 
-        if !floating.parked && !center && !tracked.motion.is_active() {
+        if !floating.parked && !entering && !tracked.motion.is_active() {
             floating.rect = window_rect(window).unwrap_or(floating.rect);
         }
         let result = if !placement.visible {
@@ -415,8 +427,8 @@ impl PlacementPass<'_> {
         } else {
             let area_changed = floating.last_area != Some(placement.rect);
             let fit = area_changed && !contains_center(placement.rect, floating.rect);
-            let result = if center || floating.parked || fit {
-                let target = if scratchpad && (center || floating.parked || area_changed) {
+            let result = if entering || floating.parked || fit {
+                let target = if scratchpad && (entering || floating.parked || area_changed) {
                     centered_float(floating.rect, placement.rect)
                 } else if fit {
                     fit_on_screen(floating.rect, placement.rect)
@@ -439,7 +451,7 @@ impl PlacementPass<'_> {
                 floating.last_area = Some(placement.rect);
             })
         };
-        if !center || result.is_ok() {
+        if !entering || result.is_ok() {
             tracked.floating = Some(floating);
         }
         result

@@ -5,7 +5,10 @@ use loom_core::{Command, Snapshot, WindowId};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::mpsc::{Receiver, Sender},
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender},
+    },
 };
 
 #[cfg(any(windows, test))]
@@ -57,7 +60,9 @@ impl Default for BarConfig {
 /// A complete update from the window manager.
 #[derive(Clone, Debug)]
 pub struct BarModel {
+    /// Current monitor, workspace and layout state.
     pub snapshot: Snapshot,
+    /// Display metadata keyed by managed window.
     pub windows: HashMap<WindowId, WindowMeta>,
     /// Cumulative toggle requests; ordinary updates leave this unchanged.
     pub palette_requests: u64,
@@ -65,9 +70,12 @@ pub struct BarModel {
     pub overview_requests: u64,
     /// Cumulative next and previous switcher requests, respectively.
     pub switcher_requests: [u64; 2],
+    /// Switcher candidates in most-recently-focused order.
     pub recent_windows: Vec<WindowId>,
+    /// Actual OS foreground window, if the daemon manages it.
     pub managed_foreground: Option<WindowId>,
-    pub bindings: Vec<Binding>,
+    /// Configured bindings shared across updates until a settings change.
+    pub bindings: Arc<[Binding]>,
 }
 
 /// Display metadata for a window. An empty path means no executable was resolved.

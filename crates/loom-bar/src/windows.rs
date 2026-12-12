@@ -180,19 +180,14 @@ impl Bar {
     fn stats_section(&self, accent: Hsla) -> Div {
         let stats = self.readouts.stats;
         let muted = Hsla::from(rgb(0x8996ad));
-        let symbol = |glyph: &'static str| {
-            div()
-                .font_family("Segoe UI Symbol")
-                .text_color(muted)
-                .child(glyph)
-        };
+        let label = |text| div().flex_none().text_color(muted).child(text);
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(dp(8.0))
-            .child(stat_readout(symbol("▦"), stats.cpu))
-            .child(stat_readout(symbol("▤"), stats.ram))
+            .child(stat_readout(label("CPU"), stats.cpu))
+            .child(stat_readout(label("RAM"), stats.ram))
             .children(stats.battery.map(|battery| {
                 let color = if battery.charging { accent } else { muted };
                 stat_readout(battery_glyph(battery, color), Some(battery.percent))

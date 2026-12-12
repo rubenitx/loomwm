@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 use loom_core::Rect;
 
@@ -9,6 +9,48 @@ const MAX_VISIBLE: usize = 6;
 pub(super) const CARD_HEIGHT: i32 = 142;
 pub(super) const HEIGHT: i32 = CARD_HEIGHT + 2 * MARGIN;
 pub(super) const SHADOW_MARGIN: i32 = 14;
+
+#[derive(Default)]
+pub(super) struct KeyGate(Cell<bool>);
+
+impl KeyGate {
+    pub fn cancel(&self) {
+        self.0.set(true);
+    }
+
+    pub fn suppress_request(&self, alt: bool, escape: bool) -> bool {
+        let cancelled = self.0.get();
+        self.0.set(alt && (cancelled || escape));
+        cancelled || escape
+    }
+}
+
+pub(super) fn take_steps(seen: &mut [u64; 2], requests: [u64; 2]) -> [u64; 2] {
+    let previous = std::mem::replace(seen, requests);
+    std::array::from_fn(|i| requests[i].wrapping_sub(previous[i]))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Opening {
+    Cancel,
+    Commit,
+    Activate,
+}
+
+pub(super) fn opening(
+    positioned: bool,
+    foreground_unchanged: bool,
+    alt: bool,
+    escape: bool,
+) -> Opening {
+    if !positioned || !foreground_unchanged || escape {
+        Opening::Cancel
+    } else if !alt {
+        Opening::Commit
+    } else {
+        Opening::Activate
+    }
+}
 
 pub(super) fn placement(monitor: Rect, dpi: u32, len: usize, selected: usize) -> Option<Rect> {
     let scale = f64::from(dpi) / 96.0;
@@ -76,6 +118,35 @@ pub(super) fn layout(available: i32, len: usize, selected: usize) -> Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_suppresses_reopening_until_alt_is_released() {
+        let keys = KeyGate::default();
+        assert!(!keys.suppress_request(true, false));
+        keys.cancel();
+        assert!(keys.suppress_request(true, false));
+        assert!(keys.suppress_request(false, false)); // swallow any queued steps at release
+        assert!(!keys.suppress_request(true, false));
+        assert!(keys.suppress_request(true, true));
+        assert!(keys.suppress_request(true, false));
+    }
+
+    #[test]
+    fn rechecks_modifiers_and_foreground_before_activating_a_created_popup() {
+        assert_eq!(opening(true, true, true, false), Opening::Activate);
+        assert_eq!(opening(true, true, false, false), Opening::Commit);
+        assert_eq!(opening(true, true, false, true), Opening::Cancel);
+        assert_eq!(opening(true, false, true, false), Opening::Cancel);
+        assert_eq!(opening(false, true, true, false), Opening::Cancel);
+    }
+
+    #[test]
+    fn requests_seen_during_close_are_not_replayed_after_commit() {
+        let mut seen = [u64::MAX, 5];
+        assert_eq!(take_steps(&mut seen, [0, 7]), [1, 2]);
+        assert_eq!(take_steps(&mut seen, [0, 7]), [0, 0]);
+        assert_eq!(take_steps(&mut seen, [1, 7]), [1, 0]);
+    }
 
     #[test]
     fn centers_the_popup_in_physical_pixels_on_a_scaled_secondary_monitor() {

@@ -302,7 +302,15 @@ impl Dwindle {
     }
 }
 
-fn neighbour_score(a: Rect, b: Rect, direction: Direction) -> Option<(bool, i64, i64)> {
+// Ordering prefers an overlapping lane, then the closest edge, then the closest center.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct NeighbourScore {
+    outside_lane: bool,
+    edge_distance: i64,
+    center_offset_twice: i64,
+}
+
+fn neighbour_score(a: Rect, b: Rect, direction: Direction) -> Option<NeighbourScore> {
     if b.w <= 0 || b.h <= 0 {
         return None;
     }
@@ -317,6 +325,10 @@ fn neighbour_score(a: Rect, b: Rect, direction: Direction) -> Option<(bool, i64,
         let distance = i64::from(far) - i64::from(near);
         let offset =
             (i64::from(lo) + i64::from(hi) - i64::from(other_lo) - i64::from(other_hi)).abs();
-        (outside_lane, distance, offset)
+        NeighbourScore {
+            outside_lane,
+            edge_distance: distance,
+            center_offset_twice: offset,
+        }
     })
 }

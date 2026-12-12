@@ -67,6 +67,8 @@ fn parse_autostart(
 ) -> Result<Action, String> {
     use autostart::Action::*;
 
+    const ENABLE_ONLY: &str = "--config is only supported with autostart enable";
+
     let action = match args.next().as_deref() {
         Some("enable") => Enable,
         Some("disable") => Disable,
@@ -79,8 +81,11 @@ fn parse_autostart(
         if matches!(arg.as_str(), "-h" | "--help") {
             return Ok(Action::Help);
         }
-        if arg != "--config" || action != Enable {
+        if arg != "--config" {
             return Err(format!("unknown argument: {arg}"));
+        }
+        if action != Enable {
+            return Err(ENABLE_ONLY.into());
         }
         config = Some(config_path(&mut args)?);
     }
@@ -88,7 +93,7 @@ fn parse_autostart(
         return Err(format!("unknown argument: {arg}"));
     }
     if action != Enable && config.is_some() {
-        return Err("--config is only supported with autostart enable".into());
+        return Err(ENABLE_ONLY.into());
     }
     Ok(Action::Autostart(action, config))
 }

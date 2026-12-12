@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn parses_opt_in_dimming_with_the_default_strength() {
+    let default = "".parse::<Config>().unwrap().dim;
+    assert!(!default.enabled);
+    assert_eq!(default.strength, 0.05);
+    let partial = "[dim]\nenabled = true".parse::<Config>().unwrap().dim;
+    assert!(partial.enabled);
+    assert_eq!(partial.strength, 0.05);
+    let custom = "[dim]\nstrength = 0.4".parse::<Config>().unwrap().dim;
+    assert!(!custom.enabled);
+    assert_eq!(custom.strength, 0.4);
+}
+
+#[test]
 fn documented_file_matches_defaults_and_has_every_binding() {
     let parsed = Config::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("default.toml")).unwrap();
     assert_eq!(parsed, Config::default());
@@ -64,6 +77,8 @@ fn documented_file_matches_defaults_and_has_every_binding() {
         ("alt+shift+e", "quit"),
         ("ctrl+alt+space", "toggle-palette"),
         ("alt+shift+o", "toggle-overview"),
+        ("alt+backquote", "window-switcher next"),
+        ("alt+shift+backquote", "window-switcher prev"),
     ];
     assert_eq!(parsed.keybindings.len(), expected.len());
     for (key, command) in expected {

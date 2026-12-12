@@ -18,6 +18,8 @@ mod palette;
 mod presentation;
 #[cfg(any(windows, test))]
 mod stats;
+#[cfg(any(windows, test))]
+mod switcher;
 #[cfg(windows)]
 mod windows;
 
@@ -61,6 +63,10 @@ pub struct BarModel {
     pub palette_requests: u64,
     /// Cumulative Overview toggle requests.
     pub overview_requests: u64,
+    /// Cumulative next and previous switcher requests, respectively.
+    pub switcher_requests: [u64; 2],
+    pub recent_windows: Vec<WindowId>,
+    pub managed_foreground: Option<WindowId>,
     pub bindings: Vec<Binding>,
 }
 
@@ -77,6 +83,7 @@ pub enum BarAction {
     SwitchWorkspace(String),
     FocusWindow(WindowId),
     Run(Command),
+    OverlayVisibility(bool),
 }
 
 /// Runs the Windows GPUI event loop on this thread until the update channel closes.
@@ -85,7 +92,7 @@ pub fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sender<BarAc
     run_with_bar_visibility(config, true, updates, actions);
 }
 
-/// Runs the palette and Overview even when the workspace bar windows are disabled.
+/// Runs the palette, Overview and switcher even when the workspace bar windows are disabled.
 pub fn run_with_bar_visibility(
     config: BarConfig,
     show_bar: bool,

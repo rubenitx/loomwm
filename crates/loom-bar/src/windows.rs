@@ -4,6 +4,7 @@ mod native;
 mod overview;
 mod palette;
 mod stats;
+mod switcher;
 mod thumbnails;
 
 use std::{
@@ -490,6 +491,9 @@ pub(super) fn run(
                     palette::PaletteHost::new(config.accent, actions.clone(), icons.clone());
                 let mut overview =
                     overview::OverviewHost::new(config.accent, actions.clone(), icons.clone());
+                let mut switcher =
+                    switcher::SwitcherHost::new(config.accent, actions.clone(), icons.clone());
+                let mut overlay_visible = false;
                 loop {
                     let mut changed = false;
                     // Bound each drain so continuous updates cannot starve the UI.
@@ -509,6 +513,12 @@ pub(super) fn run(
                     if let Some(model) = &model {
                         palette.sync(cx, model, changed).await;
                         overview.sync(cx, model, changed).await;
+                        switcher.sync(cx, model, changed).await;
+                        let visible = palette.is_open() || overview.is_open() || switcher.is_open();
+                        if visible != overlay_visible {
+                            overlay_visible = visible;
+                            let _ = actions.send(BarAction::OverlayVisibility(visible));
+                        }
                     }
                     let now = Instant::now();
                     if show_bar && config.show_clock && now >= next_clock_update {
@@ -530,7 +540,13 @@ pub(super) fn run(
                         sync_monitors(cx, &mut bars, model, &readouts, config, &actions, &icons)
                             .await;
                     }
-                    timer.timer(Duration::from_millis(50)).await;
+                    timer
+                        .timer(Duration::from_millis(if switcher.is_open() {
+                            16
+                        } else {
+                            40
+                        }))
+                        .await;
                 }
             })
             .detach();

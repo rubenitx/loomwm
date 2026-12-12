@@ -519,6 +519,27 @@ fn backend_actions_return_only_their_effect_and_do_not_mutate_the_world() {
                 ..Effects::default()
             },
         ),
+        (
+            "window-switcher next",
+            Effects {
+                window_switcher: Some(loom_core::Step::Next),
+                ..Effects::default()
+            },
+        ),
+        (
+            "window-switcher prev",
+            Effects {
+                window_switcher: Some(loom_core::Step::Prev),
+                ..Effects::default()
+            },
+        ),
+        (
+            "toggle-dim",
+            Effects {
+                toggle_dim: true,
+                ..Effects::default()
+            },
+        ),
     ] {
         assert_eq!(run(&mut world, cmd), expected);
         assert_eq!(world.snapshot(), before);
@@ -571,6 +592,9 @@ fn every_command_parses_and_displays_round_trip() {
         "toggle-bar",
         "toggle-palette",
         "toggle-overview",
+        "window-switcher next",
+        "window-switcher prev",
+        "toggle-dim",
         "exec app --flag  \"two words\"",
     ] {
         let parsed: Command = input.parse().unwrap();
@@ -659,6 +683,10 @@ fn parse_error_names_the_input() {
         "resize +NaN",
         "quit later",
         "toggle-overview extra",
+        "window-switcher",
+        "window-switcher up",
+        "window-switcher next extra",
+        "toggle-dim extra",
     ] {
         assert_eq!(
             input.parse::<Command>().unwrap_err().to_string(),

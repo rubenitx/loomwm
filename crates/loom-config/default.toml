@@ -20,6 +20,10 @@ show_stats = true # CPU, RAM and battery
 enabled = true
 color = "#17fff9"
 
+[dim]
+enabled = false
+strength = 0.05
+
 # Unpinned workspaces cycle through the connected monitors in order:
 # 0 = primary, then left to right. An out-of-range pin falls back to monitor 0.
 # Optional label = "Web" adds a caption in the bar; commands still use name.
@@ -66,6 +70,8 @@ name = "9"
 [keybindings]
 "ctrl+alt+space" = "toggle-palette"
 "alt+shift+o" = "toggle-overview"
+"alt+backquote" = "window-switcher next"
+"alt+shift+backquote" = "window-switcher prev"
 "alt+1" = "workspace 1"
 "alt+shift+1" = "move-to-workspace 1"
 "ctrl+alt+1" = "focus-column 1"

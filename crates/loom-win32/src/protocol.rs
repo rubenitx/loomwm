@@ -108,6 +108,22 @@ mod tests {
             parse_request(br#"{"command":"toggle-overview"}"#),
             Ok(Request::Command(Command::ToggleOverview))
         );
+        assert_eq!(
+            parse_request(br#"{"command":"window-switcher next"}"#),
+            Ok(Request::Command(Command::WindowSwitcher(
+                loom_core::Step::Next
+            )))
+        );
+        assert_eq!(
+            parse_request(br#"{"command":"window-switcher prev"}"#),
+            Ok(Request::Command(Command::WindowSwitcher(
+                loom_core::Step::Prev
+            )))
+        );
+        assert_eq!(
+            parse_request(br#"{"command":"toggle-dim"}"#),
+            Ok(Request::Command(Command::ToggleDim))
+        );
         assert_eq!(parse_request(br#"{"query":"state"}"#), Ok(Request::State));
         assert_eq!(
             parse_request(br#"{"subscribe":true}"#),
@@ -158,6 +174,9 @@ mod tests {
             // UI-only metadata must never change the wire response.
             palette_requests: 1,
             overview_requests: 1,
+            switcher_requests: [3, 5],
+            recent_windows: vec![WindowId(42)],
+            managed_foreground: Some(WindowId(42)),
             bindings: loom_config::Config::default().keybindings,
             snapshot: Snapshot {
                 monitors: vec![],

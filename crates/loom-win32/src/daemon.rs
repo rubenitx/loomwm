@@ -25,6 +25,10 @@ pub struct Update {
     pub windows: HashMap<WindowId, WindowMeta>,
     pub palette_requests: u64,
     pub overview_requests: u64,
+    /// Cumulative next and previous switcher requests, respectively.
+    pub switcher_requests: [u64; 2],
+    pub recent_windows: Vec<WindowId>,
+    pub managed_foreground: Option<WindowId>,
     pub bindings: Vec<Binding>,
 }
 
@@ -77,6 +81,19 @@ pub struct CommandSender {
 }
 
 impl CommandSender {
+    /// Report whether a local UI overlay is visible, without changing focus.
+    pub fn set_overlay_visible(&self, visible: bool) -> Result<()> {
+        #[cfg(windows)]
+        return self
+            .inner
+            .post(platform::Request::OverlayVisibility(visible));
+        #[cfg(not(windows))]
+        {
+            let _ = visible;
+            Err(crate::Error::Unsupported)
+        }
+    }
+
     pub fn send(&self, command: Command) -> Result<()> {
         #[cfg(windows)]
         return self.inner.post(platform::Request::Command(command));

@@ -32,6 +32,7 @@ pub struct Config {
     pub layout: LayoutSettings,
     pub bar: BarConfig,
     pub border: BorderConfig,
+    pub dim: DimConfig,
     pub workspaces: Vec<WorkspaceConfig>,
     pub keybindings: Vec<Binding>,
     pub rules: Vec<Rule>,
@@ -90,6 +91,7 @@ impl Default for Config {
             layout: LayoutSettings::default(),
             bar: BarConfig::default(),
             border: BorderConfig::default(),
+            dim: DimConfig::default(),
             workspaces: default_workspaces(),
             keybindings: default_bindings(),
             rules: Vec::new(),
@@ -106,6 +108,7 @@ impl FromStr for Config {
             layout: raw.layout.into(),
             bar: raw.bar,
             border: raw.border,
+            dim: raw.dim,
             workspaces: raw
                 .workspaces
                 .map_or_else(default_workspaces, |workspaces| {
@@ -220,6 +223,22 @@ impl Default for BorderConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DimConfig {
+    pub enabled: bool,
+    pub strength: f32,
+}
+
+impl Default for DimConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            strength: 0.05,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub match_process: Option<String>,
@@ -245,6 +264,7 @@ struct RawConfig {
     layout: Layout,
     bar: BarConfig,
     border: BorderConfig,
+    dim: DimConfig,
     workspaces: Option<Vec<Workspace>>,
     keybindings: Option<BTreeMap<String, String>>,
     rules: Vec<Rule>,

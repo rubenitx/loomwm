@@ -1,3 +1,4 @@
+mod dim;
 mod events;
 mod focus;
 mod hotkeys;
@@ -27,9 +28,12 @@ use ::windows::Win32::{
 };
 use ::windows::core::w;
 use loom_config::Config;
-use loom_core::{Command, MonitorInfo, WindowId, World};
+use loom_core::{Command, MonitorInfo, Step, WindowId, World};
 
-use super::{Update, WindowMeta, decisions::border_color};
+use super::{
+    Update, WindowMeta,
+    decisions::{FocusHistory, border_color, dim_target},
+};
 use crate::{Error, Result};
 use events::{Event, WAKE_EVENTS};
 
@@ -38,6 +42,7 @@ const WAKE_REQUESTS: u32 = WM_APP + 2;
 pub(super) enum Request {
     Command(Command),
     Focus(WindowId),
+    OverlayVisibility(bool),
     IpcCommand(Command, mpsc::Sender<()>),
 }
 
@@ -272,7 +277,10 @@ fn run(
                         Event::Inspect(id) => state.inspect(id),
                         Event::Destroy(id) => state.remove(id, false),
                         Event::Minimize(id) => state.suspend(id),
-                        Event::Foreground => foreground_changed = true,
+                        Event::Foreground(id) => {
+                            state.focus_history.focus(id);
+                            foreground_changed = true;
+                        }
                     }
                 }
                 if foreground_changed {
@@ -310,6 +318,10 @@ struct State {
     minimized_workspaces: HashMap<WindowId, (String, bool)>,
     palette_requests: u64,
     overview_requests: u64,
+    switcher_requests: [u64; 2],
+    focus_history: FocusHistory,
+    overlay_visible: bool,
+    dim: dim::Overlays,
     hotkeys: hotkeys::Hotkeys,
     accent: Option<u32>,
 }
@@ -329,6 +341,10 @@ impl State {
             minimized_workspaces: HashMap::new(),
             palette_requests: 0,
             overview_requests: 0,
+            switcher_requests: [0; 2],
+            focus_history: FocusHistory::default(),
+            overlay_visible: false,
+            dim: dim::Overlays::default(),
             hotkeys: hotkeys::Hotkeys::default(),
             accent: None,
         };
@@ -338,11 +354,15 @@ impl State {
 
     fn scan(&mut self) -> Result<()> {
         // EnumWindows reports topmost first; add in reverse so a new window does not cover it.
+        let seed_history = self.focus_history.recent().is_empty();
         for id in windows::all()?.into_iter().rev() {
             if events::ending_session() {
                 break;
             }
             self.inspect(id);
+            if seed_history {
+                self.focus_history.focus(id);
+            }
         }
         Ok(())
     }
@@ -431,12 +451,14 @@ impl State {
                 return;
             }
             windows::remember(id, candidate.original, floating);
+            self.focus_history.track(id);
         }
         self.metadata.insert(id, candidate.meta);
     }
 
     fn remove(&mut self, id: WindowId, restore: bool) {
         self.metadata.remove(&id);
+        self.focus_history.forget(id);
         self.world.remove_window(id);
         self.minimized_workspaces.remove(&id);
         windows::release(id, restore);
@@ -447,6 +469,7 @@ impl State {
             self.minimized_workspaces
                 .insert(id, (workspace.to_owned(), self.world.is_floating(id)));
             self.metadata.remove(&id);
+            self.focus_history.forget(id);
             self.world.remove_window(id);
             windows::border(id, windows::DEFAULT_BORDER);
         }
@@ -491,9 +514,23 @@ impl State {
                 if effects.toggle_overview {
                     self.overview_requests = self.overview_requests.wrapping_add(1);
                 }
+                if let Some(step) = effects.window_switcher {
+                    let counter = &mut self.switcher_requests[match step {
+                        Step::Next => 0,
+                        Step::Prev => 1,
+                    }];
+                    *counter = counter.wrapping_add(1);
+                }
+                if effects.toggle_dim {
+                    self.config.dim.enabled = !self.config.dim.enabled;
+                }
                 effects.focus
             }
             Request::Focus(id) => self.world.on_focus(id).then_some(id),
+            Request::OverlayVisibility(visible) => {
+                self.overlay_visible = visible;
+                None
+            }
             Request::IpcCommand(command, accepted) => {
                 let quit = self.request(Request::Command(command), channels);
                 let _ = accepted.send(());
@@ -545,6 +582,20 @@ impl State {
             log::debug!("Windows denied activating a managed window");
         }
         let foreground = windows::id(focus::foreground());
+        let managed_foreground = self
+            .metadata
+            .contains_key(&foreground)
+            .then_some(foreground);
+        self.focus_history.focus(foreground);
+        self.dim.sync(
+            &self.monitors,
+            dim_target(
+                self.config.dim.enabled,
+                self.config.dim.strength,
+                self.overlay_visible,
+                managed_foreground,
+            ),
+        );
         for &id in self.metadata.keys() {
             if events::ending_session() {
                 return;
@@ -558,6 +609,9 @@ impl State {
             windows: self.metadata.clone(),
             palette_requests: self.palette_requests,
             overview_requests: self.overview_requests,
+            switcher_requests: self.switcher_requests,
+            recent_windows: self.focus_history.recent().to_vec(),
+            managed_foreground,
             bindings: self.config.keybindings.clone(),
         };
         let mut updates = lock(&channels.updates);
@@ -565,7 +619,7 @@ impl State {
             let state_changed = updates.latest.as_ref().is_none_or(|latest| {
                 latest.snapshot != update.snapshot || latest.windows != update.windows
             });
-            // Pipe subscriptions expose state, not the local UI's palette requests or bindings.
+            // Pipe subscriptions expose state, not the local UI's requests, focus history or bindings.
             updates.listeners.retain(|listener| {
                 (!state_changed && matches!(listener, Listener::Pipe(_))) || listener.send(&update)
             });

@@ -142,6 +142,9 @@ mod tests {
             },
             palette_requests: 0,
             overview_requests: 0,
+            switcher_requests: [0; 2],
+            recent_windows: vec![],
+            managed_foreground: None,
             bindings: vec![],
             windows: [(
                 WindowId(1),

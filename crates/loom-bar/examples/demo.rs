@@ -7,7 +7,7 @@ fn main() {
     use std::{sync::mpsc, thread, time::Duration};
 
     use loom_bar::{BarAction, BarConfig, BarModel, WindowMeta};
-    use loom_core::{Command, WindowId, WorkspaceTarget, World};
+    use loom_core::{Command, Step, WindowId, WorkspaceTarget, World};
 
     let config = BarConfig::default();
     let mut world = World::new(Default::default(), vec![]);
@@ -54,14 +54,26 @@ fn main() {
     let feed = thread::spawn(move || {
         let mut palette_requests = 0u64;
         let mut overview_requests = 0u64;
+        let mut switcher_requests = [0u64; 2];
+        let mut recent_windows = [1, 2, 3, 4, 5].map(WindowId);
         let mut cycle = [1, 2, 3, 4, 5].into_iter().cycle().map(WindowId);
         world.on_focus(cycle.next().unwrap());
         loop {
+            let managed_foreground = world.focused_window();
+            if let Some(index) = recent_windows
+                .iter()
+                .position(|&id| Some(id) == managed_foreground)
+            {
+                recent_windows[..=index].rotate_right(1);
+            }
             let model = BarModel {
                 snapshot: world.snapshot(),
                 windows: metadata.clone(),
                 palette_requests,
                 overview_requests,
+                switcher_requests,
+                recent_windows: recent_windows.to_vec(),
+                managed_foreground,
                 bindings: vec![],
             };
             if updates.send(model).is_err() {
@@ -85,7 +97,12 @@ fn main() {
                     if effects.toggle_overview {
                         overview_requests = overview_requests.wrapping_add(1);
                     }
+                    if let Some(step) = effects.window_switcher {
+                        let counter = &mut switcher_requests[usize::from(step == Step::Prev)];
+                        *counter = counter.wrapping_add(1);
+                    }
                 }
+                Ok(BarAction::OverlayVisibility(_)) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     world.on_focus(cycle.next().unwrap());
                 }

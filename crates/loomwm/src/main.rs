@@ -156,6 +156,7 @@ fn run_bar(daemon: &loom_win32::daemon::DaemonHandle, config: loom_bar::BarConfi
                 log::warn!("bar action dropped: {error}");
             }
         }
+        let _ = commands.set_overlay_visible(false);
     });
 
     loom_bar::run_with_bar_visibility(config, show_bar, model_rx, action_tx);

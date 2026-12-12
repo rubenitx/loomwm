@@ -433,6 +433,10 @@ impl PaletteHost {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.handle.is_some()
+    }
+
     pub async fn sync(&mut self, cx: &mut AsyncApp, model: &Rc<BarModel>, changed: bool) {
         // The UI can coalesce snapshots but must preserve the parity of all toggles.
         let toggle = model.palette_requests.wrapping_sub(self.requests) % 2 == 1;

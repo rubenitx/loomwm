@@ -519,6 +519,10 @@ impl OverviewHost {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.handle.is_some()
+    }
+
     pub async fn sync(&mut self, cx: &mut AsyncApp, model: &Rc<BarModel>, changed: bool) {
         let toggle = model.overview_requests.wrapping_sub(self.requests) % 2 == 1;
         if let Some(open) = self.handle {

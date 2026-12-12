@@ -34,7 +34,8 @@ AutoHotkey together.
   locale. Click a chip to switch, or click an icon to focus that window.
 - **Floating windows**: toggle a window out of the tiled layout without losing workspace
   membership. Floating windows return to their last position when their workspace reopens.
-- **Focus border** in the accent colour on the active window (Windows 11).
+- **Focus border** in the accent colour on the active window (Windows 11). Optional
+  **inactive-window dimming** keeps the foreground window undimmed.
 - **TOML config** (reload with `Alt+Shift+R`), OmniWM-style default shortcuts and window rules.
 - **IPC + `loomc`**: drive everything from scripts, or subscribe to state changes as JSON.
 
@@ -92,6 +93,7 @@ to check the current user's registration and `loomwm autostart disable` to remov
 | `Ctrl+Win+Tab` | Focus the next monitor |
 | `Ctrl+Alt+Space` | Toggle the command palette |
 | `Alt+Shift+O` | Toggle the workspace Overview |
+| `Alt+Backquote` / `Alt+Shift+Backquote` | Cycle forward / backward through recent windows |
 | `Alt+Shift+Q` | Close the focused window |
 | `Alt+Shift+R` | Reload the config |
 | `Alt+Shift+E` | Quit loomwm (windows are restored) |
@@ -106,6 +108,12 @@ supports them and app icons otherwise. Type to filter by title or app, use arrow
 Tab / Shift+Tab to select, and press Enter or click a card to focus its window. Use Esc,
 the same shortcut, or a backdrop click to dismiss. With a custom `[keybindings]` table,
 add `"alt+shift+o" = "toggle-overview"` to enable the shortcut.
+
+Hold Alt and press Backquote to preview the previous managed window. Repeat to cycle through
+windows in most-recent focus order, or hold Shift to reverse. Release Alt to focus the selection
+and show its workspace, or press Esc to cancel. A quick Alt+Backquote toggles between your two
+most recent windows. Windows still handles Alt+Tab. For custom bindings, add
+`"alt+backquote" = "window-switcher next"` and `"alt+shift+backquote" = "window-switcher prev"`.
 
 ## Configuration
 
@@ -127,6 +135,10 @@ background_opacity = 0.91
 accent = "#17fff9"
 show_clock = true
 show_focused_title = true
+
+[dim]
+enabled = false
+strength = 0.05               # black overlay opacity, from 0.0 to 1.0
 
 [[workspaces]]
 name = "1"
@@ -151,13 +163,18 @@ A new window normally joins the active workspace on the monitor containing its c
 `workspace` rules override that choice. `float = true` keeps the window managed. If you
 previously used `float = true` to exclude a window, use `ignore = true` instead.
 
+`toggle-dim` changes dimming for the current session (palette, `loomc`, or a custom binding).
+Dimming is suspended when an unmanaged window has focus or while the palette, Overview, or
+switcher is open.
+
 Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down`,
 `move left|right|up|down`, `focus-first`, `focus-last`, `focus-column <n>`,
 `move-column left|right|first|last`, `workspace <name>|next|prev|back`,
 `move-to-workspace <name>|next|prev`, `focus-monitor next|prev`, `move-to-monitor next|prev`,
 `cycle-width next|prev`, `set-width <0.1-1.0>`, `resize <±fraction>`, `toggle-full-width`,
 `toggle-fullscreen`, `toggle-floating`, `balance`, `center`, `close`, `reload`, `quit`,
-`toggle-palette`, `toggle-overview`, `exec <command line>` (configured bindings and palette only; refused over IPC).
+`toggle-palette`, `toggle-overview`, `window-switcher next|prev`, `toggle-dim`,
+`exec <command line>` (configured bindings and palette only; refused over IPC).
 
 ## Scripting with `loomc`
 
@@ -195,7 +212,8 @@ crates/
 - [x] IPC and `loomc`
 - [ ] Smooth scroll animations
 - [x] Command palette (GPUI)
-- [ ] Window switcher (GPUI)
+- [x] Window switcher (GPUI)
+- [x] Optional inactive-window dimming
 - [x] Overview of the focused monitor’s workspaces (GPUI)
 - [ ] Dwindle (BSP) layout per workspace
 

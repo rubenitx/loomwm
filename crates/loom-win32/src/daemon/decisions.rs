@@ -1,5 +1,43 @@
 use loom_config::{Hotkey, Key};
-use loom_core::{MonitorSnapshot, Rect};
+use loom_core::{MonitorSnapshot, Rect, WindowId};
+
+#[derive(Default)]
+pub(super) struct FocusHistory(Vec<WindowId>);
+
+impl FocusHistory {
+    pub fn track(&mut self, id: WindowId) {
+        if !self.0.contains(&id) {
+            self.0.push(id);
+        }
+    }
+
+    pub fn focus(&mut self, id: WindowId) {
+        if let Some(index) = self.0.iter().position(|&entry| entry == id) {
+            self.0[..=index].rotate_right(1);
+        }
+    }
+
+    pub fn forget(&mut self, id: WindowId) {
+        self.0.retain(|&entry| entry != id);
+    }
+
+    pub fn recent(&self) -> &[WindowId] {
+        &self.0
+    }
+}
+
+pub(super) fn dim_target(
+    enabled: bool,
+    strength: f32,
+    overlay_visible: bool,
+    foreground: Option<WindowId>,
+) -> Option<(WindowId, u8)> {
+    if !enabled || overlay_visible || !strength.is_finite() {
+        return None;
+    }
+    let alpha = (strength.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some((foreground?, alpha)).filter(|&(_, alpha)| alpha > 0)
+}
 
 pub(super) struct WindowFacts<'a> {
     pub visible: bool,
@@ -161,6 +199,38 @@ mod monitor_order_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_promotes_confirmed_focus_without_duplicates_and_forgets_removed_windows() {
+        let [a, b, c, missing] = [1, 2, 3, 4].map(loom_core::WindowId);
+        let mut history = FocusHistory::default();
+        for id in [a, b, c, a] {
+            history.track(id);
+        }
+        assert_eq!(history.recent(), [a, b, c]);
+        for id in [b, a, c, c, missing] {
+            history.focus(id);
+        }
+        assert_eq!(history.recent(), [c, a, b]);
+        history.forget(c);
+        history.track(c);
+        assert_eq!(history.recent(), [a, b, c]);
+    }
+
+    #[test]
+    fn dimming_converts_strength_to_rounded_alpha_and_respects_visibility() {
+        let window = loom_core::WindowId(1);
+        let visible = |strength| dim_target(true, strength, false, Some(window));
+        assert_eq!(visible(0.05), Some((window, 13)));
+        assert_eq!(visible(0.5), Some((window, 128)));
+        assert_eq!(visible(1.5), Some((window, 255)));
+        for strength in [0.0, -0.5, f32::NAN, f32::INFINITY] {
+            assert_eq!(visible(strength), None);
+        }
+        assert_eq!(dim_target(false, 0.5, false, Some(window)), None);
+        assert_eq!(dim_target(true, 0.5, true, Some(window)), None);
+        assert_eq!(dim_target(true, 0.5, false, None), None);
+    }
 
     fn candidate() -> WindowFacts<'static> {
         WindowFacts {

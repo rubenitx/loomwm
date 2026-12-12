@@ -32,7 +32,7 @@ pub(super) enum Event {
     Inspect(WindowId),
     Destroy(WindowId),
     Minimize(WindowId),
-    Foreground,
+    Foreground(WindowId),
 }
 
 thread_local! {
@@ -125,7 +125,7 @@ unsafe extern "system" fn on_event(
     }
     let id = managed_windows::id(hwnd);
     enqueue(match event {
-        EVENT_SYSTEM_FOREGROUND => Event::Foreground,
+        EVENT_SYSTEM_FOREGROUND => Event::Foreground(id),
         EVENT_OBJECT_DESTROY => Event::Destroy(id),
         EVENT_SYSTEM_MINIMIZESTART => Event::Minimize(id),
         _ => Event::Inspect(id),

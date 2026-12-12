@@ -86,17 +86,20 @@ pub(super) fn overlay_bounds(monitor: &MonitorSnapshot) -> WindowBounds {
     logical_window_bounds(HMONITOR(monitor.id.0 as usize as _), monitor.bounds)
 }
 
-fn logical_window_bounds(monitor: HMONITOR, rect: Rect) -> WindowBounds {
+pub(super) fn logical_window_bounds(monitor: HMONITOR, rect: Rect) -> WindowBounds {
+    let [x, y, w, h] = logical_bar_bounds(rect, monitor_dpi(monitor));
+    WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+}
+
+pub(super) fn monitor_dpi(monitor: HMONITOR) -> u32 {
     let (mut dpi_x, mut dpi_y) = (0, 0);
     // SAFETY: The monitor comes from the current snapshot; both DPI outputs are writable.
     let result = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
-    let dpi = if result.is_ok() && dpi_x != 0 {
+    if result.is_ok() && dpi_x != 0 {
         dpi_x
     } else {
         96
-    };
-    let [x, y, w, h] = logical_bar_bounds(rect, dpi);
-    WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+    }
 }
 
 pub(super) fn window_handle(window: &mut gpui::Window, kind: &str, monitor: u64) -> Option<HWND> {

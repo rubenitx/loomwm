@@ -91,6 +91,9 @@ pub(crate) fn rows(model: &BarModel, bindings: &[Binding]) -> Vec<Row> {
         "toggle-bar",
         "toggle-palette",
         "toggle-overview",
+        "window-switcher next",
+        "window-switcher prev",
+        "toggle-dim",
     ] {
         if let Ok(command) = name.parse() {
             add(command, None);
@@ -258,6 +261,9 @@ mod tests {
             },
             palette_requests: 0,
             overview_requests: 0,
+            switcher_requests: [0; 2],
+            recent_windows: vec![],
+            managed_foreground: None,
             bindings: vec![],
             windows: [(2, "Browser", "brave.exe"), (3, "Downloads", "brave.exe")]
                 .into_iter()
@@ -293,6 +299,9 @@ mod tests {
             windows: Default::default(),
             palette_requests: 0,
             overview_requests: 0,
+            switcher_requests: [0; 2],
+            recent_windows: vec![],
+            managed_foreground: None,
             bindings: vec![],
         };
         let command = Command::Exec("example.exe".into());

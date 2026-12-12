@@ -63,6 +63,8 @@ pub enum Command {
     ToggleBar,
     TogglePalette,
     ToggleOverview,
+    WindowSwitcher(Step),
+    ToggleDim,
     Exec(String),
 }
 
@@ -141,6 +143,8 @@ fn parse(input: &str) -> Option<Command> {
         ("toggle-bar", "") => ToggleBar,
         ("toggle-palette", "") => TogglePalette,
         ("toggle-overview", "") => ToggleOverview,
+        ("window-switcher", step) => WindowSwitcher(parse_step(step)?),
+        ("toggle-dim", "") => ToggleDim,
         ("exec", command_line) if !command_line.is_empty() => Exec(command_line.into()),
         _ => return None,
     })
@@ -191,6 +195,8 @@ impl fmt::Display for Command {
             ToggleBar => f.write_str("toggle-bar"),
             TogglePalette => f.write_str("toggle-palette"),
             ToggleOverview => f.write_str("toggle-overview"),
+            WindowSwitcher(step) => write!(f, "window-switcher {}", step.as_str()),
+            ToggleDim => f.write_str("toggle-dim"),
             Exec(command_line) => write!(f, "exec {command_line}"),
         }
     }

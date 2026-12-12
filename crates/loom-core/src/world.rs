@@ -38,6 +38,8 @@ pub struct Effects {
     pub toggle_bar: bool,
     pub toggle_palette: bool,
     pub toggle_overview: bool,
+    pub window_switcher: Option<Step>,
+    pub toggle_dim: bool,
 }
 
 /// Read-only state for UI and IPC clients.
@@ -344,6 +346,8 @@ impl World {
             ToggleBar => effects.toggle_bar = true,
             TogglePalette => effects.toggle_palette = true,
             ToggleOverview => effects.toggle_overview = true,
+            WindowSwitcher(step) => effects.window_switcher = Some(*step),
+            ToggleDim => effects.toggle_dim = true,
             ToggleFloating => {
                 if let Some(index) = self.active_workspace() {
                     self.workspaces[index].toggle_floating();

@@ -31,6 +31,9 @@ pub fn bar_model(update: loom_win32::daemon::Update) -> BarModel {
         snapshot: update.snapshot,
         palette_requests: update.palette_requests,
         overview_requests: update.overview_requests,
+        switcher_requests: update.switcher_requests,
+        recent_windows: update.recent_windows,
+        managed_foreground: update.managed_foreground,
         bindings: update.bindings,
         windows: update
             .windows
@@ -62,6 +65,7 @@ pub fn send_action(
         }
         BarAction::FocusWindow(id) => commands.focus_window(id),
         BarAction::Run(command) => commands.send(command),
+        BarAction::OverlayVisibility(visible) => commands.set_overlay_visible(visible),
     }
 }
 
@@ -91,6 +95,9 @@ mod tests {
             .into(),
             palette_requests: 2,
             overview_requests: 3,
+            switcher_requests: [4, 5],
+            recent_windows: vec![id],
+            managed_foreground: Some(id),
             bindings: bindings.clone(),
         });
         assert_eq!(model.snapshot, snapshot);
@@ -103,6 +110,9 @@ mod tests {
         );
         assert_eq!(model.palette_requests, 2);
         assert_eq!(model.overview_requests, 3);
+        assert_eq!(model.switcher_requests, [4, 5]);
+        assert_eq!(model.recent_windows, [id]);
+        assert_eq!(model.managed_foreground, Some(id));
         assert_eq!(model.bindings, bindings);
     }
 

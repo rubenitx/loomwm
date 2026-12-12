@@ -1,0 +1,232 @@
+use loom_core::{MonitorId, WindowId};
+
+use crate::{BarConfig, BarModel, WindowMeta};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Icon<'a> {
+    pub id: WindowId,
+    pub meta: Option<&'a WindowMeta>,
+    pub focused: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Chip<'a> {
+    pub name: &'a str,
+    pub label: &'a str,
+    pub focused: bool,
+    pub empty: bool,
+    pub icons: Vec<Icon<'a>>,
+}
+
+pub(crate) fn chips(model: &BarModel, monitor: MonitorId, config: BarConfig) -> Vec<Chip<'_>> {
+    model
+        .snapshot
+        .workspaces
+        .iter()
+        .filter(|ws| ws.monitor == monitor)
+        .filter_map(|ws| {
+            let empty = ws.columns.iter().all(Vec::is_empty);
+            if empty && config.hide_empty_workspaces {
+                return None;
+            }
+            Some(Chip {
+                name: &ws.name,
+                label: if config.show_labels {
+                    &ws.name
+                } else if empty {
+                    "·"
+                } else {
+                    ""
+                },
+                focused: ws.focused,
+                empty,
+                icons: ws
+                    .columns
+                    .iter()
+                    .flatten()
+                    .map(|&id| icon(model, id))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn focused_app(model: &BarModel, monitor: MonitorId) -> Option<Icon<'_>> {
+    let workspace = model
+        .snapshot
+        .workspaces
+        .iter()
+        .find(|ws| ws.monitor == monitor && ws.active)?;
+    workspace.focused_window.map(|id| icon(model, id))
+}
+
+fn icon(model: &BarModel, id: WindowId) -> Icon<'_> {
+    Icon {
+        id,
+        meta: model.windows.get(&id),
+        focused: model.snapshot.focused_window == Some(id),
+    }
+}
+
+pub(crate) fn clock(hour: u16, minute: u16, weekday: u16, month: u16, day: u16) -> String {
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let weekday = WEEKDAYS[usize::from(weekday % 7)];
+    let month = MONTHS[usize::from(month.clamp(1, 12) - 1)];
+    format!("{hour:02}:{minute:02}  ·  {weekday}, {month} {day}")
+}
+
+pub(crate) fn rgb24(value: u32) -> [u8; 3] {
+    let [_, r, g, b] = value.to_be_bytes();
+    [r, g, b]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loom_core::{Snapshot, WorkspaceSnapshot};
+
+    fn workspace(name: &str, monitor: u64, focused: bool, columns: &[&[u64]]) -> WorkspaceSnapshot {
+        WorkspaceSnapshot {
+            name: name.into(),
+            monitor: MonitorId(monitor),
+            active: focused || name == "Other monitor",
+            focused,
+            columns: columns
+                .iter()
+                .map(|column| column.iter().copied().map(WindowId).collect())
+                .collect(),
+            focused_window: columns
+                .first()
+                .and_then(|col| col.last())
+                .copied()
+                .map(WindowId),
+        }
+    }
+
+    fn model() -> BarModel {
+        BarModel {
+            snapshot: Snapshot {
+                monitors: vec![],
+                workspaces: vec![
+                    workspace("Dev", 1, true, &[&[3, 1], &[2]]),
+                    workspace("Other monitor", 2, false, &[&[4]]),
+                    workspace("Free", 1, false, &[&[]]),
+                    workspace("Mail", 1, false, &[&[5]]),
+                ],
+                focused_window: Some(WindowId(1)),
+            },
+            windows: [(
+                WindowId(1),
+                WindowMeta {
+                    title: "Loom notes".into(),
+                    process_path: "notepad.exe".into(),
+                },
+            )]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn chips_follow_workspace_then_column_order_and_mark_only_actual_focus() {
+        let model = model();
+        let chips = chips(&model, MonitorId(1), BarConfig::default());
+        assert_eq!(
+            chips,
+            [
+                Chip {
+                    name: "Dev",
+                    label: "Dev",
+                    focused: true,
+                    empty: false,
+                    icons: vec![
+                        Icon {
+                            id: WindowId(3),
+                            meta: None,
+                            focused: false
+                        },
+                        Icon {
+                            id: WindowId(1),
+                            meta: model.windows.get(&WindowId(1)),
+                            focused: true
+                        },
+                        Icon {
+                            id: WindowId(2),
+                            meta: None,
+                            focused: false
+                        },
+                    ]
+                },
+                Chip {
+                    name: "Free",
+                    label: "Free",
+                    focused: false,
+                    empty: true,
+                    icons: vec![]
+                },
+                Chip {
+                    name: "Mail",
+                    label: "Mail",
+                    focused: false,
+                    empty: false,
+                    icons: vec![Icon {
+                        id: WindowId(5),
+                        meta: None,
+                        focused: false
+                    },]
+                },
+            ]
+        );
+        assert!(!super::chips(&model, MonitorId(2), BarConfig::default())[0].focused);
+    }
+
+    #[test]
+    fn hide_empty_removes_empty_chips_and_hide_labels_keeps_action_names() {
+        let mut model = model();
+        model.snapshot.workspaces[0].columns.clear();
+        let config = BarConfig {
+            hide_empty_workspaces: true,
+            show_labels: false,
+            ..BarConfig::default()
+        };
+        let chips = chips(&model, MonitorId(1), config);
+        assert_eq!(chips.len(), 1);
+        assert_eq!((chips[0].name, chips[0].label), ("Mail", ""));
+    }
+
+    #[test]
+    fn focused_app_is_monitor_local_and_keeps_title_metadata() {
+        let model = model();
+        assert_eq!(
+            focused_app(&model, MonitorId(1)),
+            Some(Icon {
+                id: WindowId(1),
+                meta: model.windows.get(&WindowId(1)),
+                focused: true
+            })
+        );
+        assert_eq!(
+            focused_app(&model, MonitorId(2)),
+            Some(Icon {
+                id: WindowId(4),
+                meta: None,
+                focused: false
+            })
+        );
+        assert_eq!(focused_app(&model, MonitorId(9)), None);
+    }
+
+    #[test]
+    fn clock_formats_local_time_and_date() {
+        assert_eq!(clock(0, 5, 0, 1, 1), "00:05  ·  Sun, Jan 1");
+        assert_eq!(clock(23, 59, 6, 12, 31), "23:59  ·  Sat, Dec 31");
+    }
+
+    #[test]
+    fn accent_is_rgb_and_ignores_high_byte() {
+        assert_eq!(rgb24(0xaa17fff9), [0x17, 0xff, 0xf9]);
+        assert_eq!(rgb24(0), [0; 3]);
+    }
+}

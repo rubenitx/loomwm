@@ -11,7 +11,13 @@ authors.workspace = true
 loom-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+] }
 gpui.workspace = true
 gpui_platform.workspace = true
 

@@ -87,6 +87,7 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
     let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path), !with_bar)?;
     if with_bar {
         run_bar(&daemon, bar);
+        log::info!("bar closed; the window manager keeps running until it is told to quit");
     }
     daemon.join()?;
     Ok(())

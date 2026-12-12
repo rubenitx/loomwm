@@ -49,4 +49,3 @@ jobs:
           path: |
             target/release/loomwm.exe
             target/release/loomc.exe
-            target/release/loom-bar.exe

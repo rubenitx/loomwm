@@ -56,11 +56,16 @@ impl Drop for RestoreOnExit {
     }
 }
 
+/// Set once every managed window has been put back on screen.
+pub(super) static RESTORED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub(super) fn restore_all() {
     let originals = ORIGINALS.with(|entries| std::mem::take(&mut *entries.borrow_mut()));
     for (id, original) in originals {
         restore(id, original, true);
     }
+    RESTORED.store(true, std::sync::atomic::Ordering::Release);
 }
 
 pub(super) fn remember(id: WindowId, original: Original) {

@@ -8,7 +8,10 @@ use loom_core::WindowId;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     System::{
-        Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler},
+        Console::{
+            CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
+            CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
+        },
         LibraryLoader::GetModuleHandleW,
     },
     UI::{
@@ -232,11 +235,29 @@ impl Drop for ConsoleHandler {
 
 unsafe extern "system" fn console_handler(event: u32) -> BOOL {
     let thread = CONSOLE_THREAD.load(Ordering::Acquire);
-    if thread != 0 && matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
-        // SAFETY: the ID identifies the WM thread with its preinitialized queue.
-        return unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) }
-            .is_ok()
-            .into();
+    if thread == 0 {
+        return false.into();
     }
-    false.into()
+    match event {
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => {
+            // SAFETY: the ID identifies the WM thread with its preinitialized queue.
+            unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) }
+                .is_ok()
+                .into()
+        }
+        // Windows kills the process as soon as this handler returns, so wait
+        // (bounded by the system's ~5 s grace period) for the restore to finish.
+        CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => {
+            // SAFETY: as above.
+            let _ = unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(4500);
+            while !managed_windows::RESTORED.load(Ordering::Acquire)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            true.into()
+        }
+        _ => false.into(),
+    }
 }

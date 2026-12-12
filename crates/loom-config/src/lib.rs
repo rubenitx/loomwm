@@ -179,6 +179,7 @@ pub struct BarConfig {
     pub accent: String,
     pub show_clock: bool,
     pub show_focused_title: bool,
+    pub show_stats: bool,
 }
 
 impl Default for BarConfig {
@@ -192,6 +193,7 @@ impl Default for BarConfig {
             accent: "#17fff9".into(),
             show_clock: true,
             show_focused_title: true,
+            show_stats: true,
         }
     }
 }

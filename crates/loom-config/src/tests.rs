@@ -94,6 +94,7 @@ fn documented_file_matches_defaults_and_has_every_binding() {
             accent: "#17fff9".into(),
             show_clock: true,
             show_focused_title: true,
+            show_stats: true,
         }
     );
     assert_eq!(

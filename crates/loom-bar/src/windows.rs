@@ -1,6 +1,7 @@
 mod clock;
 mod icons;
 mod native;
+mod stats;
 
 use std::{
     cell::RefCell,
@@ -21,13 +22,21 @@ use windows::Win32::Foundation::HWND;
 use crate::{
     BarAction, BarConfig, BarModel,
     presentation::{Chip, Icon, chips, focused_app, rgb24},
+    stats::{Battery, format_percent},
 };
 use clock::local_time;
 use icons::Icons;
 use native::{BarPlacement, PerMonitorDpi, nonactivating_window, place};
+use stats::{Sampler, Stats};
 
 fn dp(value: f32) -> Rems {
     rems(value / 16.0)
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Readouts {
+    clock: Rc<str>,
+    stats: Stats,
 }
 
 struct Bar {
@@ -36,7 +45,7 @@ struct Bar {
     rect: Option<Rect>,
     config: BarConfig,
     model: Rc<BarModel>,
-    clock: Rc<str>,
+    readouts: Readouts,
     actions: Sender<BarAction>,
     icons: Rc<RefCell<Icons>>,
 }
@@ -164,22 +173,113 @@ impl Bar {
             }))
     }
 
+    fn stats_section(&self, accent: Hsla) -> Div {
+        let stats = self.readouts.stats;
+        let muted = Hsla::from(rgb(0x8996ad));
+        let symbol = |glyph: &'static str| {
+            div()
+                .font_family("Segoe UI Symbol")
+                .text_color(muted)
+                .child(glyph)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(dp(8.0))
+            .child(stat_readout(symbol("▦"), stats.cpu))
+            .child(stat_readout(symbol("▤"), stats.ram))
+            .children(stats.battery.map(|battery| {
+                let color = if battery.charging { accent } else { muted };
+                stat_readout(battery_glyph(battery, color), Some(battery.percent))
+            }))
+    }
+
+    fn right_island(&self, accent: Hsla) -> Div {
+        self.island()
+            .min_w_0()
+            .when(self.config.show_stats, |el| {
+                el.child(self.stats_section(accent))
+            })
+            .when(self.config.show_stats && self.config.show_clock, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.0))
+                        .h(dp(12.0))
+                        .bg(Hsla::from(rgb(0xffffff)).opacity(0.12)),
+                )
+            })
+            .when(self.config.show_clock, |el| {
+                el.child(
+                    div()
+                        .truncate()
+                        .child(self.readouts.clock.as_ref().to_owned()),
+                )
+            })
+    }
+
     fn update(
         &mut self,
         model: Rc<BarModel>,
-        clock: Rc<str>,
+        readouts: &Readouts,
         rect: Rect,
         cx: &mut Context<Self>,
     ) -> Option<HWND> {
-        if !Rc::ptr_eq(&self.model, &model) || self.clock != clock {
+        if !Rc::ptr_eq(&self.model, &model) || self.readouts != *readouts {
             self.model = model;
-            self.clock = clock;
+            self.readouts = readouts.clone();
             cx.notify();
         }
         // Moving the native window re-enters GPUI's resize handlers, which need
         // the app borrow this call holds: the caller places it afterwards.
         self.hwnd.filter(|_| self.rect != Some(rect))
     }
+}
+
+fn battery_glyph(battery: Battery, color: Hsla) -> Div {
+    let body = div()
+        .flex()
+        .items_center()
+        .w(dp(13.0))
+        .h(dp(8.0))
+        .rounded(dp(2.0))
+        .border_1()
+        .border_color(color);
+    let body = if battery.charging {
+        body.justify_center()
+            .font_family("Segoe UI Symbol")
+            .text_color(color)
+            .text_size(dp(9.0))
+            .child("ϟ")
+    } else {
+        body.px(dp(1.0)).child(
+            div()
+                .w(gpui::relative(f32::from(battery.percent) / 100.0))
+                .h(dp(4.0))
+                .bg(color),
+        )
+    };
+    div()
+        .flex()
+        .items_center()
+        .child(body)
+        .child(div().w(dp(2.0)).h(dp(4.0)).bg(color))
+}
+
+fn stat_readout(glyph: Div, percent: Option<u8>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(dp(4.0))
+        .child(glyph)
+        .child(
+            div()
+                .min_w(dp(31.0))
+                .text_right()
+                .child(format_percent(percent)),
+        )
 }
 
 impl Render for Bar {
@@ -239,16 +339,17 @@ impl Render for Bar {
                         ),
                 )
             })
-            .child(div().flex().flex_1().min_w_0().justify_end().h_full().when(
-                self.config.show_clock,
-                |el| {
-                    el.child(
-                        self.island()
-                            .min_w_0()
-                            .child(div().truncate().child(self.clock.as_ref().to_owned())),
-                    )
-                },
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .when(!self.config.show_stats, |el| el.min_w_0())
+                    .justify_end()
+                    .h_full()
+                    .when(self.config.show_stats || self.config.show_clock, |el| {
+                        el.child(self.right_island(accent))
+                    }),
+            )
     }
 }
 
@@ -256,7 +357,7 @@ async fn sync_monitors(
     cx: &mut AsyncApp,
     bars: &mut HashMap<MonitorId, WindowHandle<Bar>>,
     model: &Rc<BarModel>,
-    time: &Rc<str>,
+    readouts: &Readouts,
     config: BarConfig,
     actions: &Sender<BarAction>,
     icons: &Rc<RefCell<Icons>>,
@@ -283,10 +384,10 @@ async fn sync_monitors(
         let bar = match bars.entry(monitor.id) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
-                let (id, model, clock, actions, icons) = (
+                let (id, model, readouts, actions, icons) = (
                     monitor.id,
                     model.clone(),
-                    time.clone(),
+                    readouts.clone(),
                     actions.clone(),
                     icons.clone(),
                 );
@@ -319,7 +420,7 @@ async fn sync_monitors(
                                 rect: None,
                                 config,
                                 model,
-                                clock,
+                                readouts,
                                 actions,
                                 icons,
                             })
@@ -336,7 +437,7 @@ async fn sync_monitors(
             }
         };
         let pending = bar.update(cx, |bar, _, cx| {
-            bar.update(model.clone(), time.clone(), rect, cx)
+            bar.update(model.clone(), readouts, rect, cx)
         });
         let Ok(pending) = pending else {
             bars.remove(&monitor.id);
@@ -372,8 +473,10 @@ pub(super) fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sende
             cx.spawn(async move |cx| {
                 let mut bars = HashMap::new();
                 let mut model = None;
-                let mut time: Rc<str> = "".into();
+                let mut readouts = Readouts::default();
+                let mut sampler = Sampler::default();
                 let mut next_clock_update = Instant::now();
+                let mut next_stats_update = next_clock_update;
                 let icons = Rc::new(RefCell::new(Icons::default()));
                 loop {
                     let mut changed = false;
@@ -391,16 +494,22 @@ pub(super) fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sende
                             }
                         }
                     }
-                    if config.show_clock && Instant::now() >= next_clock_update {
-                        next_clock_update = Instant::now() + Duration::from_secs(1);
-                        let now = local_time();
-                        if now != time {
-                            time = now;
-                            changed = true;
-                        }
+                    let now = Instant::now();
+                    if config.show_clock && now >= next_clock_update {
+                        next_clock_update = now + Duration::from_secs(1);
+                        let clock = local_time();
+                        changed |= clock != readouts.clock;
+                        readouts.clock = clock;
+                    }
+                    if config.show_stats && now >= next_stats_update {
+                        next_stats_update = now + Duration::from_secs(2);
+                        let stats = sampler.sample();
+                        changed |= stats != readouts.stats;
+                        readouts.stats = stats;
                     }
                     if changed && let Some(model) = &model {
-                        sync_monitors(cx, &mut bars, model, &time, config, &actions, &icons).await;
+                        sync_monitors(cx, &mut bars, model, &readouts, config, &actions, &icons)
+                            .await;
                     }
                     timer.timer(Duration::from_millis(50)).await;
                 }

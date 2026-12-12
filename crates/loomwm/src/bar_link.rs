@@ -22,6 +22,7 @@ pub fn bar_config(config: &loom_config::BarConfig) -> BarConfig {
         accent: accent_rgb(&config.accent),
         show_clock: config.show_clock,
         show_focused_title: config.show_focused_title,
+        show_stats: config.show_stats,
     }
 }
 

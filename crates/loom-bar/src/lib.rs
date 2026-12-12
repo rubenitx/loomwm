@@ -11,6 +11,8 @@ use std::{
 mod bmp;
 #[cfg(any(windows, test))]
 mod presentation;
+#[cfg(any(windows, test))]
+mod stats;
 #[cfg(windows)]
 mod windows;
 
@@ -24,6 +26,8 @@ pub struct BarConfig {
     pub background_opacity: f32,
     /// Accent as `0xRRGGBB`.
     pub accent: u32,
+    /// Show system utilization and battery status in the right island.
+    pub show_stats: bool,
     pub show_clock: bool,
     pub show_focused_title: bool,
 }
@@ -36,6 +40,7 @@ impl Default for BarConfig {
             hide_empty_workspaces: false,
             background_opacity: 0.91,
             accent: 0x17fff9,
+            show_stats: true,
             show_clock: true,
             show_focused_title: true,
         }

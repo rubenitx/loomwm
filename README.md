@@ -32,6 +32,8 @@ AutoHotkey together.
 - **Workspace bar** rendered with GPUI on the GPU: floating islands with the focused window,
   one chip per workspace with the **icons of its applications**, and a clock in your Windows
   locale. Click a chip to switch, or click an icon to focus that window.
+- **Floating windows**: toggle a window out of the tiled layout without losing workspace
+  membership. Floating windows return to their last position when their workspace reopens.
 - **Focus border** in the accent colour on the active window (Windows 11).
 - **TOML config** (reload with `Alt+Shift+R`), OmniWM-style default shortcuts and window rules.
 - **IPC + `loomc`**: drive everything from scripts, or subscribe to state changes as JSON.
@@ -60,6 +62,10 @@ Run `loomwm --dry-run` first to print the layout it would apply without moving a
 
 Logs go to `%LOCALAPPDATA%\loomwm\loomwm.log`.
 
+To start loomwm when you sign in to Windows, run `loomwm autostart enable` (or
+`loomwm autostart enable --config "C:\My Config\config.toml"`). Use `loomwm autostart status`
+to check the current user's registration and `loomwm autostart disable` to remove it.
+
 ## Default shortcuts
 
 `Alt` plays the role of OmniWM's Option key. Every binding can be changed in the config.
@@ -78,6 +84,7 @@ Logs go to `%LOCALAPPDATA%\loomwm\loomwm.log`.
 | `Alt+-` / `Alt+=` | Shrink / grow the column by 5 % |
 | `Alt+Shift+F` | Toggle full-width column |
 | `Alt+Enter` | Toggle fullscreen |
+| `Alt+Shift+Space` | Toggle the focused window between floating and tiled |
 | `Alt+Shift+B` | Balance column widths |
 | `Alt+C` | Centre the focused column |
 | `Ctrl+Alt+Z` | Back to the previous workspace |
@@ -116,18 +123,27 @@ label = "Web"                 # optional: display “1 Web”; commands still us
 [[rules]]                     # case-insensitive substrings; all given fields must match
 match_process = "spotify.exe"
 workspace = "9"
+float = true                  # managed and parked with workspace 9, but not tiled
+
+[[rules]]
+match_process = "example.exe"
+ignore = true                 # leave the window completely unmanaged
 
 [keybindings]
 "alt+1" = "workspace 1"
 "alt+shift+e" = "quit"
 ```
 
+A new window normally joins the active workspace on the monitor containing its centre;
+`workspace` rules override that choice. `float = true` keeps the window managed. If you
+previously used `float = true` to exclude a window, use `ignore = true` instead.
+
 Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down`,
 `move left|right|up|down`, `focus-first`, `focus-last`, `focus-column <n>`,
 `move-column left|right|first|last`, `workspace <name>|next|prev|back`,
 `move-to-workspace <name>|next|prev`, `focus-monitor next|prev`, `move-to-monitor next|prev`,
 `cycle-width next|prev`, `set-width <0.1-1.0>`, `resize <±fraction>`, `toggle-full-width`,
-`toggle-fullscreen`, `balance`, `center`, `close`, `reload`, `quit`,
+`toggle-fullscreen`, `toggle-floating`, `balance`, `center`, `close`, `reload`, `quit`,
 `exec <command line>` (keybindings only; refused over IPC).
 
 ## Scripting with `loomc`

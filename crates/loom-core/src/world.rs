@@ -71,10 +71,14 @@ pub struct WorkspaceSnapshot {
     pub focused_window: Option<WindowId>,
 }
 
+/// Which monitor a workspace belongs to.
 #[derive(Debug, Clone, Copy)]
 enum Home {
-    Configured(Option<usize>),
-    Generated(MonitorId),
+    /// A monitor position in the current monitor list (`None` = primary).
+    /// Used for configured workspaces and for ones created by name at runtime.
+    Index(Option<usize>),
+    /// A specific monitor; workspaces generated for a monitor that had none.
+    Monitor(MonitorId),
 }
 
 #[derive(Debug)]
@@ -115,11 +119,11 @@ impl World {
         };
         if workspaces.is_empty() {
             for i in 1..=9 {
-                world.push_workspace(i.to_string(), Home::Configured(None), None);
+                world.push_workspace(i.to_string(), Home::Index(None), None);
             }
         } else {
             for config in workspaces {
-                world.push_workspace(config.name, Home::Configured(config.monitor), None);
+                world.push_workspace(config.name, Home::Index(config.monitor), None);
             }
         }
         world
@@ -131,9 +135,10 @@ impl World {
         let focused_id = self.focused_monitor.map(|i| self.monitors[i].info.id);
         let primary = (!monitors.is_empty()).then_some(0);
         for workspace in &mut self.workspaces {
+            // A missing, out-of-range or vanished home falls back to the primary monitor.
             workspace.monitor = match workspace.home {
-                Home::Configured(index) => index.filter(|&index| index < monitors.len()),
-                Home::Generated(id) => monitors.iter().position(|monitor| monitor.id == id),
+                Home::Index(index) => index.filter(|&index| index < monitors.len()),
+                Home::Monitor(id) => monitors.iter().position(|monitor| monitor.id == id),
             }
             .or(primary);
         }
@@ -153,7 +158,7 @@ impl World {
                 })
                 .unwrap_or_else(|| {
                     let name = self.next_workspace_name();
-                    self.push_workspace(name, Home::Generated(info.id), Some(index))
+                    self.push_workspace(name, Home::Monitor(info.id), Some(index))
                 });
             current.push(Monitor { info, active });
         }
@@ -187,7 +192,7 @@ impl World {
         let workspace = match workspace {
             Some(name) => self.named_workspace(name).unwrap_or_else(|| {
                 let monitor = (!self.monitors.is_empty()).then_some(0);
-                self.push_workspace(name.into(), Home::Configured(None), monitor)
+                self.push_workspace(name.into(), Home::Index(None), monitor)
             }),
             None => match self.active_workspace() {
                 Some(index) => index,

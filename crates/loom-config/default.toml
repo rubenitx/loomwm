@@ -19,7 +19,8 @@ show_focused_title = true
 enabled = true
 color = "#17fff9"
 
-# Optional zero-based monitor indices assign workspaces to displays (primary = 0).
+# Optional monitor indices: 0 = primary, then the rest from left to right.
+# A workspace whose monitor is not connected (1, 2 or 3 screens) lives on the primary.
 [[workspaces]]
 name = "1"
 

@@ -75,6 +75,14 @@ pub(super) fn virtual_hotkey(hotkey: Hotkey) -> (u32, u32) {
     (flags, key)
 }
 
+/// Orders monitors the way workspace `monitor` indexes count them: the primary
+/// first, then the rest from left to right (top to bottom on ties).
+pub(super) fn monitor_order(a: (bool, Rect), b: (bool, Rect)) -> std::cmp::Ordering {
+    b.0.cmp(&a.0)
+        .then(a.1.x.cmp(&b.1.x))
+        .then(a.1.y.cmp(&b.1.y))
+}
+
 pub(super) fn parking_position(screen: Rect) -> (i32, i32) {
     (
         screen.x.saturating_add(screen.w).saturating_add(32),
@@ -102,6 +110,24 @@ pub(super) fn fit_on_screen(rect: Rect, area: Rect) -> Rect {
         w,
         h,
     )
+}
+
+#[cfg(test)]
+mod monitor_order_tests {
+    use super::*;
+
+    #[test]
+    fn primary_first_then_left_to_right() {
+        let mut monitors = [
+            (false, Rect::new(1920, 0, 1920, 1080)),
+            (false, Rect::new(-1920, 0, 1920, 1080)),
+            (true, Rect::new(0, 0, 1920, 1080)),
+            (false, Rect::new(1920, -1080, 1920, 1080)),
+        ];
+        monitors.sort_by(|a, b| monitor_order(*a, *b));
+        let xs: Vec<(i32, i32)> = monitors.iter().map(|(_, r)| (r.x, r.y)).collect();
+        assert_eq!(xs, [(0, 0), (-1920, 0), (1920, -1080), (1920, 0)]);
+    }
 }
 
 #[cfg(test)]

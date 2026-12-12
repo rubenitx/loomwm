@@ -109,7 +109,7 @@ show_focused_title = true
 
 [[workspaces]]
 name = "1"
-# monitor = 1                 # optional, zero-based (0 = primary)
+# monitor = 1                 # optional: 0 = primary, then left to right; missing monitors fall back to 0
 
 [[rules]]                     # case-insensitive substrings; all given fields must match
 match_process = "spotify.exe"

@@ -32,7 +32,7 @@ pub(super) fn all() -> Result<Vec<MonitorInfo>> {
         return Err(os_error("could not enumerate monitors"));
     }
     monitors.sort_by(|(primary_a, a), (primary_b, b)| {
-        primary_b.cmp(primary_a).then(a.name.cmp(&b.name))
+        super::super::decisions::monitor_order((*primary_a, a.bounds), (*primary_b, b.bounds))
     });
     Ok(monitors.into_iter().map(|(_, monitor)| monitor).collect())
 }

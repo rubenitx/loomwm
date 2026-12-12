@@ -556,3 +556,47 @@ fn new_settings_apply_to_existing_workspaces() {
     });
     assert_eq!(placement(&mut world, 2).rect.y, 30);
 }
+
+#[test]
+fn workspaces_follow_one_two_or_three_monitors() {
+    let mut world = World::new(
+        LayoutSettings::default(),
+        [("1", 0), ("2", 1), ("3", 2), ("4", 0)]
+            .into_iter()
+            .map(|(name, monitor)| WorkspaceConfig {
+                name: name.into(),
+                monitor: Some(monitor),
+            })
+            .collect(),
+    );
+    let home = |world: &World, name: &str| {
+        world
+            .snapshot()
+            .workspaces
+            .into_iter()
+            .find(|ws| ws.name == name)
+            .unwrap()
+            .monitor
+    };
+
+    world.set_monitors(vec![monitor(10, 0), monitor(20, 1000), monitor(30, 2000)]);
+    world.add_window(WindowId(1), Some("3"));
+    assert_eq!(home(&world, "3"), MonitorId(30));
+
+    world.set_monitors(vec![monitor(10, 0)]);
+    assert_eq!(home(&world, "2"), MonitorId(10));
+    assert_eq!(home(&world, "3"), MonitorId(10));
+    assert_eq!(world.workspace_of(WindowId(1)), Some("3"));
+
+    world.set_monitors(vec![monitor(10, 0), monitor(20, 1000), monitor(30, 2000)]);
+    assert_eq!(home(&world, "2"), MonitorId(20));
+    assert_eq!(home(&world, "3"), MonitorId(30));
+    let snapshot = world.snapshot();
+    assert_eq!(snapshot.monitors.len(), 3);
+    assert!(
+        snapshot
+            .monitors
+            .iter()
+            .all(|m| !m.active_workspace.is_empty())
+    );
+}

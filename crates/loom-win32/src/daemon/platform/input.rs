@@ -1,0 +1,397 @@
+//! Low-level keyboard and mouse hooks on a dedicated thread.
+//!
+//! The callbacks must return well within the system's `LowLevelHooksTimeout`, so they only
+//! consult the precomputed tables in [`Engine`] and hand every command to the WM thread.
+//! Events injected by this module carry [`MARKER`] in `dwExtraInfo`, which the hooks skip.
+
+use std::{
+    panic::{self, AssertUnwindSafe},
+    sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError, mpsc},
+    thread::{self, JoinHandle},
+};
+
+use ::windows::Win32::{
+    Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM},
+    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    UI::{
+        Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL,
+            MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
+        },
+        WindowsAndMessaging::{
+            CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG,
+            MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+            TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN,
+            WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT,
+            WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
+        },
+    },
+};
+use loom_config::Config;
+use loom_core::Command;
+
+use super::{
+    super::input::{Axis, Engine, Target},
+    os_error,
+};
+use crate::Result;
+
+/// Tags the events this module injects ("LOOM").
+const MARKER: usize = 0x4c4f_4f4d;
+const REAPPLY: u32 = WM_APP + 1;
+
+type Post = Arc<dyn Fn(Command) + Send + Sync>;
+
+struct Shared {
+    engine: Engine,
+    post: Post,
+}
+
+/// The hook callbacks have no context pointer, so the one input layer lives in a static.
+static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+
+fn shared() -> MutexGuard<'static, Option<Shared>> {
+    SHARED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Owns the hook thread; dropping it unhooks and releases every held remapped key.
+pub(super) struct InputLayer {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl InputLayer {
+    pub fn start(config: &Config, post: impl Fn(Command) + Send + Sync + 'static) -> Result<Self> {
+        install_panic_release();
+        *shared() = Some(Shared {
+            engine: Engine::new(config),
+            post: Arc::new(post),
+        });
+        let (ready, started) = mpsc::sync_channel(0);
+        let thread = thread::Builder::new()
+            .name("loomwm-input".into())
+            .spawn(move || run(&ready))
+            .map_err(|error| os_error(error.to_string()))?;
+        match started.recv() {
+            Ok(thread_id) => Ok(Self {
+                thread_id,
+                thread: Some(thread),
+            }),
+            Err(_) => {
+                let _ = thread.join();
+                *shared() = None;
+                Err(os_error("input thread exited during startup"))
+            }
+        }
+    }
+
+    /// Apply a reloaded configuration: release held remapped keys, swap the tables, and have
+    /// the hook thread install or remove the hooks that are no longer needed.
+    pub fn reconfigure(&self, config: &Config) {
+        let released = shared()
+            .as_mut()
+            .map(|shared| shared.engine.reconfigure(config))
+            .unwrap_or_default();
+        inject_releases(&released);
+        // SAFETY: the hook thread's queue exists once `start` returned; failure means it died.
+        if let Err(error) =
+            unsafe { PostThreadMessageW(self.thread_id, REAPPLY, WPARAM(0), LPARAM(0)) }
+        {
+            log::warn!("could not update the input hooks: {error}");
+        }
+    }
+}
+
+impl Drop for InputLayer {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            // SAFETY: the thread id belongs to the hook thread started by `start`.
+            let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            let _ = thread.join();
+        }
+        release_held(false);
+        *shared() = None;
+    }
+}
+
+fn run(ready: &mpsc::SyncSender<u32>) {
+    let mut message = MSG::default();
+    // SAFETY: PeekMessageW creates this thread's queue and writes at most one message.
+    let thread_id = unsafe {
+        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+        GetCurrentThreadId()
+    };
+    let mut hooks = Hooks::default();
+    hooks.sync();
+    if ready.send(thread_id).is_err() {
+        return;
+    }
+    loop {
+        // SAFETY: the buffer receives one message and is only read after GetMessageW succeeds.
+        let status = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
+        if status <= 0 {
+            break;
+        }
+        if message.message == REAPPLY && message.hwnd.is_invalid() {
+            hooks.sync();
+        } else {
+            // SAFETY: the message came from this thread's queue.
+            unsafe {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+}
+
+/// The installed hooks; they exist only while the configuration needs them.
+#[derive(Default)]
+struct Hooks {
+    keyboard: Option<HHOOK>,
+    mouse: Option<HHOOK>,
+}
+
+impl Hooks {
+    fn sync(&mut self) {
+        let (keyboard, mouse) = shared().as_ref().map_or((false, false), |s| {
+            (s.engine.wants_keyboard(), s.engine.wants_mouse())
+        });
+        Self::set(&mut self.keyboard, keyboard, WH_KEYBOARD_LL, keyboard_proc);
+        Self::set(&mut self.mouse, mouse, WH_MOUSE_LL, mouse_proc);
+    }
+
+    fn set(
+        slot: &mut Option<HHOOK>,
+        wanted: bool,
+        kind: ::windows::Win32::UI::WindowsAndMessaging::WINDOWS_HOOK_ID,
+        proc: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT,
+    ) {
+        match (wanted, slot.is_some()) {
+            (true, false) => {
+                // SAFETY: the callback is a static function; a low-level hook runs on this
+                // thread, which pumps messages in `run`.
+                let installed = unsafe {
+                    let module = GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).ok();
+                    SetWindowsHookExW(kind, Some(proc), module, 0)
+                };
+                match installed {
+                    Ok(hook) => *slot = Some(hook),
+                    Err(error) => log::warn!("could not install input hook {}: {error}", kind.0),
+                }
+            }
+            (false, true) => {
+                if let Some(hook) = slot.take() {
+                    // SAFETY: the hook was installed by this thread and is removed once.
+                    let _ = unsafe { UnhookWindowsHookEx(hook) };
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        for hook in [self.keyboard.take(), self.mouse.take()]
+            .into_iter()
+            .flatten()
+        {
+            // SAFETY: each hook was installed by this thread and is removed once.
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+        }
+        // Unhooked first, so no new key can be remapped while the held ones are released.
+        release_held(false);
+    }
+}
+
+/// Release every remapped key that is down. With `only_if_free`, give up instead of waiting
+/// for the lock (a panic may have happened while a callback held it).
+fn release_held(only_if_free: bool) {
+    let released = {
+        let mut guard = if only_if_free {
+            match SHARED.try_lock() {
+                Ok(guard) => guard,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            }
+        } else {
+            shared()
+        };
+        guard
+            .as_mut()
+            .map(|shared| shared.engine.release_all())
+            .unwrap_or_default()
+    };
+    inject_releases(&released);
+}
+
+/// A panic anywhere in the process must not leave a remapped modifier stuck down.
+fn install_panic_release() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            release_held(true);
+            previous(info);
+        }));
+    });
+}
+
+fn inject_releases(targets: &[Target]) {
+    for &target in targets {
+        send_key(target, false);
+    }
+}
+
+fn input_of(mi: MOUSEINPUT) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi },
+    }
+}
+
+fn send(inputs: &[INPUT]) {
+    // SAFETY: `inputs` is a valid slice of fully initialised INPUT structures.
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        log::debug!("SendInput injected {sent} of {} events", inputs.len());
+    }
+}
+
+fn send_key(target: Target, down: bool) {
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if !down {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    if target.extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    // SAFETY: MapVirtualKeyW only reads its arguments.
+    let scan = unsafe { MapVirtualKeyW(u32::from(target.vk), MAPVK_VK_TO_VSC) };
+    send(&[INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(u16::from(target.vk)),
+                wScan: scan as u16,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: MARKER,
+            },
+        },
+    }]);
+}
+
+fn send_wheel(axis: Axis, delta: i32) {
+    send(&[input_of(MOUSEINPUT {
+        dx: 0,
+        dy: 0,
+        // The wheel delta is a signed value carried in an unsigned field.
+        mouseData: delta as u32,
+        dwFlags: match axis {
+            Axis::Vertical => MOUSEEVENTF_WHEEL,
+            Axis::Horizontal => MOUSEEVENTF_HWHEEL,
+        },
+        time: 0,
+        dwExtraInfo: MARKER,
+    })]);
+}
+
+/// Run `handler`; a panic must never unwind into the system, so it lets the event through.
+fn guarded(handler: impl FnOnce() -> bool) -> bool {
+    panic::catch_unwind(AssertUnwindSafe(handler)).unwrap_or(false)
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT valid during this call.
+        let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let down = match wparam.0 as u32 {
+            WM_KEYDOWN | WM_SYSKEYDOWN => Some(true),
+            WM_KEYUP | WM_SYSKEYUP => Some(false),
+            _ => None,
+        };
+        if let Some(down) = down
+            && event.dwExtraInfo != MARKER
+            && guarded(|| on_key(event, down))
+        {
+            return LRESULT(1);
+        }
+    }
+    // SAFETY: forwards the unmodified arguments of this callback.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Returns whether the physical event is swallowed.
+fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
+    let (result, post) = {
+        let mut guard = shared();
+        let Some(shared) = guard.as_mut() else {
+            return false;
+        };
+        (
+            shared.engine.key(event.vkCode, down, event.time),
+            Arc::clone(&shared.post),
+        )
+    };
+    if let Some(command) = result.trigger {
+        post(command);
+    }
+    // The lock is released first: injecting can re-enter this hook.
+    match result.replace {
+        Some(target) => {
+            send_key(target, down);
+            true
+        }
+        None => false,
+    }
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT valid during this call.
+        let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if event.dwExtraInfo != MARKER {
+            let message = wparam.0 as u32;
+            if guarded(|| on_mouse(message, event)) {
+                return LRESULT(1);
+            }
+        }
+    }
+    // SAFETY: forwards the unmodified arguments of this callback.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Returns whether the physical event is swallowed.
+fn on_mouse(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
+    let axis = match message {
+        WM_MOUSEWHEEL => Some(Axis::Vertical),
+        WM_MOUSEHWHEEL => Some(Axis::Horizontal),
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => None,
+        _ => return false,
+    };
+    let inverted = {
+        let mut guard = shared();
+        let Some(shared) = guard.as_mut() else {
+            return false;
+        };
+        match axis {
+            Some(axis) => shared
+                .engine
+                .wheel(axis, event.mouseData, event.time)
+                .map(|delta| (axis, delta)),
+            None => {
+                shared.engine.mouse_button(event.time);
+                None
+            }
+        }
+    };
+    match inverted {
+        Some((axis, delta)) => {
+            send_wheel(axis, delta);
+            true
+        }
+        None => false,
+    }
+}

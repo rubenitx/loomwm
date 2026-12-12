@@ -456,3 +456,147 @@ fn match_process_looks_at_the_executable_name_not_the_folders() {
     let exe = config.match_rules(r"C:\Program Files\Rio\rio.exe", "", "");
     assert_eq!(exe.workspace, Some("2"));
 }
+
+#[test]
+fn input_defaults_to_off() {
+    let input = Config::default().input;
+    assert_eq!(input, "".parse::<Config>().unwrap().input);
+    assert_eq!(input.double_tap_ms, 300);
+    assert!(!input.invert_wheel && !input.invert_horizontal_wheel);
+    assert!(input.remap.is_empty());
+    assert!(Config::default().double_taps.is_empty());
+}
+
+#[test]
+fn parses_the_input_table_and_remaps() {
+    let config: Config = r#"
+        [input]
+        double_tap_ms = 250
+        invert_wheel = true
+        invert_horizontal_wheel = true
+        [input.remap]
+        "capslock" = "ctrl"
+        "RAlt" = "f13"
+        "insert" = "RWin"
+    "#
+    .parse()
+    .unwrap();
+    assert_eq!(config.input.double_tap_ms, 250);
+    assert!(config.input.invert_wheel && config.input.invert_horizontal_wheel);
+    let remap = |from, to| Remap { from, to };
+    assert_eq!(
+        config.input.remap,
+        [
+            remap(RemapKey::RAlt, RemapKey::Key(Key::Function(13))),
+            remap(RemapKey::CapsLock, RemapKey::LCtrl),
+            remap(RemapKey::Insert, RemapKey::RWin),
+        ]
+    );
+}
+
+#[test]
+fn every_documented_remap_key_name_parses() {
+    for name in [
+        "a",
+        "0",
+        "f24",
+        "space",
+        "backquote",
+        "capslock",
+        "lctrl",
+        "rctrl",
+        "lalt",
+        "ralt",
+        "lshift",
+        "rshift",
+        "lwin",
+        "rwin",
+        "apps",
+        "insert",
+        "delete",
+        "printscreen",
+        "scrolllock",
+        "pause",
+        "numlock",
+        "ctrl",
+        "alt",
+        "shift",
+        "win",
+    ] {
+        assert!(name.parse::<RemapKey>().is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn rejects_bad_input_config_naming_the_key() {
+    for (input, message) in [
+        (
+            "[input.remap]\n\"capslok\" = \"ctrl\"",
+            "input.remap \"capslok\": invalid key name: \"capslok\"",
+        ),
+        (
+            "[input.remap]\n\"capslock\" = \"hyper\"",
+            "input.remap \"capslock\": invalid key name: \"hyper\"",
+        ),
+        (
+            "[input.remap]\n\"capslock\" = \"ctrl\"\n\"CapsLock\" = \"alt\"",
+            "input.remap \"capslock\": key is remapped twice",
+        ),
+        (
+            "[input]\ndouble_tap_ms = 10",
+            "invalid input.double_tap_ms: 10 (expected 50..=2000)",
+        ),
+    ] {
+        let error = input.parse::<Config>().unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn double_tap_bindings_sit_beside_hotkeys() {
+    let config: Config = r#"
+        [keybindings]
+        "double-ctrl" = "toggle-palette"
+        "Double-Shift" = "toggle-overview"
+        "alt+1" = "workspace 1"
+    "#
+    .parse()
+    .unwrap();
+    assert_eq!(config.keybindings.len(), 1);
+    assert_eq!(
+        config
+            .double_taps
+            .iter()
+            .map(|b| (b.name.as_str(), b.modifier, b.command.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "Double-Shift",
+                DoubleTapModifier::Shift,
+                Command::ToggleOverview
+            ),
+            (
+                "double-ctrl",
+                DoubleTapModifier::Ctrl,
+                Command::TogglePalette
+            ),
+        ]
+    );
+    for (input, message) in [
+        (
+            "\"double-ctrl\" = \"toggle-palette\"\n\"DOUBLE-CTRL\" = \"close\"",
+            "duplicate hotkey for binding",
+        ),
+        (
+            "\"double-hyper\" = \"close\"",
+            "binding \"double-hyper\": invalid double-tap modifier: \"hyper\"",
+        ),
+        ("\"double-ctrl\" = \"nope\"", "binding \"double-ctrl\""),
+    ] {
+        let error = format!("[keybindings]\n{input}")
+            .parse::<Config>()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}

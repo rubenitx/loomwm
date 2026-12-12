@@ -15,6 +15,8 @@ use crate::Result;
 mod animation;
 #[cfg(any(windows, test))]
 mod decisions;
+#[cfg(any(windows, test))]
+mod input;
 #[cfg(windows)]
 mod platform;
 

@@ -2,6 +2,7 @@ mod dim;
 mod events;
 mod focus;
 mod hotkeys;
+mod input;
 mod monitors;
 mod pipe;
 mod windows;
@@ -229,7 +230,13 @@ fn run(
     let _console = events::ConsoleHandler::install(thread_id)?;
     let _hooks = events::Hooks::install()?;
     let _restore = windows::RestoreOnExit;
-    let mut state = State::new(config, reload_path, no_bar)?;
+    let commands = Sender {
+        thread_id,
+        inbox: Arc::clone(&channels.inbox),
+    };
+    let mut state = State::new(config, reload_path, no_bar, move |command| {
+        let _ = commands.post(Request::Command(command));
+    })?;
     let mut animation_timer = AnimationTimer::default();
     state.scan()?;
     state.sync_foreground();
@@ -399,14 +406,21 @@ struct State {
     quake_focus: Option<WindowId>,
     dim: dim::Overlays,
     hotkeys: hotkeys::Hotkeys,
+    input: input::InputLayer,
     accent: Option<u32>,
 }
 
 impl State {
-    fn new(config: Config, reload_path: Option<PathBuf>, no_bar: bool) -> Result<Self> {
+    fn new(
+        config: Config,
+        reload_path: Option<PathBuf>,
+        no_bar: bool,
+        post: impl Fn(Command) + Send + Sync + 'static,
+    ) -> Result<Self> {
         let mut world = World::new(config.layout.clone(), config.workspaces.clone());
         let monitors = monitors::all()?;
         world.set_monitors(monitors.clone());
+        let input = input::InputLayer::start(&config, post)?;
         let mut state = Self {
             bindings: Arc::from(config.keybindings.as_slice()),
             config,
@@ -425,6 +439,7 @@ impl State {
             quake_focus: None,
             dim: dim::Overlays::default(),
             hotkeys: hotkeys::Hotkeys::default(),
+            input,
             accent: None,
         };
         state.configure();
@@ -784,6 +799,7 @@ impl State {
                 self.config = config;
                 self.world.set_settings(self.config.layout.clone());
                 self.configure();
+                self.input.reconfigure(&self.config);
                 if let Err(error) = self.scan() {
                     log::warn!("could not rediscover windows after reload: {error}");
                 }

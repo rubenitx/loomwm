@@ -25,6 +25,15 @@ show_stats = true # CPU, RAM and battery
 enabled = true
 color = "#17fff9"
 
+[input]
+double_tap_ms = 300 # max time between the two presses of a "double-ctrl" style binding
+invert_wheel = false # natural vertical scrolling
+invert_horizontal_wheel = false
+
+[input.remap]
+# "capslock" = "ctrl"
+# "rctrl" = "f13"
+
 [dim]
 enabled = false
 strength = 0.05
@@ -81,6 +90,8 @@ name = "9"
 
 # Omit this table to use the defaults, or use an empty table to disable all bindings.
 [keybindings]
+# Double-tap triggers fire when a modifier is pressed and released twice on its own:
+# "double-ctrl" = "toggle-palette"
 "ctrl+alt+space" = "toggle-palette"
 "alt+shift+o" = "toggle-overview"
 "alt+shift+l" = "toggle-layout"

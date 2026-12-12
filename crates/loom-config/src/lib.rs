@@ -1,6 +1,7 @@
 //! TOML configuration and platform-independent hotkeys for loomwm.
 
 mod hotkey;
+mod input;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -13,6 +14,7 @@ use loom_core::{CenterMode, Command, LayoutKind, LayoutSettings, WorkspaceConfig
 use serde::Deserialize;
 
 pub use hotkey::{Hotkey, Key, Modifiers, ParseHotkeyError};
+pub use input::{DoubleTapBinding, DoubleTapModifier, InputConfig, Remap, RemapKey};
 
 pub const DEFAULT_TOML: &str = include_str!("../default.toml");
 
@@ -38,6 +40,9 @@ pub struct Config {
     pub quake: QuakeConfig,
     pub workspaces: Vec<WorkspaceConfig>,
     pub keybindings: Vec<Binding>,
+    /// Bindings such as `"double-ctrl"`, which are fired by the input hooks, not `RegisterHotKey`.
+    pub double_taps: Vec<DoubleTapBinding>,
+    pub input: InputConfig,
     pub rules: Vec<Rule>,
 }
 
@@ -100,6 +105,8 @@ impl Default for Config {
             quake: QuakeConfig::default(),
             workspaces: default_workspaces(),
             keybindings: default_bindings(),
+            double_taps: Vec::new(),
+            input: InputConfig::default(),
             rules: Vec::new(),
         }
     }
@@ -135,6 +142,11 @@ impl FromStr for Config {
                 raw.quake.height
             )));
         }
+        let input = InputConfig::from_raw(raw.input)?;
+        let (keybindings, double_taps) = match raw.keybindings {
+            Some(bindings) => parse_bindings(bindings)?,
+            None => (default_bindings(), Vec::new()),
+        };
         Ok(Self {
             layout: raw.layout.into(),
             bar: raw.bar,
@@ -156,10 +168,9 @@ impl FromStr for Config {
                         })
                         .collect()
                 }),
-            keybindings: match raw.keybindings {
-                Some(bindings) => parse_bindings(bindings)?,
-                None => default_bindings(),
-            },
+            keybindings,
+            double_taps,
+            input,
             rules: raw.rules,
         })
     }
@@ -187,29 +198,43 @@ fn default_bindings() -> Vec<Binding> {
     let raw: RawConfig = toml::from_str(DEFAULT_TOML).expect("embedded default.toml is valid");
     parse_bindings(raw.keybindings.expect("embedded keybindings are present"))
         .expect("embedded keybindings are valid")
+        .0
 }
 
-fn parse_bindings(bindings: BTreeMap<String, String>) -> Result<Vec<Binding>, Error> {
+fn parse_bindings(
+    bindings: BTreeMap<String, String>,
+) -> Result<(Vec<Binding>, Vec<DoubleTapBinding>), Error> {
     let mut seen = HashSet::new();
-    bindings
-        .into_iter()
-        .map(|(name, input)| {
-            let hotkey = name
-                .parse()
-                .map_err(|error| Error(format!("binding {name:?}: {error}")))?;
-            if !seen.insert(hotkey) {
+    let mut seen_taps = HashSet::new();
+    let mut hotkeys = Vec::new();
+    let mut double_taps = Vec::new();
+    for (name, input) in bindings {
+        let command = |error: &dyn fmt::Display| Error(format!("binding {name:?}: {error}"));
+        if let Some(modifier) = DoubleTapModifier::from_binding(&name) {
+            let modifier = modifier.map_err(|error| command(&error))?;
+            if !seen_taps.insert(modifier) {
                 return Err(Error(format!("duplicate hotkey for binding {name:?}")));
             }
-            let command = input
-                .parse()
-                .map_err(|error| Error(format!("binding {name:?}: {error}")))?;
-            Ok(Binding {
+            let parsed = input.parse().map_err(|error| command(&error))?;
+            double_taps.push(DoubleTapBinding {
                 name,
-                hotkey,
-                command,
-            })
-        })
-        .collect()
+                modifier,
+                command: parsed,
+            });
+            continue;
+        }
+        let hotkey = name.parse().map_err(|error| command(&error))?;
+        if !seen.insert(hotkey) {
+            return Err(Error(format!("duplicate hotkey for binding {name:?}")));
+        }
+        let parsed = input.parse().map_err(|error| command(&error))?;
+        hotkeys.push(Binding {
+            name,
+            hotkey,
+            command: parsed,
+        });
+    }
+    Ok((hotkeys, double_taps))
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -339,6 +364,7 @@ struct RawConfig {
     animations: AnimationsConfig,
     border: BorderConfig,
     dim: DimConfig,
+    input: input::RawInput,
     scratchpads: RawScratchpads,
     quake: QuakeConfig,
     workspaces: Option<Vec<Workspace>>,

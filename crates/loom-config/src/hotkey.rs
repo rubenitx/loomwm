@@ -84,7 +84,7 @@ impl FromStr for Hotkey {
     }
 }
 
-fn parse_key(input: &str) -> Option<Key> {
+pub(crate) fn parse_key(input: &str) -> Option<Key> {
     use Key::*;
     Some(match input {
         "left" => Left,

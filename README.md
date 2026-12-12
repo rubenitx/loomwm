@@ -41,6 +41,7 @@ AutoHotkey together.
   drop-down on the focused monitor.
 - **Focus border** in the accent colour on the active window (Windows 11). Optional
   **inactive-window dimming** keeps the foreground window undimmed.
+- **Keyboard and mouse layer**: double-tap modifier triggers, key remapping and wheel inversion.
 - **TOML config** (reload with `Alt+Shift+R`), OmniWM-style default shortcuts and window rules.
 - **IPC + `loomc`**: drive everything from scripts, or subscribe to state changes as JSON.
 
@@ -124,6 +125,44 @@ and show its workspace, or press Esc to cancel. A quick Alt+Backquote toggles be
 most recent windows. Windows still handles Alt+Tab. For custom bindings, add
 `"alt+backquote" = "window-switcher next"` and `"alt+shift+backquote" = "window-switcher prev"`.
 
+## Keyboard and mouse
+
+loomwm can hook keyboard and mouse input on its own thread (low-level hooks). All of it is off
+until you configure it, and the hooks are only installed when something needs them.
+
+**Double-tap triggers.** Bind `double-ctrl`, `double-alt`, `double-shift` or `double-win` like
+any other shortcut. The trigger fires when the modifier is pressed and released twice on its
+own, with the two presses at most `double_tap_ms` apart (default 300). Pressing any other key
+or mouse button in between cancels it, so `Ctrl+C` never fires `double-ctrl`. Left and right
+keys count as the same modifier. A double-tap fires when you release the second tap. Windows
+and apps still see the modifier presses (for example a lone Win tap still opens Start).
+
+```toml
+[keybindings]
+"double-ctrl" = "toggle-palette"
+```
+
+**Key remapping.** `[input.remap]` makes one key behave as another: `"capslock" = "ctrl"`.
+Names are the shortcut key names plus `capslock`, `lctrl`, `rctrl`, `lalt`, `ralt`, `lshift`,
+`rshift`, `lwin`, `rwin`, `apps`, `insert`, `delete`, `printscreen`, `scrolllock`, `pause` and
+`numlock` (plain `ctrl`, `alt`, `shift` and `win` mean the left key). Remapped keys also work
+in loomwm shortcuts and double-taps. When loomwm exits (quit, Ctrl+C, logoff or a crash in
+loomwm itself) every remapped key that is still held is released, so no modifier stays stuck.
+
+```toml
+[input]
+double_tap_ms = 300
+invert_wheel = true               # natural vertical scrolling
+invert_horizontal_wheel = false
+
+[input.remap]
+"capslock" = "ctrl"
+```
+
+**Elevated apps.** Windows does not let a normal process see or change input going to
+elevated (administrator) apps. Remaps, double-taps and wheel inversion do not apply while such
+a window has focus unless loomwm also runs elevated.
+
 ## Workspace layouts
 
 Niri, the default, scrolls columns horizontally. Dwindle splits the focused tile in half
@@ -171,6 +210,11 @@ show_focused_title = true
 [dim]
 enabled = false
 strength = 0.05               # black overlay opacity, from 0.0 to 1.0
+
+[input]
+double_tap_ms = 300          # window for "double-ctrl" style bindings
+invert_wheel = false
+invert_horizontal_wheel = false
 
 [scratchpads]
 labels = { "1" = "Notes" }    # optional names for slots 1–10

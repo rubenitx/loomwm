@@ -181,14 +181,19 @@ pub(super) fn centered_float(rect: Rect, area: Rect) -> Rect {
 }
 
 pub(super) fn virtual_hotkey(hotkey: Hotkey) -> (u32, u32) {
-    use Key::*;
     let mods = hotkey.mods;
     let flags = (u32::from(mods.alt))
         | (u32::from(mods.ctrl) << 1)
         | (u32::from(mods.shift) << 2)
         | (u32::from(mods.win) << 3)
         | 0x4000;
-    let key = match hotkey.key {
+    (flags, virtual_key(hotkey.key))
+}
+
+/// The Win32 virtual-key code of a configured key.
+pub(super) fn virtual_key(key: Key) -> u32 {
+    use Key::*;
+    match key {
         Letter(c) => u32::from(c.to_ascii_uppercase()),
         Digit(n) => 0x30 + u32::from(n),
         Function(n) => 0x6f + u32::from(n),
@@ -216,8 +221,7 @@ pub(super) fn virtual_hotkey(hotkey: Hotkey) -> (u32, u32) {
         Backslash => 0xdc,
         PageUp => 0x21,
         PageDown => 0x22,
-    };
-    (flags, key)
+    }
 }
 
 /// Orders monitors the way workspace `monitor` indexes count them: the primary

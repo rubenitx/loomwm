@@ -12,18 +12,18 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetWindowLongPtrW,
-            HWND_NOTOPMOST, LWA_ALPHA, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-            WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-            WS_EX_TRANSPARENT, WS_POPUP,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GWL_EXSTYLE, GetWindow,
+            GetWindowLongPtrW, HWND_NOTOPMOST, IsWindowVisible, LWA_ALPHA, RegisterClassW, SW_HIDE,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+            SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{Error, Result as WinResult, w},
 };
 
 use super::windows as managed;
-use crate::daemon::decisions::DimRetry;
+use crate::{daemon::decisions::DimRetry, window_process};
 
 #[derive(Default)]
 pub(super) struct Overlays(HashMap<MonitorId, Result<Overlay, DimRetry>>);
@@ -39,6 +39,7 @@ impl Overlays {
             return;
         };
         let foreground = managed::hwnd(id);
+        let anchor = self.anchor(foreground);
         // SAFETY: The foreground HWND is an opaque handle validated by Win32.
         let focused_monitor = unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) };
         let focused = MonitorId(focused_monitor.0 as usize as u64);
@@ -63,12 +64,48 @@ impl Overlays {
                 })),
             };
             let Ok(overlay) = entry else { continue };
-            if let Err(error) = overlay.place(foreground, monitor.bounds, alpha) {
+            if let Err(error) = overlay.place(anchor, monitor.bounds, alpha) {
                 overlay.hide();
                 log::debug!("could not position dim overlay: {error}");
             }
         }
     }
+
+    fn anchor(&self, foreground: HWND) -> HWND {
+        let mut anchor = foreground;
+        let mut next = foreground;
+        // A topmost foreground can lift the dim overlay over our non-activating bar.
+        // Leave any own topmost UI already below that foreground above the dim layer.
+        // Bound the walk because HWNDs may disappear or change order between queries.
+        for _ in 0..1024 {
+            if !is_topmost(next) {
+                break;
+            }
+            // SAFETY: These queries accept HWNDs and do not write caller memory.
+            let Ok(window) = (unsafe { GetWindow(next, GW_HWNDNEXT) }) else {
+                break;
+            };
+            next = window;
+            if !is_topmost(window) {
+                break;
+            }
+            if window_process::is_own(window)
+                && unsafe { IsWindowVisible(window).as_bool() }
+                && !self
+                    .0
+                    .values()
+                    .any(|entry| entry.as_ref().is_ok_and(|overlay| overlay.hwnd == window))
+            {
+                anchor = window;
+            }
+        }
+        anchor
+    }
+}
+
+fn is_topmost(hwnd: HWND) -> bool {
+    // SAFETY: GetWindowLongPtrW validates the handle and reads one style value.
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 }
 }
 
 struct Overlay {
@@ -119,16 +156,14 @@ impl Overlay {
         })
     }
 
-    fn place(&mut self, foreground: HWND, rect: Rect, alpha: u8) -> WinResult<()> {
+    fn place(&mut self, anchor: HWND, rect: Rect, alpha: u8) -> WinResult<()> {
         // SAFETY: The overlay HWND is owned by this thread. Win32 validates the anchor HWND.
         unsafe {
             if self.alpha != alpha {
                 SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA)?;
                 self.alpha = alpha;
             }
-            let is_topmost =
-                |hwnd| GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0;
-            if is_topmost(self.hwnd) && !is_topmost(foreground) {
+            if is_topmost(self.hwnd) && !is_topmost(anchor) {
                 SetWindowPos(
                     self.hwnd,
                     Some(HWND_NOTOPMOST),
@@ -141,7 +176,7 @@ impl Overlay {
             }
             SetWindowPos(
                 self.hwnd,
-                Some(foreground),
+                Some(anchor),
                 rect.x,
                 rect.y,
                 rect.w,

@@ -16,7 +16,7 @@ use super::{
         self, Accent, ButtonKind, Mock, button, choice, chord, eyebrow, field, heading, muted,
         swatch, toggle_row,
     },
-    native::open_file,
+    native::{ActivateWindow, interactive_desktop, open_file, raise},
     welcome::window_options,
 };
 use crate::{
@@ -29,6 +29,7 @@ use crate::{
         },
         text::TextInput,
         welcome::{App as MockApp, Practice},
+        window_request::WindowRequest,
     },
 };
 
@@ -1308,7 +1309,7 @@ impl Render for SettingsView {
 
 pub(super) struct SettingsHost {
     handle: Option<WindowHandle<SettingsView>>,
-    requests: u64,
+    requests: WindowRequest,
     sink: Rc<EditSink>,
     actions: Sender<BarAction>,
     config_path: Option<PathBuf>,
@@ -1324,7 +1325,7 @@ impl SettingsHost {
     ) -> Self {
         Self {
             handle: None,
-            requests: 0,
+            requests: WindowRequest::default(),
             sink,
             actions,
             config_path,
@@ -1347,20 +1348,30 @@ impl SettingsHost {
         self.capture.set(false);
     }
 
-    pub async fn sync(&mut self, cx: &mut AsyncApp, model: &Rc<BarModel>) {
-        let requested = model.settings_requests != self.requests;
-        self.requests = model.settings_requests;
+    pub fn is_open(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    pub async fn sync(
+        &mut self,
+        cx: &mut AsyncApp,
+        model: &Rc<BarModel>,
+        activate: ActivateWindow,
+    ) {
+        let requested = self
+            .requests
+            .take(model.settings_requests, interactive_desktop);
         if let Some(handle) = self.handle {
-            let alive = handle.update(cx, |view, window, cx| {
-                if requested {
-                    window.activate_window();
-                }
+            let alive = handle.update(cx, |view, _, cx| {
                 if view.set_published(&model.config) {
                     cx.notify();
                 }
                 view.tick(cx);
             });
             if alive.is_ok() {
+                if requested {
+                    raise(handle, cx, "Settings", activate, false);
+                }
                 return;
             }
             self.closed();
@@ -1384,12 +1395,7 @@ impl SettingsHost {
         );
         let result = cx
             .update(move |cx: &mut App| {
-                let dimensions = fit_to_display(
-                    cx,
-                    display,
-                    WIDTH + 2.0 * kit::SHADOW_MARGIN,
-                    HEIGHT + 2.0 * kit::SHADOW_MARGIN,
-                );
+                let dimensions = fit_to_display(cx, display, WIDTH, HEIGHT);
                 cx.open_window(
                     window_options(display, dimensions, cx),
                     move |window, cx| {
@@ -1402,7 +1408,7 @@ impl SettingsHost {
             .await;
         match result {
             Ok(handle) => {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                raise(handle, cx, "Settings", activate, true);
                 self.handle = Some(handle);
             }
             Err(error) => eprintln!("loom-bar: cannot open settings: {error}"),

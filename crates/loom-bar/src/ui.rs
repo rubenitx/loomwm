@@ -9,3 +9,4 @@ pub(crate) mod settings;
 pub(crate) mod text;
 pub(crate) mod titles;
 pub(crate) mod welcome;
+pub(crate) mod window_request;

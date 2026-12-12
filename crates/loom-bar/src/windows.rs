@@ -490,6 +490,7 @@ pub(super) fn run(
     let UiOptions {
         show_bar,
         open_welcome,
+        activate_window,
         config_path,
         edit_results,
     } = options;
@@ -513,10 +514,10 @@ pub(super) fn run(
                 let mut switcher =
                     switcher::SwitcherHost::new(config.accent, actions.clone(), icons.clone());
                 let sink = Rc::new(EditSink::new(actions.clone()));
-                let mut welcome = welcome::WelcomeHost::new(actions.clone(), sink.clone());
+                let mut welcome =
+                    welcome::WelcomeHost::new(actions.clone(), sink.clone(), open_welcome);
                 let mut settings =
                     settings::SettingsHost::new(actions.clone(), sink.clone(), config_path);
-                let mut open_welcome = open_welcome;
                 let mut capturing = false;
                 let mut overlay_visible = false;
                 loop {
@@ -545,9 +546,8 @@ pub(super) fn run(
                         }
                     }
                     if let Some(model) = &model {
-                        welcome.sync(cx, model, open_welcome).await;
-                        open_welcome = false;
-                        settings.sync(cx, model).await;
+                        welcome.sync(cx, model, activate_window).await;
+                        settings.sync(cx, model, activate_window).await;
                         let capture = welcome.capture.get() || settings.capture.get();
                         if capture != capturing {
                             capturing = capture;
@@ -556,7 +556,11 @@ pub(super) fn run(
                         palette.sync(cx, model, changed).await;
                         overview.sync(cx, model, changed).await;
                         switcher.sync(cx, model, changed).await;
-                        let visible = palette.is_open() || overview.is_open() || switcher.is_open();
+                        let visible = palette.is_open()
+                            || overview.is_open()
+                            || switcher.is_open()
+                            || welcome.is_open()
+                            || settings.is_open();
                         if visible != overlay_visible {
                             overlay_visible = visible;
                             let _ = actions.send(BarAction::OverlayVisibility(visible));

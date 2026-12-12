@@ -113,8 +113,10 @@ pub type EditOutcome = Result<(), String>;
 pub struct UiOptions {
     /// Open the workspace bar windows (the palette and overlays work either way).
     pub show_bar: bool,
-    /// Open the welcome tour as soon as the first update arrives.
+    /// Open the welcome tour after the first update, once the desktop is interactive.
     pub open_welcome: bool,
+    /// Optional native foreground activation supplied by the window manager.
+    pub activate_window: Option<fn(WindowId) -> bool>,
     /// Where the configuration lives, for "Open config file".
     pub config_path: Option<PathBuf>,
     /// Answers to [`BarAction::EditConfig`].
@@ -126,6 +128,7 @@ impl Default for UiOptions {
         Self {
             show_bar: true,
             open_welcome: false,
+            activate_window: None,
             config_path: None,
             edit_results: None,
         }

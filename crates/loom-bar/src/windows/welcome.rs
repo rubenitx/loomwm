@@ -16,6 +16,7 @@ use super::{
         self, Accent, ButtonKind, Mock, button, choice, chord, eyebrow, field, heading, muted,
         swatch,
     },
+    native::{ActivateWindow, interactive_desktop, raise},
 };
 use crate::{
     BarAction, BarModel, EditOutcome,
@@ -24,6 +25,7 @@ use crate::{
         color,
         text::TextInput,
         welcome::{Advance, Modifier, PracticeAction, REBINDABLE, Screen, Step, Welcome},
+        window_request::WindowRequest,
     },
 };
 
@@ -859,7 +861,7 @@ impl Render for WelcomeView {
 
 pub(super) struct WelcomeHost {
     handle: Option<WindowHandle<WelcomeView>>,
-    requests: u64,
+    requests: WindowRequest,
     sink: Rc<EditSink>,
     actions: Sender<BarAction>,
     /// Set while the tour is open: the daemon releases its hotkeys so practice sees the chords.
@@ -867,10 +869,10 @@ pub(super) struct WelcomeHost {
 }
 
 impl WelcomeHost {
-    pub fn new(actions: Sender<BarAction>, sink: Rc<EditSink>) -> Self {
+    pub fn new(actions: Sender<BarAction>, sink: Rc<EditSink>, startup: bool) -> Self {
         Self {
             handle: None,
-            requests: 0,
+            requests: WindowRequest::new(startup),
             sink,
             actions,
             capture: Rc::default(),
@@ -892,18 +894,25 @@ impl WelcomeHost {
         self.capture.set(false);
     }
 
-    /// Opens or re-activates the tour when a request arrives (or on the first update when asked).
-    pub async fn sync(&mut self, cx: &mut AsyncApp, model: &Rc<BarModel>, open_now: bool) {
-        let requested = model.welcome_requests != self.requests || open_now;
-        self.requests = model.welcome_requests;
+    pub fn is_open(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    /// Retains startup and explicit requests until the input desktop is available.
+    pub async fn sync(
+        &mut self,
+        cx: &mut AsyncApp,
+        model: &Rc<BarModel>,
+        activate: ActivateWindow,
+    ) {
+        let requested = self
+            .requests
+            .take(model.welcome_requests, interactive_desktop);
         if let Some(handle) = self.handle {
-            let alive = handle.update(cx, |view, window, cx| {
+            if handle.update(cx, |view, _, cx| view.tick(cx)).is_ok() {
                 if requested {
-                    window.activate_window();
+                    raise(handle, cx, "Welcome", activate, false);
                 }
-                view.tick(cx);
-            });
-            if alive.is_ok() {
                 return;
             }
             self.closed();
@@ -925,12 +934,7 @@ impl WelcomeHost {
         );
         let result = cx
             .update(move |cx: &mut App| {
-                let dimensions = fit_to_display(
-                    cx,
-                    display,
-                    WIDTH + 2.0 * kit::SHADOW_MARGIN,
-                    HEIGHT + 2.0 * kit::SHADOW_MARGIN,
-                );
+                let dimensions = fit_to_display(cx, display, WIDTH, HEIGHT);
                 cx.open_window(
                     window_options(display, dimensions, cx),
                     move |window, cx| {
@@ -941,7 +945,7 @@ impl WelcomeHost {
             .await;
         match result {
             Ok(handle) => {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                raise(handle, cx, "Welcome", activate, true);
                 self.handle = Some(handle);
                 self.capture.set(true);
             }
@@ -963,9 +967,9 @@ pub(super) fn window_options(
             appears_transparent: true,
             traffic_light_position: None,
         }),
-        focus: true,
+        focus: false,
         kind: WindowKind::Normal,
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_background: WindowBackgroundAppearance::Blurred,
         is_movable: true,
         is_resizable: false,
         is_minimizable: true,

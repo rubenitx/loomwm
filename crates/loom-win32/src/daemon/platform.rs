@@ -1,6 +1,6 @@
 mod dim;
 mod events;
-mod focus;
+pub(crate) mod focus;
 mod hotkeys;
 mod input;
 mod monitors;
@@ -893,10 +893,9 @@ impl State {
             log::debug!("Windows denied activating a managed window");
         }
         let foreground = windows::id(focus::foreground());
-        let managed_foreground = self
-            .metadata
-            .contains_key(&foreground)
-            .then_some(foreground);
+        let managed_foreground = (self.metadata.contains_key(&foreground)
+            && !crate::window_process::is_own(windows::hwnd(foreground)))
+        .then_some(foreground);
         self.focus_history.focus(foreground);
         self.dim.sync(
             &self.monitors,

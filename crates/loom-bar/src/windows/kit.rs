@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, BoxShadow, Div, ElementId, FontWeight, Hsla, SharedString, Stateful,
-    div, ease_out_quint, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb,
+    Animation, AnimationExt, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, div,
+    ease_out_quint, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb,
 };
 use loom_core::LayoutKind;
 
@@ -16,8 +16,7 @@ pub(super) const TEXT: u32 = 0xf6f3f8;
 pub(super) const MUTED: u32 = 0xacaaba;
 pub(super) const FIELD: u32 = 0x747182;
 pub(super) const WARNING: u32 = 0xffc299;
-/// Transparent margin around a window so its shadow is not clipped.
-pub(super) const SHADOW_MARGIN: f32 = 16.0;
+pub(super) const GLASS_OPACITY: f32 = 0.94;
 
 pub(super) fn white(alpha: f32) -> Hsla {
     Hsla::from(rgb(0xffffff)).opacity(alpha)
@@ -47,44 +46,35 @@ impl Accent {
     }
 }
 
-/// The transparent outer frame plus the rounded glass surface every window shares.
+/// The rounded glass surface fills the window so DWM does not draw a second silhouette.
 pub(super) fn shell(accent: Accent, content: impl IntoElement) -> Div {
-    div().size_full().p(px(SHADOW_MARGIN)).child(
-        div()
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(white(0.08))
-            .bg(hsla(BACKDROP).opacity(0.97))
-            .shadow(vec![BoxShadow {
-                color: hsla(0).opacity(0.5),
-                offset: point(px(0.0), px(6.0)),
-                blur_radius: px(20.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
-            .font_family("Segoe UI")
-            .text_size(px(14.0))
-            .text_color(text_color(TEXT))
-            .child(
-                // A soft accent glow in the corner, the way the mock-ups light the backdrop.
-                div()
-                    .absolute()
-                    .top(px(0.0))
-                    .right(px(0.0))
-                    .size(px(420.0))
-                    .bg(linear_gradient(
-                        225.0,
-                        linear_color_stop(accent.color.opacity(0.16), 0.0),
-                        linear_color_stop(accent.color.opacity(0.0), 0.7),
-                    )),
-            )
-            .child(content),
-    )
+    div()
+        .size_full()
+        .relative()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(14.0))
+        .border_1()
+        .border_color(white(0.08))
+        .bg(hsla(GLASS).opacity(GLASS_OPACITY))
+        .font_family("Segoe UI")
+        .text_size(px(14.0))
+        .text_color(text_color(TEXT))
+        .child(
+            // A soft accent glow in the corner, the way the mock-ups light the backdrop.
+            div()
+                .absolute()
+                .top(px(0.0))
+                .right(px(0.0))
+                .size(px(420.0))
+                .bg(linear_gradient(
+                    225.0,
+                    linear_color_stop(accent.color.opacity(0.16), 0.0),
+                    linear_color_stop(accent.color.opacity(0.0), 0.7),
+                )),
+        )
+        .child(content)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

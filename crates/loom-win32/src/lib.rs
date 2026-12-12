@@ -40,9 +40,32 @@ pub mod protocol;
 
 #[cfg(windows)]
 mod imp;
+#[cfg(windows)]
+mod window_process;
 
 #[cfg(windows)]
 pub use imp::{apply, primary_work_area, tileable_windows};
+
+/// Brings a window owned by this process to the foreground from its UI thread.
+#[cfg(windows)]
+pub fn activate_own_window(id: WindowId) -> bool {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindow},
+    };
+
+    let window = HWND(id.0 as usize as _);
+    if !window_process::is_own(window) {
+        return false;
+    }
+    // SAFETY: The HWND belongs to this process; call outside any UI update borrow.
+    unsafe {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
+        }
+    }
+    daemon::platform::focus::activate(window)
+}
 
 #[cfg(not(windows))]
 pub fn tileable_windows() -> Result<Vec<ManagedWindow>> {

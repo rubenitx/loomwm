@@ -381,5 +381,8 @@ fn saving_keeps_the_file_permissions() {
     let path = scratch.file("[layout]\ngap = 4\n");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     ConfigEditor::update_file(&path, &[ConfigEdit::LayoutGap(9)]).unwrap();
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }

@@ -1,10 +1,10 @@
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::mpsc::Sender, time::Instant};
 
 use gpui::{
-    App, AsyncApp, Bounds, BoxShadow, Context, DisplayId, ElementInputHandler, EntityInputHandler,
+    App, AsyncApp, Bounds, Context, DisplayId, ElementInputHandler, EntityInputHandler,
     FocusHandle, Hsla, KeyDownEvent, Pixels, Point, Subscription, UTF16Selection, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div,
-    img, point, prelude::*, px, rgb, size,
+    img, prelude::*, px, rgb, size,
 };
 use loom_core::Command;
 
@@ -13,11 +13,14 @@ use crate::{
     palette::{Row, move_selection, ranked, rows},
 };
 
-use super::icons::Icons;
+use super::{
+    icons::Icons,
+    kit::{GLASS, GLASS_OPACITY, hsla},
+    native::{glass_frame, window_handle},
+};
 
 const VISIBLE_ROWS: usize = 9;
 const ROW_HEIGHT: f32 = 34.0;
-const SHADOW_MARGIN: f32 = 16.0;
 
 struct Palette {
     focus: FocusHandle,
@@ -271,7 +274,7 @@ impl Render for Palette {
         let muted = rgb(0x8996ad);
         let accent = self.accent;
         let white = Hsla::from(rgb(0xffffff));
-        let content_height = f32::from(window.viewport_size().height) - 64.0 - 2.0 * SHADOW_MARGIN;
+        let content_height = f32::from(window.viewport_size().height) - 64.0;
         let visible = ((content_height / ROW_HEIGHT).floor() as usize).clamp(1, VISIBLE_ROWS);
         let first = self.selected.saturating_sub(visible - 1);
         let query = if self.query.is_empty() {
@@ -279,138 +282,127 @@ impl Render for Palette {
         } else {
             &self.query
         };
-        div().size_full().p(px(SHADOW_MARGIN)).child(
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .p(px(8.0))
-                .id("palette")
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(Self::key_down))
-                .font_family("Segoe UI")
-                .text_size(px(14.0))
-                .text_color(rgb(0xe5eaf4))
-                .rounded(px(14.0))
-                .border_1()
-                .border_color(white.opacity(0.08))
-                .bg(Hsla::from(rgb(0x0f1117)).opacity(0.94))
-                .shadow(vec![BoxShadow {
-                    color: Hsla::from(rgb(0)).opacity(0.48),
-                    offset: point(px(0.0), px(4.0)),
-                    blur_radius: px(15.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .h(px(42.0))
-                        .mb(px(4.0))
-                        .px(px(10.0))
-                        .gap(px(8.0))
-                        .rounded(px(8.0))
-                        .bg(white.opacity(0.05))
-                        .child(div().text_color(accent).child("⌕"))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .when(self.query.is_empty(), |el| el.text_color(muted))
-                                .when(!self.selection.is_empty(), |el| el.bg(accent.opacity(0.22)))
-                                .child(query.to_owned()),
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(8.0))
+            .id("palette")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .font_family("Segoe UI")
+            .text_size(px(14.0))
+            .text_color(rgb(0xe5eaf4))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(white.opacity(0.08))
+            .bg(hsla(GLASS).opacity(GLASS_OPACITY))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(42.0))
+                    .mb(px(4.0))
+                    .px(px(10.0))
+                    .gap(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(white.opacity(0.05))
+                    .child(div().text_color(accent).child("⌕"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(self.query.is_empty(), |el| el.text_color(muted))
+                            .when(!self.selection.is_empty(), |el| el.bg(accent.opacity(0.22)))
+                            .child(query.to_owned()),
+                    )
+                    .when(!self.query.is_empty() && self.selection.is_empty(), |el| {
+                        el.child(div().flex_none().w(px(1.0)).h(px(16.0)).bg(accent))
+                    })
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, cx| {
+                                window.handle_input(
+                                    &focus,
+                                    ElementInputHandler::new(bounds, entity),
+                                    cx,
+                                );
+                            },
                         )
-                        .when(!self.query.is_empty() && self.selection.is_empty(), |el| {
-                            el.child(div().flex_none().w(px(1.0)).h(px(16.0)).bg(accent))
-                        })
-                        .child(
-                            canvas(
-                                |_, _, _| {},
-                                move |bounds, _, window, cx| {
-                                    window.handle_input(
-                                        &focus,
-                                        ElementInputHandler::new(bounds, entity),
-                                        cx,
-                                    );
+                        .absolute()
+                        .size_full(),
+                    ),
+            )
+            .when(self.matches.is_empty(), |el| {
+                el.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .text_color(muted)
+                        .child("No matches"),
+                )
+            })
+            .children(
+                self.matches
+                    .iter()
+                    .enumerate()
+                    .skip(first)
+                    .take(visible)
+                    .map(|(position, &index)| {
+                        let row = &self.rows[index];
+                        div()
+                            .id(index)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .flex_none()
+                            .h(px(ROW_HEIGHT))
+                            .px(px(9.0))
+                            .rounded(px(7.0))
+                            .border_1()
+                            .border_color(accent.opacity(if self.selected == position {
+                                0.65
+                            } else {
+                                0.0
+                            }))
+                            .when(self.selected == position, |el| el.bg(accent.opacity(0.14)))
+                            .hover(|style| style.bg(white.opacity(0.08)))
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(move |this, _, window, _| this.choose(index, window)),
+                            )
+                            .child(
+                                match row
+                                    .icon
+                                    .as_ref()
+                                    .and_then(|path| self.icons.borrow_mut().get(path))
+                                {
+                                    Some(image) => {
+                                        img(image).size(px(18.0)).flex_none().into_any_element()
+                                    }
+                                    None => div()
+                                        .flex_none()
+                                        .w(px(18.0))
+                                        .text_center()
+                                        .text_color(muted)
+                                        .child(if row.icon.is_some() { "◇" } else { "›" })
+                                        .into_any_element(),
                                 },
                             )
-                            .absolute()
-                            .size_full(),
-                        ),
-                )
-                .when(self.matches.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .text_color(muted)
-                            .child("No matches"),
-                    )
-                })
-                .children(
-                    self.matches
-                        .iter()
-                        .enumerate()
-                        .skip(first)
-                        .take(visible)
-                        .map(|(position, &index)| {
-                            let row = &self.rows[index];
-                            div()
-                                .id(index)
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .flex_none()
-                                .h(px(ROW_HEIGHT))
-                                .px(px(9.0))
-                                .rounded(px(7.0))
-                                .border_1()
-                                .border_color(accent.opacity(if self.selected == position {
-                                    0.65
-                                } else {
-                                    0.0
-                                }))
-                                .when(self.selected == position, |el| el.bg(accent.opacity(0.14)))
-                                .hover(|style| style.bg(white.opacity(0.08)))
-                                .cursor_pointer()
-                                .on_click(
-                                    cx.listener(move |this, _, window, _| {
-                                        this.choose(index, window)
-                                    }),
-                                )
-                                .child(
-                                    match row
-                                        .icon
-                                        .as_ref()
-                                        .and_then(|path| self.icons.borrow_mut().get(path))
-                                    {
-                                        Some(image) => {
-                                            img(image).size(px(18.0)).flex_none().into_any_element()
-                                        }
-                                        None => div()
-                                            .flex_none()
-                                            .w(px(18.0))
-                                            .text_center()
-                                            .text_color(muted)
-                                            .child(if row.icon.is_some() { "◇" } else { "›" })
-                                            .into_any_element(),
-                                    },
-                                )
-                                .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
-                                .child(
-                                    div()
-                                        .max_w(gpui::relative(0.42))
-                                        .truncate()
-                                        .text_size(px(12.0))
-                                        .text_color(muted)
-                                        .child(row.detail.clone()),
-                                )
-                        }),
-                ),
-        )
+                            .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+                            .child(
+                                div()
+                                    .max_w(gpui::relative(0.42))
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .text_color(muted)
+                                    .child(row.detail.clone()),
+                            )
+                    }),
+            )
     }
 }
 
@@ -479,10 +471,7 @@ impl PaletteHost {
         );
         let result = cx
             .update(move |cx: &mut App| {
-                let dimensions = size(
-                    px(560.0 + 2.0 * SHADOW_MARGIN),
-                    px(64.0 + VISIBLE_ROWS as f32 * ROW_HEIGHT + 2.0 * SHADOW_MARGIN),
-                );
+                let dimensions = size(px(560.0), px(64.0 + VISIBLE_ROWS as f32 * ROW_HEIGHT));
                 cx.open_window(
                     WindowOptions {
                         display_id: display,
@@ -490,7 +479,7 @@ impl PaletteHost {
                         titlebar: None,
                         focus: true,
                         kind: WindowKind::PopUp,
-                        window_background: WindowBackgroundAppearance::Transparent,
+                        window_background: WindowBackgroundAppearance::Blurred,
                         is_movable: false,
                         is_resizable: false,
                         is_minimizable: false,
@@ -504,6 +493,11 @@ impl PaletteHost {
             .await;
         match result {
             Ok(open) => {
+                if let Ok(Some(hwnd)) =
+                    open.update(cx, |_, window, _| window_handle(window, "palette", 0))
+                {
+                    glass_frame(hwnd);
+                }
                 let _ = open.update(cx, |palette, window, _| {
                     // The window can have been shown before GPUI registered activation observers.
                     palette.activated = window.is_window_active();

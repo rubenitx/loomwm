@@ -11,7 +11,7 @@ pub(super) fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
-pub(super) fn activate(window: HWND) -> bool {
+pub(crate) fn activate(window: HWND) -> bool {
     // SAFETY: these UI APIs validate window handles; Windows grants activation when permitted.
     unsafe {
         if SetForegroundWindow(window).as_bool() {

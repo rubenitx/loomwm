@@ -1,12 +1,24 @@
-use gpui::{Bounds, DisplayId, WindowBounds, point, px, size};
-use loom_core::{MonitorSnapshot, Rect};
+use gpui::{AsyncApp, Bounds, DisplayId, Render, WindowBounds, WindowHandle, point, px, size};
+use loom_core::{MonitorSnapshot, Rect, WindowId};
 
 use crate::presentation::logical_bar_bounds;
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
-        System::Threading::GetCurrentThreadId,
+        Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+        Graphics::{
+            Dwm::{
+                DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+                DwmSetWindowAttribute,
+            },
+            Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
+        },
+        System::{
+            StationsAndDesktops::{
+                CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
+                GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
+            },
+            Threading::GetCurrentThreadId,
+        },
         UI::{
             HiDpi::{
                 DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -118,6 +130,74 @@ pub(super) fn window_handle(window: &mut gpui::Window, kind: &str, monitor: u64)
     unsafe {
         let hwnd = FindWindowW(PCWSTR::null(), &HSTRING::from(title)).ok()?;
         (GetWindowThreadProcessId(hwnd, None) == thread).then_some(hwnd)
+    }
+}
+
+pub(super) fn glass_frame(hwnd: HWND) {
+    let border = DWMWA_COLOR_NONE;
+    let corners = DWMWCP_ROUND;
+    // SAFETY: Each DWM attribute reads one matching value from a live pointer.
+    // Older versions of Windows can reject these attributes.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const border).cast(),
+            size_of_val(&border) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corners).cast(),
+            size_of_val(&corners) as u32,
+        );
+    }
+}
+
+pub(super) type ActivateWindow = Option<fn(WindowId) -> bool>;
+
+pub(super) fn raise<T: Render + 'static>(
+    handle: WindowHandle<T>,
+    cx: &mut AsyncApp,
+    title: &str,
+    activate: ActivateWindow,
+    new: bool,
+) {
+    let hwnd = handle
+        .update(cx, |_, window, _| window_handle(window, title, 0))
+        .ok()
+        .flatten();
+    // Native activation can dispatch GPUI window messages synchronously.
+    if let Some(hwnd) = hwnd {
+        if new {
+            glass_frame(hwnd);
+        }
+        if activate.is_some_and(|activate| activate(WindowId(hwnd.0 as usize as u64))) {
+            return;
+        }
+    }
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+}
+
+pub(super) fn interactive_desktop() -> bool {
+    let default = w!("Default");
+    let mut name = [0u16; 8];
+    // SAFETY: The input desktop handle is closed exactly once; the name buffer is
+    // writable and sized in bytes as required by GetUserObjectInformationW.
+    unsafe {
+        let Ok(desktop) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
+        else {
+            return false;
+        };
+        let result = GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(name.as_mut_ptr().cast()),
+            size_of_val(&name) as u32,
+            None,
+        );
+        let _ = CloseDesktop(desktop);
+        result.is_ok() && name[..7] == *default.as_wide()
     }
 }
 

@@ -90,7 +90,14 @@ impl Hooks {
                     Some(on_event),
                     0,
                     0,
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    // A loomwm window taking focus must clear the previous dim target.
+                    // Keep all other own-window events out of the management pipeline.
+                    WINEVENT_OUTOFCONTEXT
+                        | if first == EVENT_SYSTEM_FOREGROUND {
+                            0
+                        } else {
+                            WINEVENT_SKIPOWNPROCESS
+                        },
                 )
             };
             if hook.is_invalid() {

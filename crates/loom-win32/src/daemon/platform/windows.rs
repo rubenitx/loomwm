@@ -14,7 +14,7 @@ use windows::Win32::{
         DwmSetWindowAttribute,
     },
     System::Threading::{
-        GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     },
     UI::WindowsAndMessaging::{
@@ -39,7 +39,7 @@ use super::super::{
     },
 };
 use super::{monitors, os_error};
-use crate::Result;
+use crate::{Result, window_process};
 
 pub(super) const DEFAULT_BORDER: u32 = 0xffff_ffff;
 
@@ -190,12 +190,10 @@ unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
 
 pub(super) fn inspect(id: WindowId) -> Option<Candidate> {
     let window = hwnd(id);
+    let pid = window_process::owner(window)?;
     // SAFETY: queries validate window handles and only write into the supplied buffers.
     unsafe {
-        let mut pid = 0;
-        if GetWindowThreadProcessId(window, Some(&mut pid)) == 0
-            || GetAncestor(window, GA_ROOT) != window
-        {
+        if GetAncestor(window, GA_ROOT) != window {
             return None;
         }
         let style = GetWindowLongW(window, GWL_STYLE) as u32;
@@ -220,7 +218,7 @@ pub(super) fn inspect(id: WindowId) -> Option<Candidate> {
             tool: ex_style & WS_EX_TOOLWINDOW.0 != 0,
             no_activate: ex_style & WS_EX_NOACTIVATE.0 != 0,
             resizable: style & WS_THICKFRAME.0 != 0,
-            own_process: pid == GetCurrentProcessId(),
+            own_process: pid == window_process::current(),
             class: &class,
             title: &title,
         };
@@ -296,6 +294,10 @@ impl PlacementPass<'_> {
             let Some(tracked) = entries.get_mut(&placement.id) else {
                 return Ok(());
             };
+            // A stale tracked HWND must not move a window that reused its handle.
+            if window_process::owner(window) != Some(tracked.original.pid) {
+                return Ok(());
+            }
             let minimized = minimized(placement.id);
             let was_animating = tracked.motion.is_active();
             let animate = tracked
@@ -666,10 +668,14 @@ pub(super) fn close(id: WindowId) {
 }
 
 pub(super) fn border(id: WindowId, color: u32) {
+    let window = hwnd(id);
+    if window_process::is_own(window) {
+        return;
+    }
     // SAFETY: DWM reads one DWORD; unsupported Windows versions can reject the attribute.
     let _ = unsafe {
         DwmSetWindowAttribute(
-            hwnd(id),
+            window,
             DWMWA_BORDER_COLOR,
             (&color as *const u32).cast(),
             size_of::<u32>() as u32,

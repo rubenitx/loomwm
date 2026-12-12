@@ -23,7 +23,8 @@ use crate::{
 
 use super::{
     icons::Icons,
-    native::{foreground, overlay_bounds, place, window_handle},
+    kit::{GLASS, GLASS_OPACITY, hsla},
+    native::{foreground, glass_frame, overlay_bounds, place, window_handle},
     thumbnails::Thumbnails,
 };
 
@@ -410,7 +411,7 @@ impl Render for Overview {
             .font_family("Segoe UI")
             .text_size(px(14.0))
             .text_color(rgb(0xe5eaf4))
-            .bg(Hsla::from(rgb(0x0b0e15)).opacity(0.91))
+            .bg(hsla(GLASS).opacity(GLASS_OPACITY))
             .on_click(cx.listener(|this, _, window, _| this.close(this.previous, window)))
             .child(
                 div()
@@ -631,7 +632,7 @@ impl OverviewHost {
                         titlebar: None,
                         focus: false,
                         kind: WindowKind::PopUp,
-                        window_background: WindowBackgroundAppearance::Transparent,
+                        window_background: WindowBackgroundAppearance::Blurred,
                         is_movable: false,
                         is_resizable: false,
                         is_minimizable: false,
@@ -685,6 +686,7 @@ impl OverviewHost {
                 // Place outside the app borrow: SetWindowPos synchronously re-enters GPUI.
                 let hwnd = open.update(cx, |view, _, _| view.hwnd).ok().flatten();
                 let positioned = hwnd.is_some_and(|hwnd| {
+                    glass_frame(hwnd);
                     place(hwnd, rect)
                         .map_err(|error| {
                             eprintln!("loom-bar: cannot position Overview: {error}");

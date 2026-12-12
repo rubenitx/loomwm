@@ -8,7 +8,6 @@ const CARD_WIDTH: i32 = 184;
 const MAX_VISIBLE: usize = 6;
 pub(super) const CARD_HEIGHT: i32 = 142;
 pub(super) const HEIGHT: i32 = CARD_HEIGHT + 2 * MARGIN;
-pub(super) const SHADOW_MARGIN: i32 = 14;
 
 #[derive(Default)]
 pub(super) struct KeyGate(Cell<bool>);
@@ -54,12 +53,11 @@ pub(super) fn opening(
 
 pub(super) fn placement(monitor: Rect, dpi: u32, len: usize, selected: usize) -> Option<Rect> {
     let scale = f64::from(dpi) / 96.0;
-    let margin = SHADOW_MARGIN * 2;
     let logical_width = (f64::from(monitor.w) / scale).floor() as i32;
-    let strip = layout(logical_width - margin, len, selected)?;
+    let strip = layout(logical_width, len, selected)?;
     let physical = |value| (f64::from(value) * scale).ceil() as i32;
-    let width = physical(strip.width + margin).min(monitor.w);
-    let height = physical(HEIGHT + margin).min(monitor.h);
+    let width = physical(strip.width).min(monitor.w);
+    let height = physical(HEIGHT).min(monitor.h);
     Some(Rect::new(
         monitor.x + (monitor.w - width) / 2,
         monitor.y + (monitor.h - height) / 2,
@@ -153,7 +151,7 @@ mod tests {
         let monitor = Rect::new(-1440, -180, 1440, 900);
         assert_eq!(
             placement(monitor, 120, 2, 1),
-            Some(Rect::new(-992, 146, 543, 248))
+            Some(Rect::new(-974, 163, 508, 213))
         );
         let narrow = Rect::new(-100, 0, 100, 110);
         assert_eq!(placement(narrow, 96, 2, 0), Some(narrow));

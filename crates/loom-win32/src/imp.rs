@@ -35,6 +35,9 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
 }
 
 fn inspect(hwnd: HWND) -> Option<ManagedWindow> {
+    if crate::window_process::is_own(hwnd) {
+        return None;
+    }
     // SAFETY: the queries validate the HWND and only write into the supplied buffers.
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
@@ -86,6 +89,9 @@ pub fn primary_work_area() -> Result<Rect> {
 pub fn apply(placements: &[Placement]) -> Result<()> {
     for placement in placements {
         let hwnd = HWND(placement.id.0 as usize as *mut _);
+        if crate::window_process::is_own(hwnd) {
+            continue;
+        }
         let Rect { x, y, w, h } = placement.rect;
         // SAFETY: a stale HWND makes SetWindowPos fail, which we report.
         unsafe { SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) }

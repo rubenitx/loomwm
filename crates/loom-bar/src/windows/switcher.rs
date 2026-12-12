@@ -6,9 +6,9 @@ use std::{
 };
 
 use gpui::{
-    App, AsyncApp, BoxShadow, Context, DisplayId, Div, FocusHandle, Hsla, KeyDownEvent,
-    Subscription, Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions,
-    canvas, div, img, point, prelude::*, px, rgb,
+    App, AsyncApp, Context, DisplayId, Div, FocusHandle, Hsla, KeyDownEvent, Subscription, Window,
+    WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, canvas, div, img,
+    prelude::*, px, rgb,
 };
 use loom_core::{MonitorId, Rect, WindowId};
 use windows::Win32::{
@@ -19,14 +19,13 @@ use windows::Win32::{
 
 use crate::{
     BarAction, BarModel,
-    switcher::{
-        KeyGate, Opening, SHADOW_MARGIN, layout, opening, placement, selection, take_steps,
-    },
+    switcher::{KeyGate, Opening, layout, opening, placement, selection, take_steps},
 };
 
 use super::{
     icons::Icons,
-    native::{foreground, logical_window_bounds, monitor_dpi, place, window_handle},
+    kit::{GLASS, GLASS_OPACITY, hsla},
+    native::{foreground, glass_frame, logical_window_bounds, monitor_dpi, place, window_handle},
     thumbnails::Thumbnails,
 };
 
@@ -244,7 +243,7 @@ impl Switcher {
 
 impl Render for Switcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let available = f32::from(window.viewport_size().width).round() as i32 - 2 * SHADOW_MARGIN;
+        let available = f32::from(window.viewport_size().width).round() as i32;
         let cards =
             layout(available, self.ids.len(), self.selected).map_or_else(Vec::new, |strip| {
                 let offset = (available - strip.width) / 2;
@@ -275,52 +274,43 @@ impl Render for Switcher {
             .collect();
         let hwnd = self.hwnd;
         let thumbnails = self.thumbnails.clone();
-        div().size_full().p(px(SHADOW_MARGIN as f32)).child(
-            div()
-                .id("window-switcher")
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(Self::key_down))
-                .size_full()
-                .relative()
-                .font_family("Segoe UI")
-                .text_size(px(13.0))
-                .text_color(rgb(0xe5eaf4))
-                .rounded(px(14.0))
-                .border_1()
-                .border_color(Hsla::from(rgb(0xffffff)).opacity(0.08))
-                .bg(Hsla::from(rgb(0x0f1117)).opacity(0.94))
-                .shadow(vec![BoxShadow {
-                    color: Hsla::from(rgb(0)).opacity(0.48),
-                    offset: point(px(0.0), px(4.0)),
-                    blur_radius: px(15.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-                .children(
-                    cards
-                        .into_iter()
-                        .map(|(id, rect, selected)| self.card(id, rect, selected)),
+        div()
+            .id("window-switcher")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .size_full()
+            .relative()
+            .font_family("Segoe UI")
+            .text_size(px(13.0))
+            .text_color(rgb(0xe5eaf4))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(Hsla::from(rgb(0xffffff)).opacity(0.08))
+            .bg(hsla(GLASS).opacity(GLASS_OPACITY))
+            .children(
+                cards
+                    .into_iter()
+                    .map(|(id, rect, selected)| self.card(id, rect, selected)),
+            )
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        if thumbnails.borrow_mut().sync(
+                            hwnd,
+                            bounds,
+                            window.scale_factor(),
+                            &previews,
+                        ) {
+                            window.request_animation_frame();
+                        }
+                    },
                 )
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, _| {
-                            if thumbnails.borrow_mut().sync(
-                                hwnd,
-                                bounds,
-                                window.scale_factor(),
-                                &previews,
-                            ) {
-                                window.request_animation_frame();
-                            }
-                        },
-                    )
-                    .absolute()
-                    .top(px(0.0))
-                    .left(px(0.0))
-                    .size_full(),
-                ),
-        )
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .size_full(),
+            )
     }
 }
 
@@ -425,7 +415,7 @@ impl SwitcherHost {
                         titlebar: None,
                         focus: false,
                         kind: WindowKind::PopUp,
-                        window_background: WindowBackgroundAppearance::Transparent,
+                        window_background: WindowBackgroundAppearance::Blurred,
                         is_movable: false,
                         is_resizable: false,
                         is_minimizable: false,
@@ -477,6 +467,7 @@ impl SwitcherHost {
                 let positioned = if hwnd.is_invalid() {
                     false
                 } else {
+                    glass_frame(hwnd);
                     place(hwnd, rect)
                         .map_err(|error| {
                             eprintln!("loom-bar: cannot position window switcher: {error}");

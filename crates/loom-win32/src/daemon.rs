@@ -18,7 +18,7 @@ mod decisions;
 #[cfg(any(windows, test))]
 mod input;
 #[cfg(windows)]
-mod platform;
+pub(crate) mod platform;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WindowMeta {

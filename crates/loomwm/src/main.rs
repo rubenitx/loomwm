@@ -206,6 +206,7 @@ fn run_bar(
     let options = loom_bar::UiOptions {
         show_bar,
         open_welcome,
+        activate_window: Some(loom_win32::activate_own_window),
         config_path: Some(config_path),
         edit_results: Some(edit_rx),
     };

@@ -6,20 +6,27 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use std::path::Path;
+
 use loom_config::{Config, DEFAULT_TOML};
+
+use crate::config_fallback::{last_good_path, resolve};
+
+/// The config to run with, its path and a notice when the file was unusable.
+pub type Loaded = (Config, PathBuf, Option<String>);
 
 pub fn config(
     explicit: Option<PathBuf>,
     dry_run: bool,
-) -> Result<(Config, PathBuf), Box<dyn std::error::Error>> {
+) -> Result<Loaded, Box<dyn std::error::Error>> {
     if let Some(path) = explicit {
-        return Ok((Config::load(&path)?, path));
+        return load(path, dry_run);
     }
 
     let path = Config::default_path().ok_or_else(|| io::Error::other("APPDATA is not set"))?;
     if !path.try_exists()? {
         if dry_run {
-            return Ok((Config::default(), path));
+            return Ok((Config::default(), path, None));
         }
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -30,7 +37,26 @@ pub fn config(
             Err(error) => return Err(error.into()),
         }
     }
-    Ok((Config::load(&path)?, path))
+    load(path, dry_run)
+}
+
+/// A dry run reports config errors; the daemon falls back instead of exiting.
+fn load(path: PathBuf, dry_run: bool) -> Result<Loaded, Box<dyn std::error::Error>> {
+    if dry_run {
+        return Ok((Config::load(&path)?, path, None));
+    }
+    let current = Config::load(&path).map_err(|error| error.to_string());
+    if current.is_ok() {
+        remember_good(&path);
+    }
+    let resolved = resolve(&path, current, || Config::load(last_good_path(&path)).ok());
+    Ok((resolved.config, path, resolved.notice))
+}
+
+fn remember_good(path: &Path) {
+    if let Err(error) = fs::copy(path, last_good_path(path)) {
+        log::warn!("could not keep a copy of the working configuration: {error}");
+    }
 }
 
 struct FileLogger(Mutex<File>);

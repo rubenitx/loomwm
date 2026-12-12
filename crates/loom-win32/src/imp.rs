@@ -102,3 +102,23 @@ fn from_rect(rect: RECT) -> Rect {
         rect.bottom - rect.top,
     )
 }
+
+pub fn show_notice(title: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+    };
+    use windows::core::HSTRING;
+
+    let (title, text) = (HSTRING::from(title), HSTRING::from(text));
+    std::thread::spawn(move || {
+        // SAFETY: both strings are valid, NUL-terminated and live for the call.
+        unsafe {
+            MessageBoxW(
+                None,
+                &text,
+                &title,
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        };
+    });
+}

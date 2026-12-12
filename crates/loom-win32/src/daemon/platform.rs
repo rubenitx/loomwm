@@ -686,7 +686,13 @@ impl State {
                 self.sync_foreground();
                 log::info!("configuration reloaded");
             }
-            Err(error) => log::warn!("could not reload configuration: {error}"),
+            Err(error) => {
+                log::warn!("could not reload configuration: {error}");
+                crate::show_notice(
+                    "loomwm: configuration not reloaded",
+                    &format!("{error}\n\nloomwm keeps running with the previous configuration."),
+                );
+            }
         }
     }
 

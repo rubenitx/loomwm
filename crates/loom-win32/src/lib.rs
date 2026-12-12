@@ -58,3 +58,12 @@ pub fn primary_work_area() -> Result<Rect> {
 pub fn apply(_placements: &[Placement]) -> Result<()> {
     Err(Error::Unsupported)
 }
+
+/// Shows a warning to the user without blocking the caller (a message box on
+/// Windows, stderr elsewhere).
+pub fn show_notice(title: &str, text: &str) {
+    #[cfg(windows)]
+    imp::show_notice(title, text);
+    #[cfg(not(windows))]
+    eprintln!("{title}: {text}");
+}

@@ -13,6 +13,8 @@ mod autostart;
 mod bar_link;
 #[cfg(test)]
 mod cli_tests;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod config_fallback;
 #[cfg(windows)]
 mod startup;
 
@@ -123,11 +125,15 @@ fn dry_run(
 
 #[cfg(windows)]
 fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let (config, path) = startup::config(options.config, options.dry_run)?;
+    let (config, path, notice) = startup::config(options.config, options.dry_run)?;
     if options.dry_run {
         return dry_run(config.layout, out);
     }
     startup::init_log()?;
+    if let Some(notice) = notice {
+        log::error!("{notice}");
+        loom_win32::show_notice("loomwm: configuration error", &notice);
+    }
     let with_bar = config.bar.enabled && !options.no_bar;
     let bar = bar_link::bar_config(&config.bar);
     let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path), !with_bar)?;

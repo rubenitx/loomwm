@@ -142,7 +142,9 @@ to existing workspaces. In `loomc state`, each workspace reports its `layout`; i
 ## Configuration
 
 The first run writes a documented default file to `%APPDATA%\loomwm\config.toml`
-([source](crates/loom-config/default.toml)). The main sections:
+([source](crates/loom-config/default.toml)). The main sections: If the file has an error, loomwm
+starts with the last configuration that worked (or the defaults) and shows a message instead of exiting;
+`loomwm --dry-run` checks a file and prints the exact error.
 
 ```toml
 [layout]

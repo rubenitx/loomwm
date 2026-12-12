@@ -369,3 +369,18 @@ fn every_rule_predicate_must_match_and_first_match_wins_per_field() {
         RuleMatch::default()
     );
 }
+
+#[test]
+fn match_process_looks_at_the_executable_name_not_the_folders() {
+    let config: Config = r#"
+        [[rules]]
+        match_process = "rio"
+        workspace = "2"
+    "#
+    .parse()
+    .unwrap();
+    let folder_only = config.match_rules(r"C:\Users\me\Escritorio\tool.exe", "", "");
+    assert_eq!(folder_only.workspace, None);
+    let exe = config.match_rules(r"C:\Program Files\Rio\rio.exe", "", "");
+    assert_eq!(exe.workspace, Some("2"));
+}

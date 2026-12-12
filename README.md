@@ -120,7 +120,7 @@ name = "1"
 label = "Web"                 # optional: display “1 Web”; commands still use "1"
 # monitor = 1                 # optional pin; omitted = round-robin, out of range = primary
 
-[[rules]]                     # case-insensitive substrings; all given fields must match
+[[rules]]                     # case-insensitive substrings (process = exe file name); all must match
 match_process = "spotify.exe"
 workspace = "9"
 float = true                  # managed and parked with workspace 9, but not tiled

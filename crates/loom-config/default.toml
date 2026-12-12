@@ -50,7 +50,8 @@ name = "8"
 [[workspaces]]
 name = "9"
 
-# Rules are optional. All specified match fields must match (case-insensitive substring).
+# Rules are optional. All specified match fields must match (case-insensitive substring;
+# match_process looks at the executable file name only).
 # Each setting comes from the first matching rule that sets it.
 # [[rules]]
 # match_process = "example.exe"

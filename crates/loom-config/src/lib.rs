@@ -54,7 +54,12 @@ impl Config {
     }
 
     pub fn match_rules(&self, process_path: &str, class: &str, title: &str) -> RuleMatch<'_> {
-        let process_path = process_path.to_lowercase();
+        // Only the executable name counts, so folder names never match by accident.
+        let process_path = process_path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(process_path)
+            .to_lowercase();
         let class = class.to_lowercase();
         let title = title.to_lowercase();
         let mut matched = RuleMatch::default();

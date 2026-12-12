@@ -200,7 +200,11 @@ impl Instance {
                 .map_err(|err| os_error(err.to_string()))?;
             let instance = Self(handle);
             match WaitForSingleObject(handle, 0) {
-                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(instance),
+                WAIT_OBJECT_0 => Ok(instance),
+                WAIT_ABANDONED => {
+                    log::warn!("the previous loomwm daemon ended without releasing its lock");
+                    Ok(instance)
+                }
                 _ => Err(os_error("another loomwm daemon is already running")),
             }
         }

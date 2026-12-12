@@ -28,13 +28,14 @@ pub fn tileable_windows() -> Result<Vec<ManagedWindow>> {
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY: `lparam` is the `&mut Vec` passed by `tileable_windows`.
     let found = unsafe { &mut *(lparam.0 as *mut Vec<ManagedWindow>) };
-    if let Some(window) = unsafe { inspect(hwnd) } {
+    if let Some(window) = inspect(hwnd) {
         found.push(window);
     }
     BOOL::from(true)
 }
 
-unsafe fn inspect(hwnd: HWND) -> Option<ManagedWindow> {
+fn inspect(hwnd: HWND) -> Option<ManagedWindow> {
+    // SAFETY: the queries validate the HWND and only write into the supplied buffers.
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return None;

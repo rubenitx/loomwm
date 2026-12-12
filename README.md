@@ -6,9 +6,8 @@ loomwm brings the niri / OmniWM way of working to Windows: windows live in **col
 infinite horizontal strip**, and your monitor is a viewport that scrolls over it. Opening a
 window never squeezes the others; it just adds a column to the right.
 
-> **Status: milestone 0 (pre-alpha).** The layout engine works and is tested; the Windows
-> backend can discover and place windows once. There is no event loop or hotkeys yet.
-> Do not use it as your daily driver.
+> **Status: pre-alpha.** The daemon tiles windows and registers global hotkeys. The bar is not
+> wired into the daemon yet. Do not use it as your daily driver.
 
 ## Why
 
@@ -46,13 +45,13 @@ Requirements: Rust stable (MSVC toolchain) and the Visual Studio C++ build tools
 ```powershell
 git clone https://github.com/rubenitx/loomwm
 cd loomwm
-cargo run -p loomwm              # dry run: prints the layout it would apply
-cargo run -p loomwm -- --apply   # actually moves your windows into columns
-cargo run -p loom-bar            # opens the bar at the top of the primary display
+cargo run -p loomwm -- --no-bar   # starts the daemon without reserving bar space
+cargo run -p loomwm -- --dry-run  # prints a one-shot layout without moving windows
 ```
 
-Options: `--gap <px>` (default 16) and `--width <0.1-1.0>` (column width as a fraction of the
-screen, default 0.5).
+Use `--config <path>` to override `%APPDATA%\loomwm\config.toml`, or `--help` to list options.
+Quit with Alt+Shift+E or Ctrl+C to restore managed windows. Logs are written to
+`%LOCALAPPDATA%\loomwm\loomwm.log`.
 
 Prebuilt binaries for every push are attached to the CI run as the `loomwm-windows-x64` artifact.
 

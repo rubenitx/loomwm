@@ -35,6 +35,8 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+pub mod daemon;
+
 #[cfg(windows)]
 mod imp;
 

@@ -1,0 +1,125 @@
+//! Dedicated Win32 window-manager thread and its cross-thread interface.
+
+use std::{collections::HashMap, path::PathBuf, sync::mpsc::Receiver};
+
+use loom_config::Config;
+use loom_core::{Command, Snapshot, WindowId};
+
+use crate::Result;
+
+#[cfg(any(windows, test))]
+mod decisions;
+#[cfg(windows)]
+mod platform;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowMeta {
+    pub title: String,
+    /// Full executable path, or an empty string if Windows denied access.
+    pub process_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub snapshot: Snapshot,
+    pub windows: HashMap<WindowId, WindowMeta>,
+}
+
+/// Owns the daemon; dropping it requests shutdown and waits for restoration.
+pub struct DaemonHandle {
+    #[cfg(windows)]
+    inner: platform::Handle,
+}
+
+impl DaemonHandle {
+    /// Subscribe to updates, starting with the latest snapshot. Disconnects on shutdown.
+    pub fn updates(&self) -> Receiver<Update> {
+        #[cfg(windows)]
+        return self.inner.updates();
+        #[cfg(not(windows))]
+        std::sync::mpsc::channel().1
+    }
+
+    /// Enqueue a command without waiting for it to execute.
+    pub fn send(&self, command: Command) -> Result<()> {
+        self.sender().send(command)
+    }
+
+    /// Show the window's workspace and activate the specified window.
+    pub fn focus_window(&self, window: WindowId) -> Result<()> {
+        self.sender().focus_window(window)
+    }
+
+    pub fn sender(&self) -> CommandSender {
+        CommandSender {
+            #[cfg(windows)]
+            inner: self.inner.sender(),
+        }
+    }
+
+    /// Wait for the daemon to exit and for window restoration to finish.
+    pub fn join(self) -> Result<()> {
+        #[cfg(windows)]
+        return self.inner.join();
+        #[cfg(not(windows))]
+        Err(crate::Error::Unsupported)
+    }
+}
+
+/// A clonable command endpoint that does not own the WM thread.
+#[derive(Clone)]
+pub struct CommandSender {
+    #[cfg(windows)]
+    inner: platform::Sender,
+}
+
+impl CommandSender {
+    pub fn send(&self, command: Command) -> Result<()> {
+        #[cfg(windows)]
+        return self.inner.post(platform::Request::Command(command));
+        #[cfg(not(windows))]
+        {
+            let _ = command;
+            Err(crate::Error::Unsupported)
+        }
+    }
+
+    pub fn focus_window(&self, window: WindowId) -> Result<()> {
+        #[cfg(windows)]
+        return self.inner.post(platform::Request::Focus(window));
+        #[cfg(not(windows))]
+        {
+            let _ = window;
+            Err(crate::Error::Unsupported)
+        }
+    }
+}
+
+/// Start the daemon and wait for startup to succeed. Reload uses the default config path.
+pub fn spawn(config: Config) -> Result<DaemonHandle> {
+    spawn_with_config_path(config, Config::default_path(), false)
+}
+
+/// Start with an explicit reload source and an optional bar override.
+pub fn spawn_with_config_path(
+    config: Config,
+    reload_path: Option<PathBuf>,
+    no_bar: bool,
+) -> Result<DaemonHandle> {
+    #[cfg(windows)]
+    return platform::spawn(config, reload_path, no_bar).map(|inner| DaemonHandle { inner });
+    #[cfg(not(windows))]
+    {
+        let _ = (config, reload_path, no_bar);
+        Err(crate::Error::Unsupported)
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn daemon_is_unsupported_without_win32() {
+    assert!(matches!(
+        spawn(Config::default()),
+        Err(crate::Error::Unsupported)
+    ));
+}

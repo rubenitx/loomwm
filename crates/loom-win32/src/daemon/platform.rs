@@ -1,0 +1,511 @@
+mod events;
+mod focus;
+mod hotkeys;
+mod monitors;
+mod windows;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process,
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver},
+    },
+    thread::{self, JoinHandle},
+};
+
+use ::windows::Win32::{
+    Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM},
+    System::Threading::{CreateMutexW, GetCurrentThreadId},
+    UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+        TranslateMessage, WM_APP, WM_HOTKEY,
+    },
+};
+use ::windows::core::w;
+use loom_config::Config;
+use loom_core::{Command, MonitorInfo, WindowId, World};
+
+use super::{Update, WindowMeta, decisions::border_color};
+use crate::{Error, Result};
+use events::{Event, WAKE_EVENTS};
+
+const WAKE_REQUESTS: u32 = WM_APP + 2;
+
+pub(super) enum Request {
+    Command(Command),
+    Focus(WindowId),
+}
+
+pub(super) struct Handle {
+    thread: Option<JoinHandle<Result<()>>>,
+    sender: Sender,
+    updates: Arc<Mutex<Updates>>,
+}
+
+#[derive(Default)]
+struct Updates {
+    latest: Option<Update>,
+    listeners: Vec<mpsc::Sender<Update>>,
+    closed: bool,
+}
+
+impl Handle {
+    pub fn updates(&self) -> Receiver<Update> {
+        let (send, receive) = mpsc::channel();
+        let mut updates = lock(&self.updates);
+        if let Some(update) = &updates.latest {
+            let _ = send.send(update.clone());
+        }
+        if !updates.closed {
+            updates.listeners.push(send);
+        }
+        receive
+    }
+
+    pub fn sender(&self) -> Sender {
+        self.sender.clone()
+    }
+
+    pub fn join(mut self) -> Result<()> {
+        self.thread
+            .take()
+            .expect("daemon thread is owned by the handle")
+            .join()
+            .map_err(|_| os_error("window-manager thread panicked"))?
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = self.sender.post(Request::Command(Command::Quit));
+            let _ = thread.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Sender {
+    thread_id: u32,
+    inbox: Arc<Mutex<Option<VecDeque<Request>>>>,
+}
+
+impl Sender {
+    pub fn post(&self, request: Request) -> Result<()> {
+        let mut inbox = lock(&self.inbox);
+        let queue = inbox
+            .as_mut()
+            .ok_or_else(|| os_error("daemon has stopped"))?;
+        if queue.is_empty() {
+            // SAFETY: the live inbox is closed before the WM thread exits; it owns the queue.
+            unsafe { PostThreadMessageW(self.thread_id, WAKE_REQUESTS, WPARAM(0), LPARAM(0)) }
+                .map_err(|error| os_error(error.to_string()))?;
+        }
+        queue.push_back(request);
+        Ok(())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct Channels {
+    inbox: Arc<Mutex<Option<VecDeque<Request>>>>,
+    updates: Arc<Mutex<Updates>>,
+}
+
+impl Drop for Channels {
+    fn drop(&mut self) {
+        lock(&self.inbox).take();
+        let mut updates = lock(&self.updates);
+        updates.closed = true;
+        updates.listeners.clear();
+    }
+}
+
+pub(super) fn spawn(config: Config, reload_path: Option<PathBuf>, no_bar: bool) -> Result<Handle> {
+    let inbox = Arc::new(Mutex::new(Some(VecDeque::new())));
+    let updates = Arc::new(Mutex::new(Updates::default()));
+    let channels = Channels {
+        inbox: Arc::clone(&inbox),
+        updates: Arc::clone(&updates),
+    };
+    let (ready, started) = mpsc::sync_channel(0);
+
+    let thread = thread::Builder::new()
+        .name("loomwm".into())
+        .spawn(move || run(config, reload_path, no_bar, channels, ready))
+        .map_err(|error| os_error(error.to_string()))?;
+
+    match started.recv() {
+        Ok(thread_id) => Ok(Handle {
+            thread: Some(thread),
+            sender: Sender { thread_id, inbox },
+            updates,
+        }),
+        Err(_) => {
+            thread
+                .join()
+                .map_err(|_| os_error("window-manager thread panicked during startup"))??;
+            Err(os_error("window-manager thread exited during startup"))
+        }
+    }
+}
+
+struct Instance(HANDLE);
+
+impl Instance {
+    fn acquire() -> Result<Self> {
+        // SAFETY: the mutex name is a static UTF-16 string; GetLastError immediately follows creation.
+        unsafe {
+            let handle = CreateMutexW(None, false, w!("Local\\loomwm-daemon"))
+                .map_err(|err| os_error(err.to_string()))?;
+            let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            let instance = Self(handle);
+            if exists {
+                Err(os_error("another loomwm daemon is already running"))
+            } else {
+                Ok(instance)
+            }
+        }
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // SAFETY: the instance owns this handle and closes it once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn run(
+    config: Config,
+    reload_path: Option<PathBuf>,
+    no_bar: bool,
+    channels: Channels,
+    ready: mpsc::SyncSender<u32>,
+) -> Result<()> {
+    let _instance = Instance::acquire()?;
+    let mut message = MSG::default();
+    // SAFETY: PeekMessageW creates the thread queue and can write one message into the buffer.
+    let thread_id = unsafe {
+        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+        GetCurrentThreadId()
+    };
+    let _window = events::NotificationWindow::create()?;
+    let _console = events::ConsoleHandler::install(thread_id)?;
+    let _hooks = events::Hooks::install()?;
+    let _restore = windows::RestoreOnExit;
+    let mut state = State::new(config, reload_path, no_bar)?;
+    state.scan()?;
+    state.sync_foreground();
+    state.refresh(None, &channels);
+    log::info!("window manager started");
+    ready
+        .send(thread_id)
+        .map_err(|_| os_error("startup caller disconnected"))?;
+
+    loop {
+        // SAFETY: the buffer receives one message and is only read after GetMessageW succeeds.
+        let status = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
+        if status == -1 {
+            return Err(os_error(::windows::core::Error::from_thread().to_string()));
+        }
+        if status == 0 || events::ending_session() {
+            break;
+        }
+        match message.message {
+            WAKE_REQUESTS if message.hwnd.is_invalid() => {
+                let requests = lock(&channels.inbox)
+                    .as_mut()
+                    .map(std::mem::take)
+                    .unwrap_or_default();
+                for request in requests {
+                    if events::ending_session() || state.request(request, &channels) {
+                        return Ok(());
+                    }
+                }
+            }
+            WAKE_EVENTS if message.hwnd.is_invalid() => {
+                let mut foreground_changed = false;
+                for event in events::take() {
+                    if events::ending_session() {
+                        break;
+                    }
+                    match event {
+                        Event::Display => state.update_monitors(),
+                        Event::Inspect(id) => state.inspect(id),
+                        Event::Destroy(id) => state.remove(id, false),
+                        Event::Minimize(id) => state.suspend(id),
+                        Event::Foreground => foreground_changed = true,
+                    }
+                }
+                if foreground_changed {
+                    state.sync_foreground();
+                }
+                state.refresh(None, &channels);
+            }
+            WM_HOTKEY if message.hwnd.is_invalid() => {
+                if let Some(command) = state.hotkeys.command(message.wParam.0 as i32)
+                    && state.request(Request::Command(command), &channels)
+                {
+                    break;
+                }
+            }
+            _ => {
+                // SAFETY: the message was obtained from this same thread's queue.
+                unsafe {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+    }
+    log::info!("window manager stopped");
+    Ok(())
+}
+
+struct State {
+    config: Config,
+    reload_path: Option<PathBuf>,
+    no_bar: bool,
+    world: World,
+    monitors: Vec<MonitorInfo>,
+    metadata: HashMap<WindowId, WindowMeta>,
+    minimized_workspaces: HashMap<WindowId, String>,
+    hotkeys: hotkeys::Hotkeys,
+    accent: Option<u32>,
+}
+
+impl State {
+    fn new(config: Config, reload_path: Option<PathBuf>, no_bar: bool) -> Result<Self> {
+        let mut world = World::new(config.layout.clone(), config.workspaces.clone());
+        let monitors = monitors::all()?;
+        world.set_monitors(monitors.clone());
+        let mut state = Self {
+            config,
+            reload_path,
+            no_bar,
+            world,
+            monitors,
+            metadata: HashMap::new(),
+            minimized_workspaces: HashMap::new(),
+            hotkeys: hotkeys::Hotkeys::default(),
+            accent: None,
+        };
+        state.configure();
+        Ok(state)
+    }
+
+    fn scan(&mut self) -> Result<()> {
+        // EnumWindows reports topmost first; add in reverse so a new window does not cover it.
+        for id in windows::all()?.into_iter().rev() {
+            if events::ending_session() {
+                break;
+            }
+            self.inspect(id);
+        }
+        Ok(())
+    }
+
+    fn update_monitors(&mut self) {
+        match monitors::all() {
+            Ok(monitors) if monitors != self.monitors => {
+                self.world.set_monitors(monitors.clone());
+                self.monitors = monitors;
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("{error}"),
+        }
+    }
+
+    fn configure(&mut self) {
+        self.reserve_bar();
+        self.accent = self
+            .config
+            .border
+            .enabled
+            .then(|| {
+                border_color(&self.config.border.color).or_else(|| {
+                    log::warn!("invalid border color {:?}", self.config.border.color);
+                    None
+                })
+            })
+            .flatten();
+        self.hotkeys.replace(&self.config.keybindings);
+    }
+
+    fn reserve_bar(&mut self) {
+        self.world
+            .set_reserved_top(if self.config.bar.enabled && !self.no_bar {
+                self.config
+                    .bar
+                    .height
+                    .max(0)
+                    .saturating_add(self.config.layout.gap.clamp(0, 200))
+            } else {
+                0
+            });
+    }
+
+    fn inspect(&mut self, id: WindowId) {
+        if windows::minimized(id) {
+            self.suspend(id);
+            return;
+        }
+        let Some(candidate) = windows::inspect(id, &self.config) else {
+            self.remove(id, true);
+            return;
+        };
+        if !self.metadata.contains_key(&id) {
+            let workspace = self
+                .minimized_workspaces
+                .remove(&id)
+                .or(candidate.workspace);
+            // World takes its new-column width from the current layout settings.
+            if let Some(width) = candidate.width {
+                let mut settings = self.config.layout.clone();
+                settings.default_width = width;
+                self.world.set_settings(settings);
+            }
+            let added = self.world.add_window(id, workspace.as_deref());
+            if candidate.width.is_some() {
+                self.world.set_settings(self.config.layout.clone());
+            }
+            if !added || events::ending_session() {
+                return;
+            }
+            windows::remember(id, candidate.original);
+        }
+        self.metadata.insert(id, candidate.meta);
+    }
+
+    fn remove(&mut self, id: WindowId, restore: bool) {
+        self.metadata.remove(&id);
+        self.world.remove_window(id);
+        self.minimized_workspaces.remove(&id);
+        windows::release(id, restore);
+    }
+
+    fn suspend(&mut self, id: WindowId) {
+        if let Some(workspace) = self.world.workspace_of(id) {
+            self.minimized_workspaces.insert(id, workspace.to_owned());
+            self.metadata.remove(&id);
+            self.world.remove_window(id);
+            windows::border(id, windows::DEFAULT_BORDER);
+        }
+    }
+
+    fn sync_foreground(&mut self) {
+        let id = windows::id(focus::foreground());
+        if !self.metadata.contains_key(&id) {
+            self.inspect(id);
+        }
+        self.world.on_focus(id);
+    }
+
+    fn request(&mut self, request: Request, channels: &Channels) -> bool {
+        let target = match request {
+            Request::Command(command) => {
+                let effects = self.world.execute(&command);
+                if effects.quit {
+                    return true;
+                }
+                if let Some(id) = effects.close {
+                    windows::close(id);
+                }
+                if let Some(command_line) = effects.exec
+                    && let Err(error) = process::Command::new("cmd.exe")
+                        .args(["/D", "/C"])
+                        .raw_arg(command_line)
+                        .spawn()
+                {
+                    log::warn!("could not launch command: {error}");
+                }
+                if effects.reload {
+                    self.reload();
+                }
+                if effects.toggle_bar {
+                    self.config.bar.enabled = !self.config.bar.enabled;
+                    self.reserve_bar();
+                }
+                effects.focus
+            }
+            Request::Focus(id) => self.world.on_focus(id).then_some(id),
+        };
+        self.refresh(target, channels);
+        false
+    }
+
+    fn reload(&mut self) {
+        let Some(path) = &self.reload_path else {
+            log::warn!("no config file is available to reload");
+            return;
+        };
+        match Config::load(path) {
+            Ok(mut config) => {
+                if config.workspaces != self.config.workspaces {
+                    log::warn!("workspace configuration changes require restarting loomwm");
+                    config.workspaces.clone_from(&self.config.workspaces);
+                }
+                self.config = config;
+                self.world.set_settings(self.config.layout.clone());
+                self.configure();
+                if let Err(error) = self.scan() {
+                    log::warn!("could not rediscover windows after reload: {error}");
+                }
+                self.sync_foreground();
+                log::info!("configuration reloaded");
+            }
+            Err(error) => log::warn!("could not reload configuration: {error}"),
+        }
+    }
+
+    fn refresh(&mut self, target: Option<WindowId>, channels: &Channels) {
+        let screen = monitors::screen();
+        for placement in self.world.layout() {
+            if events::ending_session() {
+                return;
+            }
+            windows::apply(placement, screen);
+        }
+        if events::ending_session() {
+            return;
+        }
+        if let Some(id) = target
+            && !focus::activate(windows::hwnd(id))
+        {
+            log::debug!("Windows denied activating a managed window");
+        }
+        let foreground = windows::id(focus::foreground());
+        for &id in self.metadata.keys() {
+            if events::ending_session() {
+                return;
+            }
+            let color = if id == foreground { self.accent } else { None };
+            windows::border(id, color.unwrap_or(windows::DEFAULT_BORDER));
+        }
+
+        let update = Update {
+            snapshot: self.world.snapshot(),
+            windows: self.metadata.clone(),
+        };
+        let mut updates = lock(&channels.updates);
+        if updates.latest.as_ref() != Some(&update) {
+            updates
+                .listeners
+                .retain(|listener| listener.send(update.clone()).is_ok());
+            updates.latest = Some(update);
+        }
+    }
+}
+
+fn os_error(message: impl Into<String>) -> Error {
+    Error::Os(message.into())
+}

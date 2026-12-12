@@ -1,94 +1,123 @@
-//! loomwm entry point.
-//!
-//! Milestone 0: discover the current windows, lay them out as scrolling
-//! columns on the primary monitor and print the plan. `--apply` actually
-//! moves the windows. The event loop and hotkeys arrive in milestone 1.
+//! loomwm command-line entry point.
 
-use std::process::ExitCode;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 use loom_core::{LayoutSettings, Strip};
 
-const USAGE: &str = "usage: loomwm [--apply] [--gap <px>] [--width <0.1-1.0>]";
+#[cfg(test)]
+mod cli_tests;
+#[cfg(windows)]
+mod startup;
 
+const USAGE: &str = "usage: loomwm [--config <path>] [--no-bar] [--dry-run] [--version] [--help]";
+
+#[derive(Default)]
 struct Options {
-    apply: bool,
-    gap: i32,
-    width: f32,
+    config: Option<PathBuf>,
+    no_bar: bool,
+    dry_run: bool,
 }
 
-fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
-    let mut options = Options {
-        apply: false,
-        gap: 16,
-        width: 0.5,
-    };
-    let mut args = args.peekable();
+enum Action {
+    Run(Options),
+    Help,
+    Version,
+}
+
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
+    let mut options = Options::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--apply" => options.apply = true,
-            "--gap" => {
-                let value = args.next().ok_or("--gap needs a value")?;
-                options.gap = value.parse().map_err(|_| format!("invalid gap: {value}"))?;
+            "--config" => {
+                let value = args
+                    .next()
+                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                    .ok_or("--config needs a path")?;
+                options.config = Some(value.into());
             }
-            "--width" => {
-                let value = args.next().ok_or("--width needs a value")?;
-                options.width = value
-                    .parse()
-                    .map_err(|_| format!("invalid width: {value}"))?;
-            }
-            "-h" | "--help" => return Err(USAGE.to_owned()),
-            other => return Err(format!("unknown argument: {other}\n{USAGE}")),
+            "--no-bar" => options.no_bar = true,
+            "--dry-run" => options.dry_run = true,
+            "-h" | "--help" => return Ok(Action::Help),
+            "--version" => return Ok(Action::Version),
+            other => return Err(format!("unknown argument: {other}")),
         }
     }
-    Ok(options)
+    Ok(Action::Run(options))
 }
 
-fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
+fn dry_run(
+    settings: LayoutSettings,
+    out: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
     let area = loom_win32::primary_work_area()?;
     let windows = loom_win32::tileable_windows()?;
-
-    let mut strip = Strip::new(LayoutSettings {
-        gap: options.gap,
-        default_width: options.width,
-        ..LayoutSettings::default()
-    });
+    let mut strip = Strip::new(settings);
     for window in &windows {
         strip.add_window(window.id);
     }
-    let placements = strip.layout(area);
 
-    println!("work area: {area:?}");
-    for placement in &placements {
+    writeln!(out, "work area: {area:?}")?;
+    for placement in strip.layout(area) {
         let title = windows
             .iter()
             .find(|w| w.id == placement.id)
             .map_or("?", |w| w.title.as_str());
         let marker = if placement.visible { ' ' } else { '~' };
-        println!("{marker} {:?} {title}", placement.rect);
+        writeln!(out, "{marker} {:?} {title}", placement.rect)?;
     }
-
-    if options.apply {
-        loom_win32::apply(&placements)?;
-        println!("applied {} placements", placements.len());
-    } else {
-        println!("dry run: pass --apply to move the windows");
-    }
+    writeln!(out, "dry run: no windows were moved")?;
     Ok(())
 }
 
-fn main() -> ExitCode {
-    let options = match parse(std::env::args().skip(1)) {
-        Ok(options) => options,
+#[cfg(windows)]
+fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let (config, path) = startup::config(options.config, options.dry_run)?;
+    if options.dry_run {
+        return dry_run(config.layout, out);
+    }
+    startup::init_log()?;
+    loom_win32::daemon::spawn_with_config_path(config, Some(path), options.no_bar)?.join()?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    if options.dry_run {
+        return dry_run(LayoutSettings::default(), out);
+    }
+    Err(loom_win32::Error::Unsupported.into())
+}
+
+fn execute(args: impl Iterator<Item = String>, out: &mut impl Write, err: &mut impl Write) -> u8 {
+    let action = match parse(args) {
+        Ok(action) => action,
         Err(message) => {
-            eprintln!("{message}");
-            return ExitCode::from(2);
+            let _ = writeln!(err, "{message}\n{USAGE}");
+            return 2;
         }
     };
-    match run(options) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("loomwm: {error}");
-            ExitCode::FAILURE
+    let result = match action {
+        Action::Help => writeln!(out, "{USAGE}").map_err(Into::into),
+        Action::Version => {
+            writeln!(out, "loomwm {}", env!("CARGO_PKG_VERSION")).map_err(Into::into)
         }
+        Action::Run(options) => run(options, out),
+    };
+    if let Err(error) = result {
+        let _ = writeln!(err, "loomwm: {error}");
+        return 1;
     }
+    0
+}
+
+fn main() -> ExitCode {
+    ExitCode::from(execute(
+        std::env::args().skip(1),
+        &mut io::stdout(),
+        &mut io::stderr(),
+    ))
 }

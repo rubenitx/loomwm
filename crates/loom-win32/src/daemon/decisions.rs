@@ -1,0 +1,234 @@
+use loom_config::{Hotkey, Key};
+use loom_core::Rect;
+
+pub(super) struct WindowFacts<'a> {
+    pub visible: bool,
+    pub cloaked: bool,
+    pub owned: bool,
+    pub tool: bool,
+    pub no_activate: bool,
+    pub resizable: bool,
+    pub own_process: bool,
+    pub class: &'a str,
+    pub title: &'a str,
+    pub float: bool,
+}
+
+pub(super) fn manageable(facts: &WindowFacts<'_>) -> bool {
+    facts.visible
+        && !facts.cloaked
+        && !facts.owned
+        && !facts.tool
+        && !facts.no_activate
+        && facts.resizable
+        && !facts.own_process
+        && !facts.title.trim().is_empty()
+        && !facts.float
+        && ![
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "DesktopBackgroundClass",
+        ]
+        .iter()
+        .any(|class| facts.class.eq_ignore_ascii_case(class))
+}
+
+pub(super) fn virtual_hotkey(hotkey: Hotkey) -> (u32, u32) {
+    use Key::*;
+    let mods = hotkey.mods;
+    let flags = (u32::from(mods.alt))
+        | (u32::from(mods.ctrl) << 1)
+        | (u32::from(mods.shift) << 2)
+        | (u32::from(mods.win) << 3)
+        | 0x4000;
+    let key = match hotkey.key {
+        Letter(c) => u32::from(c.to_ascii_uppercase()),
+        Digit(n) => 0x30 + u32::from(n),
+        Function(n) => 0x6f + u32::from(n),
+        Left => 0x25,
+        Right => 0x27,
+        Up => 0x26,
+        Down => 0x28,
+        Home => 0x24,
+        End => 0x23,
+        Enter => 0x0d,
+        Space => 0x20,
+        Tab => 0x09,
+        Escape => 0x1b,
+        Backspace => 0x08,
+        Minus => 0xbd,
+        Equal => 0xbb,
+        Comma => 0xbc,
+        Period => 0xbe,
+        Backquote => 0xc0,
+        Slash => 0xbf,
+        Semicolon => 0xba,
+        Quote => 0xde,
+        BracketLeft => 0xdb,
+        BracketRight => 0xdd,
+        Backslash => 0xdc,
+        PageUp => 0x21,
+        PageDown => 0x22,
+    };
+    (flags, key)
+}
+
+pub(super) fn parking_position(screen: Rect) -> (i32, i32) {
+    (
+        screen.x.saturating_add(screen.w).saturating_add(32),
+        screen.y,
+    )
+}
+
+pub(super) fn border_color(rgb: &str) -> Option<u32> {
+    let hex = rgb.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rgb = u32::from_str_radix(hex, 16).ok()?;
+    Some((rgb & 0x0000_ff00) | ((rgb & 0xff_0000) >> 16) | ((rgb & 0xff) << 16))
+}
+
+pub(super) fn fit_on_screen(rect: Rect, area: Rect) -> Rect {
+    let w = rect.w.clamp(1, area.w.max(1));
+    let h = rect.h.clamp(1, area.h.max(1));
+    Rect::new(
+        rect.x
+            .clamp(area.x, area.x.saturating_add(area.w.max(1) - w)),
+        rect.y
+            .clamp(area.y, area.y.saturating_add(area.h.max(1) - h)),
+        w,
+        h,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate() -> WindowFacts<'static> {
+        WindowFacts {
+            visible: true,
+            cloaked: false,
+            owned: false,
+            tool: false,
+            no_activate: false,
+            resizable: true,
+            own_process: false,
+            class: "Editor",
+            title: "Document",
+            float: false,
+        }
+    }
+
+    #[test]
+    fn only_manage_eligible_application_windows() {
+        assert!(manageable(&candidate()));
+        for invalid in [
+            WindowFacts {
+                visible: false,
+                ..candidate()
+            },
+            WindowFacts {
+                cloaked: true,
+                ..candidate()
+            },
+            WindowFacts {
+                owned: true,
+                ..candidate()
+            },
+            WindowFacts {
+                tool: true,
+                ..candidate()
+            },
+            WindowFacts {
+                no_activate: true,
+                ..candidate()
+            },
+            WindowFacts {
+                resizable: false,
+                ..candidate()
+            },
+            WindowFacts {
+                own_process: true,
+                ..candidate()
+            },
+            WindowFacts {
+                title: " ",
+                ..candidate()
+            },
+            WindowFacts {
+                float: true,
+                ..candidate()
+            },
+        ] {
+            assert!(!manageable(&invalid));
+        }
+        for class in [
+            "Progman",
+            "workerw",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+        ] {
+            assert!(!manageable(&WindowFacts {
+                class,
+                ..candidate()
+            }));
+        }
+    }
+
+    #[test]
+    fn converts_virtual_keys_and_sets_no_repeat() {
+        for (binding, flags, key) in [
+            ("a", 0x4000, 0x41),
+            ("alt+1", 0x4001, 0x31),
+            ("ctrl+win+tab", 0x400a, 0x09),
+            ("alt+shift+f24", 0x4005, 0x87),
+            ("shift+f1", 0x4004, 0x70),
+            ("alt+left", 0x4001, 0x25),
+            ("ctrl+equal", 0x4002, 0xbb),
+            ("alt+backquote", 0x4001, 0xc0),
+        ] {
+            assert_eq!(virtual_hotkey(binding.parse().unwrap()), (flags, key));
+        }
+    }
+
+    #[test]
+    fn parks_to_the_right_of_the_whole_virtual_desktop() {
+        assert_eq!(
+            parking_position(Rect::new(-1920, -900, 3840, 1980)),
+            (1952, -900)
+        );
+        assert_eq!(parking_position(Rect::new(0, 0, 1920, 1080)), (1952, 0));
+    }
+
+    #[test]
+    fn converts_rgb_to_dwm_colorref() {
+        assert_eq!(border_color("#17fff9"), Some(0x00f9_ff17));
+        assert_eq!(border_color("#F000AC"), Some(0x00ac_00f0));
+        for invalid in [
+            "",
+            "17fff9",
+            "#+abcd1",
+            "#abc",
+            "#abcdef00",
+            "#abcdefgh",
+            "#üabcd",
+        ] {
+            assert_eq!(border_color(invalid), None);
+        }
+    }
+
+    #[test]
+    fn restoration_clamps_position_and_size_to_the_monitor_work_area() {
+        let area = Rect::new(-1000, -20, 1000, 760);
+        assert_eq!(
+            fit_on_screen(Rect::new(2100, 400, 400, 1200), area),
+            Rect::new(-400, -20, 400, 760)
+        );
+        let already_visible = Rect::new(-800, 0, 300, 240);
+        assert_eq!(fit_on_screen(already_visible, area), already_visible);
+    }
+}

@@ -148,6 +148,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                     active: false,
                     focused: false,
                     columns: vec![vec![WindowId(8)]],
+                    floating: vec![],
                     focused_window: Some(WindowId(8))
                 },
                 WorkspaceSnapshot {
@@ -157,6 +158,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                     active: true,
                     focused: false,
                     columns: vec![],
+                    floating: vec![],
                     focused_window: None
                 },
                 WorkspaceSnapshot {
@@ -166,6 +168,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                     active: true,
                     focused: true,
                     columns: vec![vec![WindowId(7)]],
+                    floating: vec![],
                     focused_window: Some(WindowId(7))
                 },
                 WorkspaceSnapshot {
@@ -175,6 +178,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                     active: false,
                     focused: false,
                     columns: vec![],
+                    floating: vec![],
                     focused_window: None
                 },
             ],
@@ -378,7 +382,8 @@ fn layout_hides_hidden_workspaces_and_rectangles_that_spill_onto_another_monitor
         Placement {
             id: WindowId(2),
             rect: Rect::new(600, 10, 500, 580),
-            visible: false
+            visible: false,
+            floating: false,
         }
     );
     assert!(!placement(&mut world, 4).visible);
@@ -387,7 +392,8 @@ fn layout_hides_hidden_workspaces_and_rectangles_that_spill_onto_another_monitor
         Placement {
             id: WindowId(5),
             rect: Rect::new(1000, 10, 1000, 580),
-            visible: true
+            visible: true,
+            floating: false,
         }
     );
 }
@@ -542,6 +548,7 @@ fn every_command_parses_and_displays_round_trip() {
         "resize -0.1",
         "toggle-full-width",
         "toggle-fullscreen",
+        "toggle-floating",
         "balance",
         "center",
         "close",
@@ -554,6 +561,72 @@ fn every_command_parses_and_displays_round_trip() {
         assert_eq!(parsed.to_string(), input);
         assert_eq!(parsed.to_string().parse::<Command>().unwrap(), parsed);
     }
+}
+
+#[test]
+fn floating_leaves_the_strip_and_retiles_right_of_the_remaining_focus() {
+    let mut world = world(&[("tiles", Some(0)), ("other", Some(1)), ("hidden", Some(0))]);
+    for id in 1..=3 {
+        assert!(world.add_window(WindowId(id), None));
+    }
+    assert!(world.on_focus(WindowId(2)));
+    run(&mut world, "toggle-floating");
+    assert_eq!(
+        world.snapshot().workspaces[0].columns,
+        [vec![WindowId(1)], vec![WindowId(3)]]
+    );
+    assert_eq!(world.focused_window(), Some(WindowId(2)));
+    assert_eq!(world.snapshot().workspaces[0].floating, [WindowId(2)]);
+    assert_eq!(
+        placement(&mut world, 2),
+        Placement {
+            id: WindowId(2),
+            rect: Rect::new(0, 10, 1000, 580),
+            visible: true,
+            floating: true,
+        }
+    );
+    run(&mut world, "workspace hidden");
+    let parked = placement(&mut world, 2);
+    assert!(!parked.visible && parked.floating);
+    assert_eq!(run(&mut world, "workspace tiles").focus, Some(WindowId(2)));
+    assert!(placement(&mut world, 2).visible);
+    run(&mut world, "toggle-floating");
+    assert_eq!(
+        world.snapshot().workspaces[0].columns,
+        [vec![WindowId(1)], vec![WindowId(3)], vec![WindowId(2)]]
+    );
+    assert_eq!(world.focused_window(), Some(WindowId(2)));
+}
+
+#[test]
+fn floating_adoption_and_moves_keep_membership_and_do_not_create_tiles() {
+    let mut world = world(&[("tiles", Some(0)), ("other", Some(1)), ("hidden", Some(0))]);
+    assert_eq!(run(&mut world, "toggle-floating"), Effects::default());
+    assert!(world.add_window(WindowId(1), None));
+    assert!(world.add_floating_window(WindowId(2), Some("hidden")));
+    let before = world.snapshot();
+    assert!(!world.add_window(WindowId(2), Some("duplicate")));
+    assert!(!world.add_floating_window(WindowId(1), Some("duplicate")));
+    assert_eq!(world.snapshot(), before);
+
+    assert_eq!(before.focused_window, Some(WindowId(1)));
+    assert!(before.workspaces[2].columns.is_empty());
+    assert_eq!(before.workspaces[2].floating, [WindowId(2)]);
+    assert!(!placement(&mut world, 2).visible);
+    assert!(world.on_focus(WindowId(2)));
+    assert!(placement(&mut world, 2).visible);
+    assert_eq!(
+        run(&mut world, "move-to-monitor next").focus,
+        Some(WindowId(2))
+    );
+    assert_eq!(world.workspace_of(WindowId(2)), Some("other"));
+    assert!(world.is_floating(WindowId(2)));
+    assert!(world.snapshot().workspaces[2].floating.is_empty());
+    assert!(world.remove_window(WindowId(2)));
+    assert!(!world.is_floating(WindowId(2)));
+    assert!(world.snapshot().workspaces[1].floating.is_empty());
+    assert_eq!(world.focused_window(), None);
 }
 
 #[test]

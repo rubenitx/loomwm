@@ -1,5 +1,5 @@
 use loom_config::{Hotkey, Key};
-use loom_core::Rect;
+use loom_core::{MonitorSnapshot, Rect};
 
 pub(super) struct WindowFacts<'a> {
     pub visible: bool,
@@ -11,7 +11,7 @@ pub(super) struct WindowFacts<'a> {
     pub own_process: bool,
     pub class: &'a str,
     pub title: &'a str,
-    pub float: bool,
+    pub ignore: bool,
 }
 
 pub(super) fn manageable(facts: &WindowFacts<'_>) -> bool {
@@ -23,7 +23,7 @@ pub(super) fn manageable(facts: &WindowFacts<'_>) -> bool {
         && facts.resizable
         && !facts.own_process
         && !facts.title.trim().is_empty()
-        && !facts.float
+        && !facts.ignore
         && ![
             "Progman",
             "WorkerW",
@@ -33,6 +33,34 @@ pub(super) fn manageable(facts: &WindowFacts<'_>) -> bool {
         ]
         .iter()
         .any(|class| facts.class.eq_ignore_ascii_case(class))
+}
+
+pub(super) fn adoption_workspace<'a>(
+    rect: Rect,
+    rule: Option<&'a str>,
+    monitors: &'a [MonitorSnapshot],
+) -> Option<&'a str> {
+    rule.or_else(|| {
+        monitors
+            .iter()
+            .find(|monitor| contains_center(monitor.bounds, rect))
+            .map(|monitor| monitor.active_workspace.as_str())
+    })
+}
+
+pub(super) fn contains_center(area: Rect, rect: Rect) -> bool {
+    let x = i64::from(rect.x) + i64::from(rect.w) / 2;
+    let y = i64::from(rect.y) + i64::from(rect.h) / 2;
+    let left = i64::from(area.x);
+    let top = i64::from(area.y);
+    (left..left + i64::from(area.w)).contains(&x) && (top..top + i64::from(area.h)).contains(&y)
+}
+
+pub(super) fn centered_float(rect: Rect, area: Rect) -> Rect {
+    let cap = |dimension: i32| (i64::from(dimension) * 4 / 5).max(1) as i32;
+    let w = rect.w.clamp(1, cap(area.w));
+    let h = rect.h.clamp(1, cap(area.h));
+    Rect::new(area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h)
 }
 
 pub(super) fn virtual_hotkey(hotkey: Hotkey) -> (u32, u32) {
@@ -145,7 +173,7 @@ mod tests {
             own_process: false,
             class: "Editor",
             title: "Document",
-            float: false,
+            ignore: false,
         }
     }
 
@@ -186,7 +214,7 @@ mod tests {
                 ..candidate()
             },
             WindowFacts {
-                float: true,
+                ignore: true,
                 ..candidate()
             },
         ] {
@@ -203,6 +231,57 @@ mod tests {
                 ..candidate()
             }));
         }
+    }
+
+    #[test]
+    fn adoption_uses_the_active_workspace_under_the_center_unless_ruled_otherwise() {
+        use loom_core::{LayoutSettings, MonitorId, MonitorInfo, World};
+
+        let mut world = World::new(LayoutSettings::default(), vec![]);
+        let monitor = |id, x| MonitorInfo {
+            id: MonitorId(id),
+            name: id.to_string(),
+            bounds: Rect::new(x, 0, 1000, 600),
+            work_area: Rect::new(x, 40, 1000, 560),
+        };
+        world.set_monitors(vec![monitor(1, 0), monitor(2, -1000)]);
+        world.execute(&"workspace 4".parse().unwrap());
+        world.execute(&"workspace 1".parse().unwrap());
+        let snapshot = world.snapshot();
+        let monitors = &snapshot.monitors;
+        assert_eq!(
+            adoption_workspace(Rect::new(-90, 0, 100, 50), None, monitors),
+            Some("4")
+        );
+        assert_eq!(
+            adoption_workspace(Rect::new(-50, 0, 100, 50), None, monitors),
+            Some("1")
+        );
+        assert_eq!(
+            adoption_workspace(Rect::new(-90, 0, 100, 50), Some("rule"), monitors),
+            Some("rule")
+        );
+        assert_eq!(
+            adoption_workspace(Rect::new(0, -200, 100, 50), None, monitors),
+            None
+        );
+    }
+
+    #[test]
+    fn toggle_centers_on_the_work_area_and_caps_each_dimension_at_eighty_percent() {
+        let area = Rect::new(-1000, 40, 1000, 600);
+        assert_eq!(
+            centered_float(Rect::new(0, 0, 250, 200), area),
+            Rect::new(-625, 240, 250, 200)
+        );
+        assert_eq!(
+            centered_float(Rect::new(0, 0, 1000, 900), area),
+            Rect::new(-900, 100, 800, 480)
+        );
+        assert_eq!(
+            centered_float(Rect::new(0, 0, 950, 200), area),
+            Rect::new(-900, 240, 800, 200)
+        );
     }
 
     #[test]

@@ -52,6 +52,7 @@ fn documented_file_matches_defaults_and_has_every_binding() {
         ("alt+equal", "resize +0.05"),
         ("alt+shift+f", "toggle-full-width"),
         ("alt+enter", "toggle-fullscreen"),
+        ("alt+shift+space", "toggle-floating"),
         ("alt+shift+b", "balance"),
         ("alt+c", "center"),
         ("ctrl+alt+z", "workspace back"),
@@ -286,6 +287,31 @@ fn rejects_hotkeys_and_commands_with_the_offending_input() {
 }
 
 #[test]
+fn ignore_and_float_can_be_configured_independently() {
+    let config: Config = r#"
+        [[rules]]
+        match_class = "editor"
+        float = true
+        ignore = false
+        [[rules]]
+        match_title = "debug"
+        ignore = true
+    "#
+    .parse()
+    .unwrap();
+    assert_eq!(config.match_rules("", "Editor", "Debug").float, Some(true));
+    assert_eq!(
+        config.match_rules("", "Editor", "Debug").ignore,
+        Some(false)
+    );
+    assert_eq!(
+        config.match_rules("", "Terminal", "Debug").ignore,
+        Some(true)
+    );
+    assert_eq!(config.match_rules("", "Terminal", "Regular").ignore, None);
+}
+
+#[test]
 fn every_rule_predicate_must_match_and_first_match_wins_per_field() {
     let config = Config::from_str(
         r#"
@@ -311,6 +337,7 @@ fn every_rule_predicate_must_match_and_first_match_wins_per_field() {
         config.match_rules("C:\\Tool.EXE", "SomeEditor", "A Draft"),
         RuleMatch {
             float: Some(false),
+            ignore: None,
             workspace: Some("3"),
             width: Some(0.33)
         }
@@ -331,6 +358,7 @@ fn every_rule_predicate_must_match_and_first_match_wins_per_field() {
         config.match_rules("C:\\Tool.EXE", "SomeEditor", "Final"),
         RuleMatch {
             float: None,
+            ignore: None,
             workspace: Some("4"),
             width: Some(0.33)
         }

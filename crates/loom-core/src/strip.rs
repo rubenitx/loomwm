@@ -107,7 +107,10 @@ impl Column {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placement {
     pub id: WindowId,
+    /// Tile frame for tiled windows; workspace work area for floating windows.
     pub rect: Rect,
+    /// Floating windows have no tile geometry. The backend preserves their own rect.
+    pub floating: bool,
     /// `false` when the window must be hidden (outside the viewport or on a
     /// workspace that is not shown).
     pub visible: bool,
@@ -471,6 +474,7 @@ impl Strip {
                 let y = usable.y + row as i32 * (height + gap);
                 let rect = Rect::new(x, y, *width, height);
                 placements.push(Placement {
+                    floating: false,
                     id: *id,
                     rect,
                     visible: self.fullscreen.is_none() && rect.intersects(&usable),

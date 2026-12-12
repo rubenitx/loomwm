@@ -54,6 +54,7 @@ pub enum Command {
     Resize(f32),
     ToggleFullWidth,
     ToggleFullscreen,
+    ToggleFloating,
     Balance,
     Center,
     Close,
@@ -129,6 +130,7 @@ fn parse(input: &str) -> Option<Command> {
         }
         ("toggle-full-width", "") => ToggleFullWidth,
         ("toggle-fullscreen", "") => ToggleFullscreen,
+        ("toggle-floating", "") => ToggleFloating,
         ("balance", "") => Balance,
         ("center", "") => Center,
         ("close", "") => Close,
@@ -176,6 +178,7 @@ impl fmt::Display for Command {
             Resize(delta) => write!(f, "resize {delta:+}"),
             ToggleFullWidth => f.write_str("toggle-full-width"),
             ToggleFullscreen => f.write_str("toggle-fullscreen"),
+            ToggleFloating => f.write_str("toggle-floating"),
             Balance => f.write_str("balance"),
             Center => f.write_str("center"),
             Close => f.write_str("close"),

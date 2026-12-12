@@ -33,7 +33,7 @@ pub(crate) fn chips(model: &BarModel, monitor: MonitorId, config: BarConfig) -> 
         .iter()
         .filter(|ws| ws.monitor == monitor)
         .filter_map(|ws| {
-            let empty = ws.columns.iter().all(Vec::is_empty);
+            let empty = ws.columns.iter().all(Vec::is_empty) && ws.floating.is_empty();
             if empty && config.hide_empty_workspaces {
                 return None;
             }
@@ -56,6 +56,7 @@ pub(crate) fn chips(model: &BarModel, monitor: MonitorId, config: BarConfig) -> 
                     .columns
                     .iter()
                     .flatten()
+                    .chain(&ws.floating)
                     .map(|&id| icon(model, id))
                     .collect(),
             })
@@ -118,6 +119,7 @@ mod tests {
                 .iter()
                 .map(|column| column.iter().copied().map(WindowId).collect())
                 .collect(),
+            floating: vec![],
             focused_window: columns
                 .first()
                 .and_then(|col| col.last())
@@ -203,6 +205,19 @@ mod tests {
             ]
         );
         assert!(!super::chips(&model, MonitorId(2), BarConfig::default())[0].focused);
+    }
+
+    #[test]
+    fn floating_icons_follow_tiled_ones_and_keep_a_workspace_non_empty() {
+        let mut model = model();
+        model.snapshot.workspaces[0].floating = vec![WindowId(9)];
+        let chips = chips(&model, MonitorId(1), BarConfig::default());
+        let ids: Vec<u64> = chips[0].icons.iter().map(|icon| icon.id.0).collect();
+        assert_eq!(ids, [3, 1, 2, 9]);
+
+        model.snapshot.workspaces[0].columns.clear();
+        let chips = super::chips(&model, MonitorId(1), BarConfig::default());
+        assert!(!chips[0].empty);
     }
 
     #[test]

@@ -64,6 +64,7 @@ impl Config {
                 && contains(&title, &rule.match_title)
             {
                 matched.float = matched.float.or(rule.float);
+                matched.ignore = matched.ignore.or(rule.ignore);
                 matched.workspace = matched.workspace.or(rule.workspace.as_deref());
                 matched.width = matched.width.or(rule.width);
             }
@@ -218,6 +219,7 @@ pub struct Rule {
     pub match_class: Option<String>,
     pub match_title: Option<String>,
     pub float: Option<bool>,
+    pub ignore: Option<bool>,
     pub workspace: Option<String>,
     pub width: Option<f32>,
 }
@@ -225,6 +227,7 @@ pub struct Rule {
 #[derive(Debug, Default, PartialEq)]
 pub struct RuleMatch<'a> {
     pub float: Option<bool>,
+    pub ignore: Option<bool>,
     pub workspace: Option<&'a str>,
     pub width: Option<f32>,
 }

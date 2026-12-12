@@ -71,6 +71,8 @@ pub struct WorkspaceSnapshot {
     pub active: bool,
     pub focused: bool,
     pub columns: Vec<Vec<WindowId>>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub floating: Vec<WindowId>,
     pub focused_window: Option<WindowId>,
 }
 
@@ -92,6 +94,56 @@ struct Workspace {
     home: Home,
     monitor: Option<usize>,
     strip: Strip,
+    floating: Vec<WindowId>,
+    focused_float: Option<WindowId>,
+}
+
+impl Workspace {
+    fn focused_window(&self) -> Option<WindowId> {
+        self.focused_float
+            .or_else(|| self.strip.focused_window())
+            .or_else(|| self.floating.last().copied())
+    }
+
+    fn add_window(&mut self, id: WindowId, floating: bool) -> bool {
+        if floating {
+            self.floating.push(id);
+            self.focused_float = Some(id);
+            true
+        } else {
+            self.focused_float = None;
+            self.strip.add_window(id)
+        }
+    }
+
+    fn remove_window(&mut self, id: WindowId) -> bool {
+        if let Some(index) = self.floating.iter().position(|&window| window == id) {
+            self.floating.remove(index);
+            if self.focused_float == Some(id) {
+                self.focused_float = None;
+            }
+            true
+        } else {
+            self.strip.remove_window(id)
+        }
+    }
+
+    fn focus_window(&mut self, id: WindowId) {
+        if self.floating.contains(&id) {
+            self.focused_float = Some(id);
+        } else {
+            self.focused_float = None;
+            self.strip.focus_window(id);
+        }
+    }
+
+    fn toggle_floating(&mut self) {
+        if let Some(id) = self.focused_window() {
+            let floating = self.floating.contains(&id);
+            self.remove_window(id);
+            self.add_window(id, !floating);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -194,6 +246,26 @@ impl World {
     /// Opens a window on a named workspace or the focused workspace.
     /// Unknown names are created on the primary monitor.
     pub fn add_window(&mut self, id: WindowId, workspace: Option<&str>) -> bool {
+        self.add_window_in_mode(id, workspace, false)
+    }
+
+    /// Opens a managed floating window without inserting it into a column.
+    pub fn add_floating_window(&mut self, id: WindowId, workspace: Option<&str>) -> bool {
+        self.add_window_in_mode(id, workspace, true)
+    }
+
+    /// Whether a managed window currently floats above its workspace's tiles.
+    pub fn is_floating(&self, id: WindowId) -> bool {
+        self.window_workspace(id)
+            .is_some_and(|index| self.workspaces[index].floating.contains(&id))
+    }
+
+    fn add_window_in_mode(
+        &mut self,
+        id: WindowId,
+        workspace: Option<&str>,
+        floating: bool,
+    ) -> bool {
         if self.window_workspace(id).is_some() {
             return false;
         }
@@ -207,7 +279,7 @@ impl World {
                 None => return false,
             },
         };
-        let added = self.workspaces[workspace].strip.add_window(id);
+        let added = self.workspaces[workspace].add_window(id, floating);
         if added && self.is_active(workspace) {
             self.activate(workspace);
         }
@@ -217,7 +289,7 @@ impl World {
     /// Stops managing a window, returning whether it was managed.
     pub fn remove_window(&mut self, id: WindowId) -> bool {
         self.window_workspace(id)
-            .is_some_and(|index| self.workspaces[index].strip.remove_window(id))
+            .is_some_and(|index| self.workspaces[index].remove_window(id))
     }
 
     /// Synchronizes an OS focus event, showing the window's workspace if necessary.
@@ -225,7 +297,7 @@ impl World {
         let Some(index) = self.window_workspace(id) else {
             return false;
         };
-        self.workspaces[index].strip.focus_window(id);
+        self.workspaces[index].focus_window(id);
         self.activate(index);
         true
     }
@@ -268,6 +340,11 @@ impl World {
             Quit => effects.quit = true,
             Reload => effects.reload = true,
             ToggleBar => effects.toggle_bar = true,
+            ToggleFloating => {
+                if let Some(index) = self.active_workspace() {
+                    self.workspaces[index].toggle_floating();
+                }
+            }
             _ => effects.focus = self.execute_strip(command),
         }
         effects
@@ -277,10 +354,12 @@ impl World {
     pub fn layout(&mut self) -> Vec<Placement> {
         let mut placements = Vec::new();
         for (index, workspace) in self.workspaces.iter_mut().enumerate() {
-            if let Some(monitor) = workspace.monitor
-                && self.monitors[monitor].active == index
-            {
-                let area = work_area(&self.monitors[monitor].info, self.reserved_top);
+            let monitor = workspace.monitor;
+            let area = monitor.map_or_else(Rect::default, |i| {
+                work_area(&self.monitors[i].info, self.reserved_top)
+            });
+            let visible = monitor.is_some_and(|i| self.monitors[i].active == index);
+            if let Some(monitor) = monitor.filter(|_| visible) {
                 placements.extend(workspace.strip.layout(area).into_iter().map(|mut p| {
                     p.visible &=
                         !self.monitors.iter().enumerate().any(|(i, other)| {
@@ -293,8 +372,15 @@ impl World {
                     id,
                     rect: Rect::default(),
                     visible: false,
+                    floating: false,
                 }));
             }
+            placements.extend(workspace.floating.iter().map(|&id| Placement {
+                id,
+                rect: area,
+                visible,
+                floating: true,
+            }));
         }
         placements
     }
@@ -334,7 +420,8 @@ impl World {
                         .iter()
                         .map(|column| column.windows().to_vec())
                         .collect(),
-                    focused_window: workspace.strip.focused_window(),
+                    floating: workspace.floating.clone(),
+                    focused_window: workspace.focused_window(),
                 })
                 .collect(),
             focused_window: self.focused_window(),
@@ -344,7 +431,7 @@ impl World {
     /// Returns the focused window on the focused monitor, if any.
     pub fn focused_window(&self) -> Option<WindowId> {
         self.active_workspace()
-            .and_then(|index| self.workspaces[index].strip.focused_window())
+            .and_then(|index| self.workspaces[index].focused_window())
     }
 
     /// Returns the name of the workspace containing a managed window.
@@ -357,7 +444,12 @@ impl World {
         use Command::*;
 
         let monitor = &self.monitors[self.focused_monitor?];
-        let strip = &mut self.workspaces[monitor.active].strip;
+        let workspace = &mut self.workspaces[monitor.active];
+        let changes_focus = matches!(command, Focus(_) | FocusFirst | FocusLast | FocusColumn(_));
+        if !changes_focus && workspace.focused_float.is_some() {
+            return None;
+        }
+        let strip = &mut workspace.strip;
         match *command {
             Focus(direction) => match direction {
                 Direction::Left => strip.focus_left(),
@@ -392,9 +484,12 @@ impl World {
             }
             _ => unreachable!("non-strip command"),
         }
-        match command {
-            Focus(_) | FocusFirst | FocusLast | FocusColumn(_) => strip.focused_window(),
-            _ => None,
+        if changes_focus {
+            let id = strip.focused_window()?;
+            workspace.focused_float = None;
+            Some(id)
+        } else {
+            None
         }
     }
 
@@ -412,6 +507,8 @@ impl World {
             home,
             monitor,
             strip: Strip::new(self.settings.clone()),
+            floating: Vec::new(),
+            focused_float: None,
         });
         index
     }
@@ -430,7 +527,7 @@ impl World {
     fn window_workspace(&self, id: WindowId) -> Option<usize> {
         self.workspaces
             .iter()
-            .position(|workspace| workspace.strip.contains(id))
+            .position(|workspace| workspace.strip.contains(id) || workspace.floating.contains(&id))
     }
 
     fn active_workspace(&self) -> Option<usize> {
@@ -488,11 +585,12 @@ impl World {
         let Some(source) = self.active_workspace().filter(|&source| source != target) else {
             return false;
         };
-        let Some(id) = self.workspaces[source].strip.focused_window() else {
+        let Some(id) = self.workspaces[source].focused_window() else {
             return false;
         };
-        self.workspaces[source].strip.remove_window(id);
-        self.workspaces[target].strip.add_window(id)
+        let floating = self.workspaces[source].floating.contains(&id);
+        self.workspaces[source].remove_window(id);
+        self.workspaces[target].add_window(id, floating)
     }
 }
 

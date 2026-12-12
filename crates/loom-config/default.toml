@@ -55,7 +55,8 @@ name = "9"
 # match_process = "example.exe"
 # match_class = "Example"
 # match_title = "Editor"
-# float = true
+# float = true   # managed, but not tiled
+# ignore = true  # unmanaged; takes precedence over float
 # workspace = "3"
 # width = 0.33
 
@@ -108,6 +109,7 @@ name = "9"
 "alt+equal" = "resize +0.05"
 "alt+shift+f" = "toggle-full-width"
 "alt+enter" = "toggle-fullscreen"
+"alt+shift+space" = "toggle-floating"
 "alt+shift+b" = "balance"
 "alt+c" = "center"
 "ctrl+alt+z" = "workspace back"

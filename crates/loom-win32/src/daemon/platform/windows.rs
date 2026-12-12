@@ -24,7 +24,9 @@ use windows::core::{BOOL, PWSTR};
 
 use super::super::{
     WindowMeta,
-    decisions::{WindowFacts, fit_on_screen, manageable, parking_position},
+    decisions::{
+        WindowFacts, centered_float, contains_center, fit_on_screen, manageable, parking_position,
+    },
 };
 use super::{monitors, os_error};
 use crate::Result;
@@ -36,16 +38,38 @@ pub(super) struct Candidate {
     pub original: Original,
     pub workspace: Option<String>,
     pub width: Option<f32>,
+    pub floating: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Original {
-    rect: Rect,
+    pub(super) rect: Rect,
     pid: u32,
 }
 
+struct Tracked {
+    original: Original,
+    floating: Option<Floating>,
+}
+
+struct Floating {
+    rect: Rect,
+    last_area: Option<Rect>,
+    parked: bool,
+}
+
+impl Floating {
+    fn new(rect: Rect) -> Self {
+        Self {
+            rect,
+            last_area: None,
+            parked: false,
+        }
+    }
+}
+
 thread_local! {
-    static ORIGINALS: RefCell<HashMap<WindowId, Original>> = RefCell::default();
+    static ORIGINALS: RefCell<HashMap<WindowId, Tracked>> = RefCell::default();
 }
 
 pub(super) struct RestoreOnExit;
@@ -68,12 +92,16 @@ pub(super) fn restore_all() {
     RESTORED.store(true, std::sync::atomic::Ordering::Release);
 }
 
-pub(super) fn remember(id: WindowId, original: Original) {
+pub(super) fn remember(id: WindowId, original: Original, floating: bool) {
     ORIGINALS.with(|entries| {
         let mut entries = entries.borrow_mut();
-        let entry = entries.entry(id).or_insert(original);
-        if entry.pid != original.pid {
-            *entry = original;
+        let tracked = || Tracked {
+            original,
+            floating: floating.then(|| Floating::new(original.rect)),
+        };
+        let entry = entries.entry(id).or_insert_with(tracked);
+        if entry.original.pid != original.pid {
+            *entry = tracked();
         }
     });
 }
@@ -87,13 +115,13 @@ pub(super) fn release(id: WindowId, restore_window: bool) {
     }
 }
 
-fn restore(id: WindowId, original: Original, restore_minimized: bool) {
+fn restore(id: WindowId, tracked: Tracked, restore_minimized: bool) {
     let window = hwnd(id);
     // SAFETY: all queries accept handles from EnumWindows or a WinEvent; PID guards stale handles.
-    unsafe {
+    let iconic = unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(window, Some(&mut pid));
-        if pid != original.pid {
+        if pid != tracked.original.pid {
             return;
         }
         border(id, DEFAULT_BORDER);
@@ -104,9 +132,17 @@ fn restore(id: WindowId, original: Original, restore_minimized: bool) {
         if iconic || (IsWindowVisible(window).as_bool() && IsZoomed(window).as_bool()) {
             let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
         }
-    }
-    let area = monitors::nearest_area(original.rect);
-    let rect = fit_on_screen(original.rect, area);
+        iconic
+    };
+    let rect = tracked.floating.map_or(tracked.original.rect, |floating| {
+        if floating.parked || iconic {
+            floating.rect
+        } else {
+            window_rect(window).unwrap_or(floating.rect)
+        }
+    });
+    let area = monitors::nearest_area(rect);
+    let rect = fit_on_screen(rect, area);
     if let Err(error) = move_window(window, rect, false) {
         log::warn!("could not restore a managed window: {error}");
     }
@@ -151,7 +187,7 @@ pub(super) fn inspect(id: WindowId, config: &Config) -> Option<Candidate> {
         let mut title = vec![0; GetWindowTextLengthW(window).max(0) as usize + 1];
         let title_len = GetWindowTextW(window, &mut title).max(0) as usize;
         let title = String::from_utf16_lossy(&title[..title_len]);
-        let mut facts = WindowFacts {
+        let facts = WindowFacts {
             visible: IsWindowVisible(window).as_bool(),
             cloaked: cloaked != 0,
             owned: GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid()),
@@ -161,15 +197,17 @@ pub(super) fn inspect(id: WindowId, config: &Config) -> Option<Candidate> {
             own_process: pid == GetCurrentProcessId(),
             class: &class,
             title: &title,
-            float: false,
+            ignore: false,
         };
         if !manageable(&facts) {
             return None;
         }
         let process_path = process_path(pid);
         let rules = config.match_rules(&process_path, &class, &title);
-        facts.float = rules.float.unwrap_or(false);
-        if !manageable(&facts) {
+        if !manageable(&WindowFacts {
+            ignore: rules.ignore.unwrap_or(false),
+            ..facts
+        }) {
             return None;
         }
         Some(Candidate {
@@ -183,6 +221,7 @@ pub(super) fn inspect(id: WindowId, config: &Config) -> Option<Candidate> {
             },
             workspace: rules.workspace.map(str::to_owned),
             width: rules.width,
+            floating: rules.float.unwrap_or(false),
         })
     }
 }
@@ -218,27 +257,87 @@ pub(super) fn minimized(id: WindowId) -> bool {
 
 pub(super) fn apply(placement: Placement, screen: Rect) {
     let window = hwnd(placement.id);
-    // SAFETY: these calls operate on the managed HWND, with no borrowed Windows memory.
-    unsafe {
-        if IsIconic(window).as_bool() {
-            return;
+    if minimized(placement.id) || super::events::ending_session() {
+        return;
+    }
+    let result = ORIGINALS.with(|entries| {
+        let mut entries = entries.borrow_mut();
+        let Some(tracked) = entries.get_mut(&placement.id) else {
+            return Ok(());
+        };
+        if placement.floating {
+            if let Some(floating) = &mut tracked.floating {
+                if !placement.visible {
+                    unmaximize(window);
+                }
+                apply_floating(window, floating, placement, screen, false)
+            } else {
+                unmaximize(window);
+                let size = window_rect(window).unwrap_or(tracked.original.rect);
+                let mut floating = Floating::new(centered_float(size, placement.rect));
+                apply_floating(window, &mut floating, placement, screen, true)?;
+                tracked.floating = Some(floating);
+                Ok(())
+            }
+        } else {
+            tracked.floating = None;
+            unmaximize(window);
+            if placement.visible {
+                move_window(window, from_visible_frame(window, placement.rect), false)
+            } else {
+                park(window, screen)
+            }
         }
+    });
+    if let Err(error) = result {
+        log::debug!("could not place a managed window: {error}");
+    }
+}
+
+fn unmaximize(window: HWND) {
+    // SAFETY: these calls operate on a managed HWND and borrow no Windows memory.
+    unsafe {
         if IsZoomed(window).as_bool() {
             let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
         }
     }
-    if super::events::ending_session() {
-        return;
+}
+
+fn park(window: HWND, screen: Rect) -> windows::core::Result<()> {
+    let (x, y) = parking_position(screen);
+    move_window(window, Rect::new(x, y, 0, 0), true)
+}
+
+fn apply_floating(
+    window: HWND,
+    floating: &mut Floating,
+    placement: Placement,
+    screen: Rect,
+    center: bool,
+) -> windows::core::Result<()> {
+    if !floating.parked && !center {
+        floating.rect = window_rect(window).unwrap_or(floating.rect);
     }
-    let result = if placement.visible {
-        move_window(window, from_visible_frame(window, placement.rect), false)
-    } else {
-        let (x, y) = parking_position(screen);
-        move_window(window, Rect::new(x, y, 0, 0), true)
-    };
-    if let Err(error) = result {
-        log::debug!("could not place a managed window: {error}");
+    if !placement.visible {
+        park(window, screen)?;
+        floating.parked = true;
+        return Ok(());
     }
+
+    let area_changed = floating.last_area != Some(placement.rect);
+    let fit = area_changed && !contains_center(placement.rect, floating.rect);
+    if center || floating.parked || fit {
+        let target = if fit {
+            fit_on_screen(floating.rect, placement.rect)
+        } else {
+            floating.rect
+        };
+        move_window(window, target, false)?;
+        floating.rect = window_rect(window).unwrap_or(target);
+    }
+    floating.parked = false;
+    floating.last_area = Some(placement.rect);
+    Ok(())
 }
 
 fn from_visible_frame(window: HWND, target: Rect) -> Rect {

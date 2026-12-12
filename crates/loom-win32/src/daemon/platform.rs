@@ -307,7 +307,7 @@ struct State {
     world: World,
     monitors: Vec<MonitorInfo>,
     metadata: HashMap<WindowId, WindowMeta>,
-    minimized_workspaces: HashMap<WindowId, String>,
+    minimized_workspaces: HashMap<WindowId, (String, bool)>,
     hotkeys: hotkeys::Hotkeys,
     accent: Option<u32>,
 }
@@ -393,24 +393,40 @@ impl State {
             return;
         };
         if !self.metadata.contains_key(&id) {
-            let workspace = self
-                .minimized_workspaces
-                .remove(&id)
-                .or(candidate.workspace);
+            let snapshot = self.world.snapshot();
+            let suspended = self.minimized_workspaces.remove(&id);
+            let (workspace, floating) = suspended.as_ref().map_or_else(
+                || {
+                    (
+                        super::decisions::adoption_workspace(
+                            candidate.original.rect,
+                            candidate.workspace.as_deref(),
+                            &snapshot.monitors,
+                        ),
+                        candidate.floating,
+                    )
+                },
+                |(workspace, floating)| (Some(workspace.as_str()), *floating),
+            );
             // World takes its new-column width from the current layout settings.
-            if let Some(width) = candidate.width {
+            let width = candidate.width.filter(|_| !floating);
+            if let Some(width) = width {
                 let mut settings = self.config.layout.clone();
                 settings.default_width = width;
                 self.world.set_settings(settings);
             }
-            let added = self.world.add_window(id, workspace.as_deref());
-            if candidate.width.is_some() {
+            let added = if floating {
+                self.world.add_floating_window(id, workspace)
+            } else {
+                self.world.add_window(id, workspace)
+            };
+            if width.is_some() {
                 self.world.set_settings(self.config.layout.clone());
             }
             if !added || events::ending_session() {
                 return;
             }
-            windows::remember(id, candidate.original);
+            windows::remember(id, candidate.original, floating);
         }
         self.metadata.insert(id, candidate.meta);
     }
@@ -424,7 +440,8 @@ impl State {
 
     fn suspend(&mut self, id: WindowId) {
         if let Some(workspace) = self.world.workspace_of(id) {
-            self.minimized_workspaces.insert(id, workspace.to_owned());
+            self.minimized_workspaces
+                .insert(id, (workspace.to_owned(), self.world.is_floating(id)));
             self.metadata.remove(&id);
             self.world.remove_window(id);
             windows::border(id, windows::DEFAULT_BORDER);

@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 // Run on a Windows desktop with `cargo run -p loom-bar --example demo`.
 
 #[cfg(windows)]

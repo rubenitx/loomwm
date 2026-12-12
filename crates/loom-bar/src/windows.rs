@@ -141,31 +141,16 @@ impl Bar {
         model: Rc<BarModel>,
         clock: Rc<str>,
         rect: Rect,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.rect != Some(rect) {
-            let placed = self.hwnd.is_some_and(|hwnd| match place(hwnd, rect) {
-                Ok(()) => true,
-                Err(err) => {
-                    eprintln!(
-                        "loom-bar: cannot position monitor {:?}: {err}",
-                        self.monitor
-                    );
-                    false
-                }
-            });
-            if !placed {
-                window.remove_window();
-                return;
-            }
-            self.rect = Some(rect);
-        }
+    ) -> Option<HWND> {
         if !Rc::ptr_eq(&self.model, &model) || self.clock != clock {
             self.model = model;
             self.clock = clock;
             cx.notify();
         }
+        // Moving the native window re-enters GPUI's resize handlers, which need
+        // the app borrow this call holds: the caller places it afterwards.
+        self.hwnd.filter(|_| self.rect != Some(rect))
     }
 }
 
@@ -313,12 +298,29 @@ async fn sync_monitors(
                 }
             }
         };
-        if bar
-            .update(cx, |bar, window, cx| {
-                bar.update(model.clone(), time.clone(), rect, window, cx)
-            })
-            .is_err()
-        {
+        let pending = bar.update(cx, |bar, _, cx| {
+            bar.update(model.clone(), time.clone(), rect, cx)
+        });
+        let Ok(pending) = pending else {
+            bars.remove(&monitor.id);
+            continue;
+        };
+        let Some(hwnd) = pending else { continue };
+        let placed = match place(hwnd, rect) {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("loom-bar: cannot position monitor {:?}: {err}", monitor.id);
+                false
+            }
+        };
+        let done = bar.update(cx, |bar, window, _| {
+            if placed {
+                bar.rect = Some(rect);
+            } else {
+                window.remove_window();
+            }
+        });
+        if done.is_err() || !placed {
             bars.remove(&monitor.id);
         }
     }

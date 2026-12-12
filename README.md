@@ -51,7 +51,7 @@ cargo run -p loomwm -- --apply   # actually moves your windows into columns
 cargo run -p loom-bar            # opens the bar at the top of the primary display
 ```
 
-Options: `--gap <px>` (default 8) and `--width <0.1-1.0>` (column width as a fraction of the
+Options: `--gap <px>` (default 16) and `--width <0.1-1.0>` (column width as a fraction of the
 screen, default 0.5).
 
 Prebuilt binaries for every push are attached to the CI run as the `loomwm-windows-x64` artifact.

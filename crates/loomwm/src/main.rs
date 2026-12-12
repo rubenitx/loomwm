@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use loom_core::Strip;
+use loom_core::{LayoutSettings, Strip};
 
 const USAGE: &str = "usage: loomwm [--apply] [--gap <px>] [--width <0.1-1.0>]";
 
@@ -19,7 +19,7 @@ struct Options {
 fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
         apply: false,
-        gap: 8,
+        gap: 16,
         width: 0.5,
     };
     let mut args = args.peekable();
@@ -47,7 +47,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let area = loom_win32::primary_work_area()?;
     let windows = loom_win32::tileable_windows()?;
 
-    let mut strip = Strip::new(options.gap, options.width);
+    let mut strip = Strip::new(LayoutSettings {
+        gap: options.gap,
+        default_width: options.width,
+        ..LayoutSettings::default()
+    });
     for window in &windows {
         strip.add_window(window.id);
     }

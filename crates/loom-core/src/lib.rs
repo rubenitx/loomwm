@@ -9,4 +9,4 @@ mod geometry;
 mod strip;
 
 pub use geometry::Rect;
-pub use strip::{Column, Placement, Strip, WindowId};
+pub use strip::{CenterMode, Column, LayoutSettings, Placement, Strip, WindowId};

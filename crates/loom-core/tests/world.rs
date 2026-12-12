@@ -22,6 +22,7 @@ fn world(workspaces: &[(&str, Option<usize>)]) -> World {
             .iter()
             .map(|&(name, monitor)| WorkspaceConfig {
                 name: name.into(),
+                label: None,
                 monitor,
             })
             .collect(),
@@ -43,26 +44,65 @@ fn placement(world: &mut World, id: u64) -> Placement {
 }
 
 #[test]
-fn default_workspaces_and_generated_names_use_the_next_free_number() {
-    let default = world(&[]).snapshot();
+fn default_workspaces_cycle_in_monitor_order_for_one_two_or_three_displays() {
+    let mut world = World::new(LayoutSettings::default(), vec![]);
+    let monitors = [monitor(10, 0), monitor(20, -1000), monitor(30, 1000)];
+    for count in [1, 2, 3, 1, 3] {
+        world.set_monitors(monitors[..count].to_vec());
+        let snapshot = world.snapshot();
+        assert_eq!(
+            snapshot
+                .workspaces
+                .iter()
+                .map(|ws| ws.name.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        );
+        for (index, ws) in snapshot.workspaces.iter().enumerate() {
+            assert_eq!(
+                ws.monitor,
+                monitors[index % count].id,
+                "workspace {} with {count} displays",
+                ws.name
+            );
+        }
+        for (index, monitor) in snapshot.monitors.iter().enumerate() {
+            assert_eq!(monitor.active_workspace, (index + 1).to_string());
+        }
+    }
+}
+
+#[test]
+fn pins_do_not_consume_round_robin_slots_and_missing_pins_use_primary() {
+    let world = world(&[
+        ("pinned", Some(1)),
+        ("one", None),
+        ("missing", Some(9)),
+        ("two", None),
+        ("three", None),
+    ]);
+    let snapshot = world.snapshot();
     assert_eq!(
-        default
+        snapshot
             .workspaces
             .iter()
-            .map(|ws| ws.name.as_str())
+            .map(|ws| ws.monitor)
             .collect::<Vec<_>>(),
-        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+        [
+            MonitorId(20),
+            MonitorId(10),
+            MonitorId(10),
+            MonitorId(20),
+            MonitorId(10)
+        ]
     );
-    assert!(
-        default.workspaces[..9]
-            .iter()
-            .all(|ws| ws.monitor == MonitorId(10))
-    );
-    assert_eq!(default.workspaces[9].monitor, MonitorId(20));
-    assert_eq!(default.monitors[0].active_workspace, "1");
-    assert_eq!(default.monitors[1].active_workspace, "10");
+    assert_eq!(snapshot.monitors[0].active_workspace, "one");
+    assert_eq!(snapshot.monitors[1].active_workspace, "pinned");
+}
 
-    let sparse = world(&[("2", None), ("paper", None)]).snapshot();
+#[test]
+fn generated_names_use_the_next_free_number() {
+    let sparse = world(&[("2", Some(0)), ("paper", Some(0))]).snapshot();
     assert_eq!(sparse.monitors[0].active_workspace, "2");
     assert_eq!(sparse.monitors[1].active_workspace, "1");
 }
@@ -103,6 +143,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
             workspaces: vec![
                 WorkspaceSnapshot {
                     name: "mail".into(),
+                    label: None,
                     monitor: MonitorId(20),
                     active: false,
                     focused: false,
@@ -111,6 +152,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                 },
                 WorkspaceSnapshot {
                     name: "web".into(),
+                    label: None,
                     monitor: MonitorId(10),
                     active: true,
                     focused: false,
@@ -119,6 +161,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                 },
                 WorkspaceSnapshot {
                     name: "code".into(),
+                    label: None,
                     monitor: MonitorId(20),
                     active: true,
                     focused: true,
@@ -127,6 +170,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                 },
                 WorkspaceSnapshot {
                     name: "chat".into(),
+                    label: None,
                     monitor: MonitorId(10),
                     active: false,
                     focused: false,
@@ -223,7 +267,7 @@ fn add_remove_and_os_focus_keep_visibility_and_focus_consistent() {
 
 #[test]
 fn workspace_navigation_wraps_and_back_toggles_across_monitors_without_swapping() {
-    let mut world = world(&[("first", None), ("other", Some(1)), ("last", None)]);
+    let mut world = world(&[("first", Some(0)), ("other", Some(1)), ("last", Some(0))]);
     assert!(world.add_window(WindowId(3), Some("last")));
     assert!(world.add_window(WindowId(2), Some("other")));
     assert!(world.add_window(WindowId(1), Some("first")));
@@ -255,7 +299,7 @@ fn workspace_navigation_wraps_and_back_toggles_across_monitors_without_swapping(
 
 #[test]
 fn workspace_moves_insert_right_of_target_focus_but_keep_the_source_active() {
-    let mut world = world(&[("source", None), ("target", None), ("other", Some(1))]);
+    let mut world = world(&[("source", Some(0)), ("target", Some(0)), ("other", Some(1))]);
     for id in 10..=11 {
         assert!(world.add_window(WindowId(id), Some("target")));
     }
@@ -318,7 +362,7 @@ fn monitor_moves_follow_the_window_and_wrap_in_both_directions() {
 
 #[test]
 fn layout_hides_hidden_workspaces_and_rectangles_that_spill_onto_another_monitor() {
-    let mut world = world(&[("left", None), ("hidden", None), ("right", Some(1))]);
+    let mut world = world(&[("left", Some(0)), ("hidden", Some(0)), ("right", Some(1))]);
     world.set_monitors(vec![monitor(10, 0), monitor(20, 1000)]);
     for id in 1..=3 {
         assert!(world.add_window(WindowId(id), None));
@@ -565,6 +609,7 @@ fn workspaces_follow_one_two_or_three_monitors() {
             .into_iter()
             .map(|(name, monitor)| WorkspaceConfig {
                 name: name.into(),
+                label: None,
                 monitor: Some(monitor),
             })
             .collect(),

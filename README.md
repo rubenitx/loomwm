@@ -25,12 +25,13 @@ AutoHotkey together.
 
 - **Scrolling columns** (niri style): column width presets ⅓ · ½ · ⅔, full-width and
   fullscreen toggles, centring, stacking windows inside a column, moving columns around.
-- **Workspaces per monitor**: 1–9 by default, back-and-forth, next/previous, move windows
-  between workspaces and monitors. Hidden workspaces are parked off-screen, so taskbar and
+- **Workspaces per monitor**: workspaces 1–9 are distributed round-robin across connected
+  monitors (primary first, then left to right). Switch back and forth, cycle over workspaces,
+  or move windows between them. Hidden workspaces are parked off-screen, so taskbar and
   Alt+Tab keep working (selecting a parked window brings its workspace back).
 - **Workspace bar** rendered with GPUI on the GPU: floating islands with the focused window,
-  one chip per workspace with the **icons of its applications**, and a clock. Click a chip to
-  switch, click an icon to focus that window.
+  one chip per workspace with the **icons of its applications**, and a clock in your Windows
+  locale. Click a chip to switch, or click an icon to focus that window.
 - **Focus border** in the accent colour on the active window (Windows 11).
 - **TOML config** (reload with `Alt+Shift+R`), OmniWM-style default shortcuts and window rules.
 - **IPC + `loomc`**: drive everything from scripts, or subscribe to state changes as JSON.
@@ -79,7 +80,7 @@ Logs go to `%LOCALAPPDATA%\loomwm\loomwm.log`.
 | `Alt+Enter` | Toggle fullscreen |
 | `Alt+Shift+B` | Balance column widths |
 | `Alt+C` | Centre the focused column |
-| `Ctrl+Alt+Tab` | Back to the previous workspace |
+| `Ctrl+Alt+Z` | Back to the previous workspace |
 | `Ctrl+Alt+Shift+↑/↓` | Move the window to the previous / next workspace |
 | `Ctrl+Win+Tab` | Focus the next monitor |
 | `Alt+Shift+Q` | Close the focused window |
@@ -102,14 +103,15 @@ center = "never"              # "never", "always" or "on-overflow"
 [bar]
 enabled = true
 height = 32
-background_opacity = 0.85
+background_opacity = 0.91
 accent = "#17fff9"
 show_clock = true
 show_focused_title = true
 
 [[workspaces]]
 name = "1"
-# monitor = 1                 # optional: 0 = primary, then left to right; missing monitors fall back to 0
+label = "Web"                 # optional: display “1 Web”; commands still use "1"
+# monitor = 1                 # optional pin; omitted = round-robin, out of range = primary
 
 [[rules]]                     # case-insensitive substrings; all given fields must match
 match_process = "spotify.exe"

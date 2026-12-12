@@ -19,10 +19,11 @@ pub struct MonitorInfo {
     pub work_area: Rect,
 }
 
-/// Workspace name and optional zero-based index in the monitor list.
+/// Workspace command name, optional display label and optional monitor pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceConfig {
     pub name: String,
+    pub label: Option<String>,
     pub monitor: Option<usize>,
 }
 
@@ -63,6 +64,8 @@ pub struct MonitorSnapshot {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WorkspaceSnapshot {
     pub name: String,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub label: Option<String>,
     /// `MonitorId(0)` when there are no monitors.
     pub monitor: MonitorId,
     pub active: bool,
@@ -74,9 +77,10 @@ pub struct WorkspaceSnapshot {
 /// Which monitor a workspace belongs to.
 #[derive(Debug, Clone, Copy)]
 enum Home {
-    /// A monitor position in the current monitor list (`None` = primary).
-    /// Used for configured workspaces and for ones created by name at runtime.
-    Index(Option<usize>),
+    /// A configured workspace without a pin.
+    RoundRobin,
+    /// A position in the current list; ad hoc named workspaces use the primary.
+    Index(usize),
     /// A specific monitor; workspaces generated for a monitor that had none.
     Monitor(MonitorId),
 }
@@ -84,6 +88,7 @@ enum Home {
 #[derive(Debug)]
 struct Workspace {
     name: String,
+    label: Option<String>,
     home: Home,
     monitor: Option<usize>,
     strip: Strip,
@@ -119,11 +124,12 @@ impl World {
         };
         if workspaces.is_empty() {
             for i in 1..=9 {
-                world.push_workspace(i.to_string(), Home::Index(None), None);
+                world.push_workspace(i.to_string(), None, Home::RoundRobin, None);
             }
         } else {
             for config in workspaces {
-                world.push_workspace(config.name, Home::Index(config.monitor), None);
+                let home = config.monitor.map_or(Home::RoundRobin, Home::Index);
+                world.push_workspace(config.name, config.label, home, None);
             }
         }
         world
@@ -134,10 +140,12 @@ impl World {
         let previous = self.active_workspace();
         let focused_id = self.focused_monitor.map(|i| self.monitors[i].info.id);
         let primary = (!monitors.is_empty()).then_some(0);
+        let mut unpinned = (0..monitors.len()).cycle();
         for workspace in &mut self.workspaces {
-            // A missing, out-of-range or vanished home falls back to the primary monitor.
+            // An out-of-range pin or vanished home falls back to the primary.
             workspace.monitor = match workspace.home {
-                Home::Index(index) => index.filter(|&index| index < monitors.len()),
+                Home::RoundRobin => unpinned.next(),
+                Home::Index(index) => (index < monitors.len()).then_some(index),
                 Home::Monitor(id) => monitors.iter().position(|monitor| monitor.id == id),
             }
             .or(primary);
@@ -158,7 +166,7 @@ impl World {
                 })
                 .unwrap_or_else(|| {
                     let name = self.next_workspace_name();
-                    self.push_workspace(name, Home::Monitor(info.id), Some(index))
+                    self.push_workspace(name, None, Home::Monitor(info.id), Some(index))
                 });
             current.push(Monitor { info, active });
         }
@@ -192,7 +200,7 @@ impl World {
         let workspace = match workspace {
             Some(name) => self.named_workspace(name).unwrap_or_else(|| {
                 let monitor = (!self.monitors.is_empty()).then_some(0);
-                self.push_workspace(name.into(), Home::Index(None), monitor)
+                self.push_workspace(name.into(), None, Home::Index(0), monitor)
             }),
             None => match self.active_workspace() {
                 Some(index) => index,
@@ -314,6 +322,7 @@ impl World {
                 .enumerate()
                 .map(|(index, workspace)| WorkspaceSnapshot {
                     name: workspace.name.clone(),
+                    label: workspace.label.clone(),
                     monitor: workspace
                         .monitor
                         .map_or(MonitorId(0), |i| self.monitors[i].info.id),
@@ -389,10 +398,17 @@ impl World {
         }
     }
 
-    fn push_workspace(&mut self, name: String, home: Home, monitor: Option<usize>) -> usize {
+    fn push_workspace(
+        &mut self,
+        name: String,
+        label: Option<String>,
+        home: Home,
+        monitor: Option<usize>,
+    ) -> usize {
         let index = self.workspaces.len();
         self.workspaces.push(Workspace {
             name,
+            label,
             home,
             monitor,
             strip: Strip::new(self.settings.clone()),

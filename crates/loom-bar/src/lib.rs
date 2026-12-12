@@ -34,7 +34,7 @@ impl Default for BarConfig {
             height: 32,
             show_labels: true,
             hide_empty_workspaces: false,
-            background_opacity: 0.85,
+            background_opacity: 0.91,
             accent: 0x17fff9,
             show_clock: true,
             show_focused_title: true,

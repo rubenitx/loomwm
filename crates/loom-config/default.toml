@@ -10,7 +10,7 @@ enabled = true
 height = 32
 show_labels = true
 hide_empty_workspaces = false
-background_opacity = 0.85
+background_opacity = 0.91
 accent = "#17fff9"
 show_clock = true
 show_focused_title = true
@@ -19,8 +19,9 @@ show_focused_title = true
 enabled = true
 color = "#17fff9"
 
-# Optional monitor indices: 0 = primary, then the rest from left to right.
-# A workspace whose monitor is not connected (1, 2 or 3 screens) lives on the primary.
+# Unpinned workspaces cycle through the connected monitors in order:
+# 0 = primary, then left to right. An out-of-range pin falls back to monitor 0.
+# Optional label = "Web" adds a caption in the bar; commands still use name.
 [[workspaces]]
 name = "1"
 
@@ -109,7 +110,7 @@ name = "9"
 "alt+enter" = "toggle-fullscreen"
 "alt+shift+b" = "balance"
 "alt+c" = "center"
-"ctrl+alt+tab" = "workspace back"
+"ctrl+alt+z" = "workspace back"
 "ctrl+alt+shift+up" = "move-to-workspace prev"
 "ctrl+alt+shift+down" = "move-to-workspace next"
 "ctrl+win+tab" = "focus-monitor next"

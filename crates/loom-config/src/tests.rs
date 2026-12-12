@@ -54,7 +54,7 @@ fn documented_file_matches_defaults_and_has_every_binding() {
         ("alt+enter", "toggle-fullscreen"),
         ("alt+shift+b", "balance"),
         ("alt+c", "center"),
-        ("ctrl+alt+tab", "workspace back"),
+        ("ctrl+alt+z", "workspace back"),
         ("ctrl+alt+shift+up", "move-to-workspace prev"),
         ("ctrl+alt+shift+down", "move-to-workspace next"),
         ("ctrl+win+tab", "focus-monitor next"),
@@ -89,7 +89,7 @@ fn documented_file_matches_defaults_and_has_every_binding() {
             height: 32,
             show_labels: true,
             hide_empty_workspaces: false,
-            background_opacity: 0.85,
+            background_opacity: 0.91,
             accent: "#17fff9".into(),
             show_clock: true,
             show_focused_title: true,
@@ -103,6 +103,32 @@ fn documented_file_matches_defaults_and_has_every_binding() {
         }
     );
     assert!(parsed.rules.is_empty());
+}
+
+#[test]
+fn workspace_labels_are_optional_and_commands_keep_using_names() {
+    use loom_core::{MonitorId, MonitorInfo, Rect, World};
+
+    let config = Config::from_str(
+        "[[workspaces]]\nname = \"1\"\nlabel = \"Web\"\n[[workspaces]]\nname = \"2\"",
+    )
+    .unwrap();
+    let mut world = World::new(config.layout, config.workspaces);
+    let bounds = Rect::new(0, 0, 1920, 1080);
+    world.set_monitors(vec![MonitorInfo {
+        id: MonitorId(10),
+        name: "primary".into(),
+        bounds,
+        work_area: bounds,
+    }]);
+    let snapshot = world.snapshot();
+    assert_eq!(snapshot.workspaces[0].label.as_deref(), Some("Web"));
+    assert_eq!(snapshot.workspaces[1].label, None);
+    world.execute(&"workspace 2".parse().unwrap());
+    world.execute(&"workspace Web".parse().unwrap());
+    assert_eq!(world.snapshot().monitors[0].active_workspace, "2");
+    world.execute(&"workspace 1".parse().unwrap());
+    assert_eq!(world.snapshot().monitors[0].active_workspace, "1");
 }
 
 #[test]
@@ -153,6 +179,7 @@ fn partial_sections_override_only_specified_values() {
         parsed.workspaces,
         [WorkspaceConfig {
             name: "coding".into(),
+            label: None,
             monitor: Some(1)
         }]
     );

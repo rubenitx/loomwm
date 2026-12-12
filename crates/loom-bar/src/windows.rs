@@ -1,3 +1,4 @@
+mod clock;
 mod icons;
 mod native;
 
@@ -6,7 +7,7 @@ use std::{
     collections::{HashMap, hash_map::Entry},
     rc::Rc,
     sync::mpsc::{Receiver, Sender, TryRecvError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -15,14 +16,15 @@ use gpui::{
     rems, rgb,
 };
 use loom_core::{MonitorId, Rect};
-use windows::Win32::{Foundation::HWND, System::SystemInformation::GetLocalTime};
+use windows::Win32::Foundation::HWND;
 
 use crate::{
     BarAction, BarConfig, BarModel,
-    presentation::{Chip, Icon, chips, clock, focused_app, rgb24},
+    presentation::{Chip, Icon, chips, focused_app, rgb24},
 };
+use clock::local_time;
 use icons::Icons;
-use native::{PerMonitorDpi, bar_rect, nonactivating_window, place};
+use native::{BarPlacement, PerMonitorDpi, nonactivating_window, place};
 
 fn dp(value: f32) -> Rems {
     rems(value / 16.0)
@@ -44,8 +46,8 @@ impl Bar {
         div()
             .flex()
             .items_center()
-            .gap(dp(4.0))
-            .px(dp(6.0))
+            .gap(dp(6.0))
+            .px(dp(8.0))
             .h_full()
             .rounded(dp(10.0))
             .border_1()
@@ -75,18 +77,18 @@ impl Bar {
     fn workspace_chip(&self, chip: Chip<'_>, accent: Hsla) -> impl IntoElement {
         let action = BarAction::SwitchWorkspace(chip.name.to_owned());
         let actions = self.actions.clone();
-        let label = chip.label;
+        let name_text = chip.name_text;
         div()
             .id(gpui::SharedString::from(chip.name.to_owned()))
             .flex()
             .flex_none()
             .items_center()
-            .gap(dp(3.0))
+            .gap(dp(4.0))
             .h_full()
-            .min_w(dp(22.0))
+            .min_w(dp(24.0))
             .justify_center()
             .px(dp(4.0))
-            .rounded(dp(7.0))
+            .rounded(dp(4.0))
             .border_1()
             .border_color(if chip.focused {
                 accent
@@ -94,15 +96,40 @@ impl Bar {
                 accent.opacity(0.0)
             })
             .when(chip.empty && !chip.focused, |el| {
-                el.text_color(rgb(0x8e9aaf))
+                el.text_color(rgb(0x8996ad))
             })
             .when(chip.focused, |el| el.bg(accent.opacity(0.10)))
             .cursor_pointer()
-            .hover(|style| style.bg(Hsla::from(rgb(0xffffff)).opacity(0.10)))
+            .hover(|style| {
+                style.bg(if chip.focused {
+                    accent.opacity(0.16)
+                } else {
+                    Hsla::from(rgb(0xffffff)).opacity(0.10)
+                })
+            })
             .on_click(move |_, _, _| {
                 let _ = actions.send(action.clone());
             })
-            .when(!label.is_empty(), |el| el.child(label.to_owned()))
+            .when(!name_text.is_empty(), |el| {
+                el.child(div().child(name_text.to_owned()))
+            })
+            .children(chip.label.map(|label| {
+                let color = if chip.empty && !chip.focused {
+                    0x748197
+                } else {
+                    0xa6b1c6
+                };
+                div().text_color(rgb(color)).child(label.to_owned())
+            }))
+            .when(!name_text.is_empty() && !chip.icons.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.0))
+                        .h(dp(12.0))
+                        .bg(Hsla::from(rgb(0xffffff)).opacity(0.12)),
+                )
+            })
             .children(chip.icons.iter().map(|icon| {
                 let action = BarAction::FocusWindow(icon.id);
                 let actions = self.actions.clone();
@@ -112,7 +139,7 @@ impl Bar {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .size(dp(22.0))
+                    .size(dp(24.0))
                     .justify_center()
                     .rounded(dp(4.0))
                     .cursor_pointer()
@@ -127,7 +154,8 @@ impl Bar {
                             div()
                                 .absolute()
                                 .bottom(dp(0.0))
-                                .w(dp(10.0))
+                                .left(dp(6.0))
+                                .w(dp(12.0))
                                 .h(dp(2.0))
                                 .rounded_full()
                                 .bg(accent),
@@ -177,6 +205,7 @@ impl Render for Bar {
             .py(dp(2.0))
             .font_family("Segoe UI")
             .text_size(dp(12.0))
+            .line_height(dp(16.0))
             .text_color(rgb(0xe5eaf4))
             .child(
                 div()
@@ -199,6 +228,8 @@ impl Render for Bar {
                         .id("workspaces")
                         .min_w_0()
                         .max_w(gpui::relative(0.75))
+                        .gap(dp(2.0))
+                        .px(dp(3.0))
                         .py(dp(1.0))
                         .overflow_x_scroll()
                         .children(
@@ -247,7 +278,8 @@ async fn sync_monitors(
         if monitor.work_area.w <= 0 {
             continue;
         }
-        let rect = bar_rect(monitor, config.height);
+        let placement = BarPlacement::new(monitor, config.height);
+        let rect = placement.rect;
         let bar = match bars.entry(monitor.id) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
@@ -261,9 +293,13 @@ async fn sync_monitors(
                 let task = cx.update(|cx| {
                     cx.open_window(
                         WindowOptions {
+                            // Initialize GPUI's drawable on the target display, rather
+                            // than showing a default primary-monitor window via Win32.
+                            display_id: Some(placement.display),
+                            window_bounds: Some(placement.window_bounds()),
                             titlebar: None,
                             focus: false,
-                            show: false,
+                            show: true,
                             kind: WindowKind::PopUp,
                             window_background: WindowBackgroundAppearance::Transparent,
                             is_movable: false,
@@ -275,6 +311,7 @@ async fn sync_monitors(
                             let hwnd = nonactivating_window(window, id.0);
                             if hwnd.is_none() {
                                 eprintln!("loom-bar: cannot make monitor {id:?} non-activating");
+                                window.remove_window();
                             }
                             cx.new(|_| Bar {
                                 monitor: id,
@@ -326,18 +363,6 @@ async fn sync_monitors(
     }
 }
 
-fn local_time() -> Rc<str> {
-    let time = unsafe { GetLocalTime() };
-    clock(
-        time.wHour,
-        time.wMinute,
-        time.wDayOfWeek,
-        time.wMonth,
-        time.wDay,
-    )
-    .into()
-}
-
 pub(super) fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sender<BarAction>) {
     let _dpi = PerMonitorDpi::enter();
     gpui_platform::application()
@@ -348,6 +373,7 @@ pub(super) fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sende
                 let mut bars = HashMap::new();
                 let mut model = None;
                 let mut time: Rc<str> = "".into();
+                let mut next_clock_update = Instant::now();
                 let icons = Rc::new(RefCell::new(Icons::default()));
                 loop {
                     let mut changed = false;
@@ -365,7 +391,8 @@ pub(super) fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sende
                             }
                         }
                     }
-                    if config.show_clock {
+                    if config.show_clock && Instant::now() >= next_clock_update {
+                        next_clock_update = Instant::now() + Duration::from_secs(1);
                         let now = local_time();
                         if now != time {
                             time = now;

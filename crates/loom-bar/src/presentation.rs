@@ -1,6 +1,13 @@
-use loom_core::{MonitorId, WindowId};
+use loom_core::{MonitorId, Rect, WindowId};
 
 use crate::{BarConfig, BarModel, WindowMeta};
+
+// GPUI's Windows displays divide absolute virtual-screen coordinates by the
+// target monitor's scale, not by the primary monitor's scale.
+pub(crate) fn logical_bar_bounds(rect: Rect, dpi: u32) -> [f32; 4] {
+    let scale = dpi.max(1) as f32 / 96.0;
+    [rect.x, rect.y, rect.w, rect.h].map(|value| value as f32 / scale)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Icon<'a> {
@@ -12,7 +19,8 @@ pub(crate) struct Icon<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Chip<'a> {
     pub name: &'a str,
-    pub label: &'a str,
+    pub name_text: &'a str,
+    pub label: Option<&'a str>,
     pub focused: bool,
     pub empty: bool,
     pub icons: Vec<Icon<'a>>,
@@ -31,13 +39,17 @@ pub(crate) fn chips(model: &BarModel, monitor: MonitorId, config: BarConfig) -> 
             }
             Some(Chip {
                 name: &ws.name,
-                label: if config.show_labels {
+                name_text: if config.show_labels {
                     &ws.name
                 } else if empty {
                     "·"
                 } else {
                     ""
                 },
+                label: ws
+                    .label
+                    .as_deref()
+                    .filter(|label| config.show_labels && !label.is_empty()),
                 focused: ws.focused,
                 empty,
                 icons: ws
@@ -75,7 +87,14 @@ pub(crate) fn clock(hour: u16, minute: u16, weekday: u16, month: u16, day: u16) 
     ];
     let weekday = WEEKDAYS[usize::from(weekday % 7)];
     let month = MONTHS[usize::from(month.clamp(1, 12) - 1)];
-    format!("{hour:02}:{minute:02}  ·  {weekday}, {month} {day}")
+    clock_line(
+        &format!("{hour:02}:{minute:02}"),
+        &format!("{weekday} {day} {month}"),
+    )
+}
+
+pub(crate) fn clock_line(time: &str, date: &str) -> String {
+    format!("{time} · {date}")
 }
 
 pub(crate) fn rgb24(value: u32) -> [u8; 3] {
@@ -91,6 +110,7 @@ mod tests {
     fn workspace(name: &str, monitor: u64, focused: bool, columns: &[&[u64]]) -> WorkspaceSnapshot {
         WorkspaceSnapshot {
             name: name.into(),
+            label: (name == "Dev").then(|| "Web".to_owned()),
             monitor: MonitorId(monitor),
             active: focused || name == "Other monitor",
             focused,
@@ -138,7 +158,8 @@ mod tests {
             [
                 Chip {
                     name: "Dev",
-                    label: "Dev",
+                    name_text: "Dev",
+                    label: Some("Web"),
                     focused: true,
                     empty: false,
                     icons: vec![
@@ -161,14 +182,16 @@ mod tests {
                 },
                 Chip {
                     name: "Free",
-                    label: "Free",
+                    name_text: "Free",
+                    label: None,
                     focused: false,
                     empty: true,
                     icons: vec![]
                 },
                 Chip {
                     name: "Mail",
-                    label: "Mail",
+                    name_text: "Mail",
+                    label: None,
                     focused: false,
                     empty: false,
                     icons: vec![Icon {
@@ -186,6 +209,7 @@ mod tests {
     fn hide_empty_removes_empty_chips_and_hide_labels_keeps_action_names() {
         let mut model = model();
         model.snapshot.workspaces[0].columns.clear();
+        model.snapshot.workspaces[3].label = Some("Inbox".into());
         let config = BarConfig {
             hide_empty_workspaces: true,
             show_labels: false,
@@ -193,7 +217,10 @@ mod tests {
         };
         let chips = chips(&model, MonitorId(1), config);
         assert_eq!(chips.len(), 1);
-        assert_eq!((chips[0].name, chips[0].label), ("Mail", ""));
+        assert_eq!(
+            (chips[0].name, chips[0].name_text, chips[0].label),
+            ("Mail", "", None)
+        );
     }
 
     #[test]
@@ -220,8 +247,26 @@ mod tests {
 
     #[test]
     fn clock_formats_local_time_and_date() {
-        assert_eq!(clock(0, 5, 0, 1, 1), "00:05  ·  Sun, Jan 1");
-        assert_eq!(clock(23, 59, 6, 12, 31), "23:59  ·  Sat, Dec 31");
+        assert_eq!(clock(0, 5, 0, 1, 1), "00:05 · Sun 1 Jan");
+        assert_eq!(clock(23, 59, 6, 12, 31), "23:59 · Sat 31 Dec");
+        assert_eq!(clock_line("17:03", "sáb 12 dic"), "17:03 · sáb 12 dic");
+    }
+
+    #[test]
+    fn bar_bounds_use_the_target_scale_and_keep_signed_virtual_screen_origins() {
+        let secondary = Rect::new(-1920, -120, 1920, 32);
+        assert_eq!(
+            logical_bar_bounds(secondary, 96),
+            [-1920.0, -120.0, 1920.0, 32.0]
+        );
+        assert_eq!(
+            logical_bar_bounds(secondary, 144),
+            [-1280.0, -80.0, 1280.0, 32.0 / 1.5]
+        );
+        assert_eq!(
+            logical_bar_bounds(Rect::new(0, 28, 1920, 32), 96),
+            [0.0, 28.0, 1920.0, 32.0]
+        );
     }
 
     #[test]

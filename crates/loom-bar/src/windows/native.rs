@@ -1,13 +1,16 @@
+use gpui::{Bounds, DisplayId, WindowBounds, point, px, size};
 use loom_core::{MonitorSnapshot, Rect};
+
+use crate::presentation::logical_bar_bounds;
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect},
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
         System::Threading::GetCurrentThreadId,
         UI::{
             HiDpi::{
                 DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-                SetThreadDpiAwarenessContext,
+                GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
             },
             Shell::{DefSubclassProc, SetWindowSubclass},
             WindowsAndMessaging::{
@@ -37,42 +40,51 @@ impl Drop for PerMonitorDpi {
     }
 }
 
-pub(super) fn bar_rect(monitor: &MonitorSnapshot, height: i32) -> Rect {
-    let area = monitor.work_area;
-    let bounds = monitor.bounds;
-    let bounds = RECT {
-        left: bounds.x,
-        top: bounds.y,
-        right: bounds.x + bounds.w,
-        bottom: bounds.y + bounds.h,
-    };
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let native = unsafe {
-        let handle = MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL);
-        !handle.is_invalid() && GetMonitorInfoW(handle, &mut info).as_bool()
-    };
-    let shell = info.rcWork;
-    // The core snapshot includes the space already reserved for the bar. Recover
-    // the unreserved top from the shell without covering an existing taskbar.
-    let top = if native
-        && info.rcMonitor == bounds
-        && shell.left == area.x
-        && shell.right == area.x + area.w
-        && shell.bottom == area.y + area.h
-        && shell.top <= area.y
-    {
-        shell.top
-    } else {
-        area.y
-    };
-    Rect {
-        x: area.x,
-        y: top,
-        w: area.w,
-        h: height.max(1),
+pub(super) struct BarPlacement {
+    pub rect: Rect,
+    pub display: DisplayId,
+    monitor: HMONITOR,
+}
+
+impl BarPlacement {
+    pub(super) fn new(monitor: &MonitorSnapshot, height: i32) -> Self {
+        // Both the daemon and GPUI Windows use the HMONITOR as their display ID.
+        let handle = HMONITOR(monitor.id.0 as usize as _);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // The snapshot area has already reserved space for the bar; the native
+        // area excludes only shell appbars (e.g. the taskbar).
+        let area = if unsafe { GetMonitorInfoW(handle, &mut info).as_bool() } {
+            let shell = info.rcWork;
+            Rect::new(
+                shell.left,
+                shell.top,
+                shell.right - shell.left,
+                shell.bottom - shell.top,
+            )
+        } else {
+            monitor.work_area
+        };
+        Self {
+            rect: Rect::new(area.x, area.y, area.w, height.max(1)),
+            display: DisplayId::new(monitor.id.0),
+            monitor: handle,
+        }
+    }
+
+    pub(super) fn window_bounds(&self) -> WindowBounds {
+        let (mut dpi_x, mut dpi_y) = (0, 0);
+        let result =
+            unsafe { GetDpiForMonitor(self.monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+        let dpi = if result.is_ok() && dpi_x != 0 {
+            dpi_x
+        } else {
+            96
+        };
+        let [x, y, w, h] = logical_bar_bounds(self.rect, dpi);
+        WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
     }
 }
 
@@ -80,7 +92,7 @@ pub(super) fn nonactivating_window(window: &mut gpui::Window, monitor: u64) -> O
     let title = format!("loomwm bar / {} / {monitor}", unsafe {
         GetCurrentThreadId()
     });
-    // GPUI does not re-export its raw handle trait. Name this hidden window
+    // GPUI does not re-export its raw handle trait. Name this window
     // before looking it up, and verify it belongs to our GUI thread.
     window.set_window_title(&title);
     unsafe {

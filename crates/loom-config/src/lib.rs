@@ -107,6 +107,7 @@ impl FromStr for Config {
                         .into_iter()
                         .map(|w| WorkspaceConfig {
                             name: w.name,
+                            label: w.label,
                             monitor: w.monitor,
                         })
                         .collect()
@@ -124,6 +125,7 @@ fn default_workspaces() -> Vec<WorkspaceConfig> {
     (1..=9)
         .map(|name| WorkspaceConfig {
             name: name.to_string(),
+            label: None,
             monitor: None,
         })
         .collect()
@@ -185,7 +187,7 @@ impl Default for BarConfig {
             height: 32,
             show_labels: true,
             hide_empty_workspaces: false,
-            background_opacity: 0.85,
+            background_opacity: 0.91,
             accent: "#17fff9".into(),
             show_clock: true,
             show_focused_title: true,
@@ -242,6 +244,7 @@ struct RawConfig {
 #[serde(deny_unknown_fields)]
 struct Workspace {
     name: String,
+    label: Option<String>,
     monitor: Option<usize>,
 }
 

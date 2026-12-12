@@ -206,13 +206,13 @@ mod tests {
                     label: Some("Notes".into()),
                 }],
             },
-            windows: [(
+            windows: HashMap::from([(
                 WindowId(42),
                 WindowMeta {
                     title: "Editor\nDocument".into(),
                     process_path: r"C:\editor.exe".into(),
                 },
-            )]
+            )])
             .into(),
         };
         let response = state(&update);

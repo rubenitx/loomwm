@@ -81,6 +81,10 @@ impl DoubleTap {
         }
     }
 
+    pub fn pending(&self) -> bool {
+        self.candidate.is_some() || self.last_tap.is_some()
+    }
+
     fn cancel(&mut self) {
         self.candidate = None;
         self.last_tap = None;

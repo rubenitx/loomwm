@@ -32,7 +32,7 @@ pub struct WindowMeta {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Update {
     pub snapshot: Snapshot,
-    pub windows: HashMap<WindowId, WindowMeta>,
+    pub windows: Arc<HashMap<WindowId, WindowMeta>>,
     pub palette_requests: u64,
     pub overview_requests: u64,
     /// Cumulative requests to open the welcome tour and the settings window.

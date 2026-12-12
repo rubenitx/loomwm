@@ -17,6 +17,11 @@ impl KeyGate {
         self.0.set(true);
     }
 
+    #[cfg(windows)]
+    pub fn cancelled(&self) -> bool {
+        self.0.get()
+    }
+
     pub fn suppress_request(&self, alt: bool, escape: bool) -> bool {
         let cancelled = self.0.get();
         self.0.set(alt && (cancelled || escape));

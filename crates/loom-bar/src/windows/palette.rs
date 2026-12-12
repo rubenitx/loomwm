@@ -378,7 +378,7 @@ impl Render for Palette {
                                 match row
                                     .icon
                                     .as_ref()
-                                    .and_then(|path| self.icons.borrow_mut().get(path))
+                                    .and_then(|path| self.icons.borrow_mut().get(path, cx))
                                 {
                                     Some(image) => {
                                         img(image).size(px(18.0)).flex_none().into_any_element()

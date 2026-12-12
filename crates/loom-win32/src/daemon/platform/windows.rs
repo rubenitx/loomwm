@@ -180,6 +180,13 @@ unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
     true.into()
 }
 
+pub(super) fn title_matches(id: WindowId, previous: &str) -> bool {
+    let mut title = [0; 256];
+    // SAFETY: GetWindowTextW validates the HWND and writes within the supplied buffer.
+    let length = unsafe { GetWindowTextW(hwnd(id), &mut title) }.max(0) as usize;
+    length < title.len() - 1 && previous.encode_utf16().eq(title[..length].iter().copied())
+}
+
 pub(super) fn inspect(id: WindowId) -> Option<Candidate> {
     let window = hwnd(id);
     let pid = window_process::owner(window)?;

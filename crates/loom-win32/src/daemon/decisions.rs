@@ -3,6 +3,20 @@ use std::{collections::HashSet, time::Duration};
 use loom_config::{Hotkey, Key, RuleMatch};
 use loom_core::{MonitorSnapshot, Rect, WindowId};
 
+/// WinEvents for accessibility children (including the cursor and controls) are irrelevant.
+pub(super) fn is_window_event(has_window: bool, object: i32, child: i32) -> bool {
+    object == 0 && child == 0 && has_window
+}
+
+#[cfg(test)]
+#[test]
+fn filters_accessibility_children_and_events_without_a_window() {
+    assert!(is_window_event(true, 0, 0));
+    assert!(!is_window_event(false, 0, 0));
+    assert!(!is_window_event(true, -9, 0));
+    assert!(!is_window_event(true, 0, 1));
+}
+
 #[derive(Default)]
 pub(super) struct FocusHistory(Vec<WindowId>);
 

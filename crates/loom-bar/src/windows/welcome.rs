@@ -937,6 +937,10 @@ impl WelcomeHost {
         self.handle.is_some()
     }
 
+    pub fn pending(&self, model: &BarModel) -> bool {
+        self.requests.pending(model.welcome_requests)
+    }
+
     /// Retains startup and explicit requests until the input desktop is available.
     pub async fn sync(
         &mut self,

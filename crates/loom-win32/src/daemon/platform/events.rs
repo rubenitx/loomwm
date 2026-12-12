@@ -23,15 +23,17 @@ use windows::core::{BOOL, w};
 
 use super::{os_error, windows as managed_windows};
 use crate::Result;
+use crate::daemon::decisions::is_window_event;
 
 pub(super) const WAKE_EVENTS: u32 = WM_APP + 1;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Event {
     Display,
     /// Explorer recreated the taskbar; its styling must be applied again.
     Taskbar,
     Inspect(WindowId),
+    Title(WindowId),
     Destroy(WindowId),
     Minimize(WindowId),
     Foreground(WindowId),
@@ -42,8 +44,8 @@ thread_local! {
     static ENDING_SESSION: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(super) fn take() -> VecDeque<Event> {
-    EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
+pub(super) fn take(batch: &mut VecDeque<Event>) {
+    EVENTS.with(|events| std::mem::swap(batch, &mut *events.borrow_mut()));
 }
 
 pub(super) fn ending_session() -> bool {
@@ -53,6 +55,9 @@ pub(super) fn ending_session() -> bool {
 fn enqueue(event: Event) {
     EVENTS.with(|events| {
         let mut events = events.borrow_mut();
+        if events.back() == Some(&event) {
+            return;
+        }
         if events.is_empty() {
             // SAFETY: this callback runs on the WM thread, which already has a message queue.
             let _ = unsafe {
@@ -129,13 +134,14 @@ unsafe extern "system" fn on_event(
     _: u32,
     _: u32,
 ) {
-    if hwnd.is_invalid() || object != OBJID_WINDOW.0 || child != 0 {
+    if !is_window_event(!hwnd.is_invalid(), object, child) {
         return;
     }
     let id = managed_windows::id(hwnd);
     enqueue(match event {
         EVENT_SYSTEM_FOREGROUND => Event::Foreground(id),
         EVENT_OBJECT_DESTROY => Event::Destroy(id),
+        EVENT_OBJECT_NAMECHANGE => Event::Title(id),
         EVENT_SYSTEM_MINIMIZESTART => Event::Minimize(id),
         _ => Event::Inspect(id),
     });

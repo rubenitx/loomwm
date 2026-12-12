@@ -1341,6 +1341,10 @@ impl SettingsHost {
         self.handle.is_some()
     }
 
+    pub fn pending(&self, model: &BarModel) -> bool {
+        self.requests.pending(model.settings_requests)
+    }
+
     pub async fn sync(
         &mut self,
         cx: &mut AsyncApp,

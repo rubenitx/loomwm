@@ -1,5 +1,7 @@
 //! loomwm command-line entry point.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -221,11 +223,7 @@ fn run_bar(
     let restored = daemon.restoration();
     thread::spawn(move || {
         while let Err(mpsc::TryRecvError::Empty) = restored.try_recv() {
-            let action = match action_rx.recv_timeout(std::time::Duration::from_millis(40)) {
-                Ok(action) => action,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            };
+            let Ok(action) = action_rx.recv() else { break };
             if let BarAction::EditConfig(edit) = &action {
                 // Validated and written here; the daemon then reloads the file it just read.
                 let outcome = bar_link::apply_edit(&edited_path, edit);
@@ -300,6 +298,13 @@ fn execute(args: impl Iterator<Item = String>, out: &mut impl Write, err: &mut i
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+
+        // Reuse a terminal if present, but never allocate a console for GUI launches.
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
     ExitCode::from(execute(
         std::env::args().skip(1),
         &mut io::stdout(),

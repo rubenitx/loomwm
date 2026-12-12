@@ -311,6 +311,7 @@ fn run(
         .send(thread_id)
         .map_err(|_| os_error("startup caller disconnected"))?;
 
+    let mut event_batch = std::collections::VecDeque::new();
     loop {
         // SAFETY: the buffer receives one message and is only read after GetMessageW succeeds.
         let status = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
@@ -334,14 +335,27 @@ fn run(
             }
             WAKE_EVENTS if message.hwnd.is_invalid() => {
                 let mut foreground_changed = false;
-                for event in events::take() {
+                let mut refresh = false;
+                events::take(&mut event_batch);
+                for event in event_batch.drain(..) {
                     if events::ending_session() {
                         break;
                     }
                     match event {
+                        Event::Taskbar => {
+                            state.taskbar.on_taskbar_created();
+                            continue;
+                        }
+                        Event::Title(id)
+                            if state
+                                .metadata
+                                .get(&id)
+                                .is_some_and(|meta| windows::title_matches(id, &meta.title)) =>
+                        {
+                            continue;
+                        }
                         Event::Display => state.update_monitors(),
-                        Event::Taskbar => state.taskbar.on_taskbar_created(),
-                        Event::Inspect(id) => state.inspect(id),
+                        Event::Inspect(id) | Event::Title(id) => state.inspect(id),
                         Event::Destroy(id) => state.remove(id, false),
                         Event::Minimize(id) => state.suspend(id),
                         Event::Foreground(id) => {
@@ -349,11 +363,14 @@ fn run(
                             foreground_changed = true;
                         }
                     }
+                    refresh = true;
                 }
                 if foreground_changed {
                     state.sync_foreground();
                 }
-                state.refresh(None, &channels);
+                if refresh {
+                    state.refresh(None, &channels);
+                }
             }
             WM_TIMER if message.hwnd.is_invalid() && animation_timer.matches(message.wParam) => {
                 windows::animate_frame(Instant::now(), false);
@@ -397,8 +414,7 @@ impl AnimationTimer {
             self.stop();
         } else if self.0.is_none() {
             // SAFETY: this WM thread owns the queue. With no callback, ticks arrive as WM_TIMER.
-            // User32 clamps the requested 8 ms interval to its 10 ms minimum.
-            let id = unsafe { SetTimer(None, 0, 8, None) };
+            let id = unsafe { SetTimer(None, 0, 16, None) };
             if id == 0 {
                 log::warn!("could not start the animation timer; placing windows immediately");
                 windows::animate_frame(Instant::now(), true);
@@ -452,7 +468,7 @@ struct State {
     no_bar: bool,
     world: World,
     monitors: Vec<MonitorInfo>,
-    metadata: HashMap<WindowId, WindowMeta>,
+    metadata: Arc<HashMap<WindowId, WindowMeta>>,
     minimized_workspaces: HashMap<WindowId, (String, bool)>,
     palette_requests: u64,
     overview_requests: u64,
@@ -491,7 +507,7 @@ impl State {
             no_bar,
             world,
             monitors,
-            metadata: HashMap::new(),
+            metadata: Arc::default(),
             minimized_workspaces: HashMap::new(),
             palette_requests: 0,
             overview_requests: 0,
@@ -641,7 +657,9 @@ impl State {
             windows::remember(id, candidate.original, floating);
             self.focus_history.track(id);
         }
-        self.metadata.insert(id, candidate.meta);
+        if self.metadata.get(&id) != Some(&candidate.meta) {
+            Arc::make_mut(&mut self.metadata).insert(id, candidate.meta);
+        }
     }
 
     fn adoption(
@@ -672,7 +690,7 @@ impl State {
         self.quake_focus = Some(id);
         windows::remember(id, candidate.original, true);
         self.focus_history.track(id);
-        self.metadata.insert(id, candidate.meta.clone());
+        Arc::make_mut(&mut self.metadata).insert(id, candidate.meta.clone());
         true
     }
 
@@ -758,7 +776,9 @@ impl State {
         if self.quake_focus == Some(id) {
             self.quake_focus = None;
         }
-        self.metadata.remove(&id);
+        if self.metadata.contains_key(&id) {
+            Arc::make_mut(&mut self.metadata).remove(&id);
+        }
         self.focus_history.forget(id);
         self.world.remove_window(id);
         self.minimized_workspaces.remove(&id);
@@ -778,7 +798,7 @@ impl State {
         if let Some(workspace) = self.world.workspace_of(id) {
             self.minimized_workspaces
                 .insert(id, (workspace.to_owned(), self.world.is_floating(id)));
-            self.metadata.remove(&id);
+            Arc::make_mut(&mut self.metadata).remove(&id);
             self.focus_history.forget(id);
             self.world.remove_window(id);
             windows::border(id, windows::DEFAULT_BORDER);
@@ -969,7 +989,7 @@ impl State {
         }
         let update = Update {
             snapshot: self.world.snapshot(),
-            windows: self.metadata.clone(),
+            windows: Arc::clone(&self.metadata),
             palette_requests: self.palette_requests,
             overview_requests: self.overview_requests,
             welcome_requests: self.welcome_requests,

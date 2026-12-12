@@ -14,8 +14,13 @@ mod welcome;
 use std::{
     cell::RefCell,
     collections::{HashMap, hash_map::Entry},
+    future::{Future, poll_fn},
     rc::Rc,
-    sync::mpsc::{Receiver, Sender},
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender},
+    },
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -31,7 +36,7 @@ use crate::{
     BarAction, BarConfig, BarModel, UiOptions,
     presentation::{Chip, Icon, chips, focused_app, rgb24},
     stats::{Battery, format_percent},
-    updates::poll_updates,
+    updates::{Disconnected, Latest, replace_changed},
 };
 use clock::local_time;
 use edit::{EditSink, Target};
@@ -74,10 +79,10 @@ impl Bar {
             .bg(Hsla::from(rgb(0x0f1117)).opacity(self.config.background_opacity.clamp(0.0, 1.0)))
     }
 
-    fn image(&self, icon: &Icon<'_>) -> AnyElement {
+    fn image(&self, icon: &Icon<'_>, cx: &mut App) -> AnyElement {
         let image = icon
             .meta
-            .and_then(|meta| self.icons.borrow_mut().get(&meta.process_path));
+            .and_then(|meta| self.icons.borrow_mut().get(&meta.process_path, cx));
         if let Some(image) = image {
             img(image).size(dp(18.0)).flex_none().into_any_element()
         } else {
@@ -93,7 +98,12 @@ impl Bar {
         }
     }
 
-    fn workspace_chip(&self, chip: Chip<'_>, accent: Hsla) -> impl IntoElement {
+    fn workspace_chip(
+        &self,
+        chip: Chip<'_>,
+        accent: Hsla,
+        cx: &mut App,
+    ) -> impl IntoElement + use<> {
         let action = BarAction::SwitchWorkspace(chip.name.to_owned());
         let actions = self.actions.clone();
         let name_text = chip.name_text;
@@ -167,7 +177,7 @@ impl Bar {
                         cx.stop_propagation();
                         let _ = actions.send(action.clone());
                     })
-                    .child(self.image(icon))
+                    .child(self.image(icon, cx))
                     .when(icon.focused, |el| {
                         el.child(
                             div()
@@ -288,7 +298,7 @@ fn stat_readout(glyph: Div, percent: Option<u8>) -> Div {
 }
 
 impl Render for Bar {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The layout reserves a physical height. Fit the content at high DPI
         // or with compact heights instead of clipping the icons and text.
         let height = self.config.height.max(1) as f32 / window.scale_factor();
@@ -331,7 +341,7 @@ impl Render for Bar {
                         .child(kit::logo(16.0)),
                 );
                 match focused {
-                    Some(app) => island.child(self.image(&app)).child(
+                    Some(app) => island.child(self.image(&app, cx)).child(
                         div()
                             .min_w_0()
                             .truncate()
@@ -353,7 +363,7 @@ impl Render for Bar {
                         .children(
                             chips
                                 .into_iter()
-                                .map(|chip| self.workspace_chip(chip, accent)),
+                                .map(|chip| self.workspace_chip(chip, accent, cx)),
                         ),
                 )
             })
@@ -496,6 +506,17 @@ pub(super) fn run(
         edit_results,
         mut on_quit,
     } = options;
+    let pending = Arc::new(Latest::default());
+    let feed = Arc::downgrade(&pending);
+    std::thread::spawn(move || {
+        for update in updates {
+            let Some(feed) = feed.upgrade() else { return };
+            feed.set(Ok(Some(update)));
+        }
+        if let Some(feed) = feed.upgrade() {
+            feed.set(Err(Disconnected));
+        }
+    });
     let _dpi = PerMonitorDpi::enter();
     gpui_platform::application()
         .with_assets(crate::ui::icons::IconAssets)
@@ -510,11 +531,8 @@ pub(super) fn run(
                 })
                 .detach();
             }
-            // Receiving updates must not depend on rendering or opening a native window.
-            let pending = Rc::new(RefCell::new(None));
-            let next_model = pending.clone();
             let timer = cx.background_executor().clone();
-            let render = cx.spawn(async move |cx| {
+            cx.spawn(async move |cx| {
                 let mut bars = HashMap::new();
                 let mut model = None;
                 let mut readouts = Readouts::default();
@@ -535,12 +553,16 @@ pub(super) fn run(
                     settings::SettingsHost::new(actions.clone(), sink.clone(), config_path);
                 let mut capturing = false;
                 let mut overlay_visible = false;
+                let mut next_model = None;
                 loop {
-                    let update = next_model.borrow_mut().take();
-                    let mut changed = update.is_some();
-                    if let Some(update) = update {
-                        model = Some(Rc::new(update));
-                    }
+                    let mut bar_changed = next_model.as_ref().is_some_and(|update: &BarModel| {
+                        model.as_deref().is_none_or(|current: &BarModel| {
+                            current.snapshot != update.snapshot || current.windows != update.windows
+                        })
+                    });
+                    let changed = next_model
+                        .take()
+                        .is_some_and(|update| replace_changed(&mut model, update));
                     if let Some(results) = &edit_results {
                         while let Ok(outcome) = results.try_recv() {
                             match sink.next_target() {
@@ -573,44 +595,66 @@ pub(super) fn run(
                     }
                     let now = Instant::now();
                     if show_bar && config.show_clock && now >= next_clock_update {
-                        next_clock_update = now + Duration::from_secs(1);
-                        let clock = local_time();
-                        changed |= clock != readouts.clock;
+                        let (clock, delay) = local_time();
+                        next_clock_update = now + delay;
+                        bar_changed |= clock != readouts.clock;
                         readouts.clock = clock;
                     }
                     if show_bar && config.show_stats && now >= next_stats_update {
                         next_stats_update = now + Duration::from_secs(2);
                         let stats = sampler.sample();
-                        changed |= stats != readouts.stats;
+                        bar_changed |= stats != readouts.stats;
                         readouts.stats = stats;
                     }
                     if show_bar
-                        && changed
+                        && bar_changed
                         && let Some(model) = &model
                     {
                         sync_monitors(cx, &mut bars, model, &readouts, config, &actions, &icons)
                             .await;
                     }
-                    timer
-                        .timer(Duration::from_millis(if switcher.is_open() {
-                            16
-                        } else {
-                            40
-                        }))
-                        .await;
-                }
-            });
-            let timer = cx.background_executor().clone();
-            cx.spawn(async move |cx| {
-                loop {
-                    match poll_updates(&updates) {
-                        Ok(Some(update)) => *pending.borrow_mut() = Some(update),
-                        Ok(None) => {}
+                    let now = Instant::now();
+                    let deadline = [
+                        (show_bar && config.show_clock).then_some(next_clock_update),
+                        (show_bar && config.show_stats).then_some(next_stats_update),
+                        (overlay_visible || switcher.needs_tick()).then(|| {
+                            now + Duration::from_millis(if switcher.needs_tick() {
+                                16
+                            } else {
+                                100
+                            })
+                        }),
+                        model
+                            .as_ref()
+                            .is_some_and(|model| welcome.pending(model) || settings.pending(model))
+                            .then(|| now + Duration::from_secs(1)),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .min();
+                    let mut tick = std::pin::pin!(
+                        deadline
+                            .map(|deadline| timer.timer(deadline.saturating_duration_since(now)))
+                    );
+                    let update = poll_fn(|cx| {
+                        if let Poll::Ready(value) = pending.poll(cx) {
+                            return Poll::Ready(value);
+                        }
+                        if tick
+                            .as_mut()
+                            .as_pin_mut()
+                            .is_some_and(|tick| tick.poll(cx).is_ready())
+                        {
+                            return Poll::Ready(Ok(None));
+                        }
+                        Poll::Pending
+                    })
+                    .await;
+                    match update {
+                        Ok(update) => next_model = update,
                         Err(_) => break,
                     }
-                    timer.timer(Duration::from_millis(16)).await;
                 }
-                drop(render);
                 cx.update(|cx| {
                     for handle in cx.windows() {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());

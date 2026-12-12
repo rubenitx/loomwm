@@ -16,9 +16,9 @@ use crate::presentation::{clock, clock_line};
 // The Windows SDK defines LOCALE_NAME_USER_DEFAULT as a null locale name.
 const LOCALE_NAME_USER_DEFAULT: PCWSTR = PCWSTR::null();
 
-pub(super) fn local_time() -> Rc<str> {
+pub(super) fn local_time() -> (Rc<str>, std::time::Duration) {
     let time = unsafe { GetLocalTime() };
-    localized(&time)
+    let text = localized(&time)
         .unwrap_or_else(|| {
             clock(
                 time.wHour,
@@ -28,7 +28,11 @@ pub(super) fn local_time() -> Rc<str> {
                 time.wDay,
             )
         })
-        .into()
+        .into();
+    (
+        text,
+        crate::updates::until_next_minute(time.wSecond, time.wMilliseconds),
+    )
 }
 
 fn localized(time: &SYSTEMTIME) -> Option<String> {

@@ -113,6 +113,10 @@ impl Remapper {
         }
     }
 
+    pub fn maps(&self, vk: u8) -> bool {
+        self.table.lookup(vk).is_some()
+    }
+
     pub fn is_active(&self) -> bool {
         !self.table.is_empty()
     }

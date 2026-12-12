@@ -16,7 +16,7 @@ loom-bar.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 log.workspace = true
-windows = { workspace = true, features = ["Win32_Security", "Win32_System_Registry"] }
+windows = { workspace = true, features = ["Win32_Security", "Win32_System_Console", "Win32_System_Registry"] }
 
 [build-dependencies]
 embed-resource.workspace = true

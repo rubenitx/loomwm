@@ -194,7 +194,7 @@ impl Overview {
 
     fn card(&self, id: WindowId, rect: Rect, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let meta = self.model.windows.get(&id);
-        let icon = meta.and_then(|meta| self.icons.borrow_mut().get(&meta.process_path));
+        let icon = meta.and_then(|meta| self.icons.borrow_mut().get(&meta.process_path, cx));
         let fallback = !self.thumbnails.borrow().contains(id);
         let accent = self.accent;
         let selected = Some(id) == self.selected;

@@ -62,7 +62,7 @@ impl Default for BarConfig {
 }
 
 /// A complete update from the window manager.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BarModel {
     /// Current monitor, workspace and layout state.
     pub snapshot: Snapshot,

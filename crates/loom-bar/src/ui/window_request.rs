@@ -9,8 +9,12 @@ impl WindowRequest {
         Self { startup, seen: 0 }
     }
 
+    pub fn pending(&self, current: u64) -> bool {
+        self.startup || current != self.seen
+    }
+
     pub fn take(&mut self, current: u64, interactive: impl FnOnce() -> bool) -> bool {
-        if (!self.startup && current == self.seen) || !interactive() {
+        if !self.pending(current) || !interactive() {
             return false;
         }
         self.startup = false;

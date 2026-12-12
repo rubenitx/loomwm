@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::c_void,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{Image, ImageFormat};
+use gpui::{App, Image, ImageFormat, RenderImage};
 use windows::{
     Win32::{
         Graphics::Gdi::{
@@ -29,19 +29,31 @@ use crate::bmp;
 const ICON_SIZE: i32 = 32;
 const PIXEL_BYTES: usize = ICON_SIZE as usize * ICON_SIZE as usize * 4;
 
+const MAX_ICONS: usize = 256;
+
 #[derive(Default)]
-pub(super) struct Icons(HashMap<PathBuf, Option<Arc<Image>>>);
+pub(super) struct Icons {
+    images: HashMap<PathBuf, Option<Arc<RenderImage>>>,
+    insertion_order: VecDeque<PathBuf>,
+}
 
 impl Icons {
-    pub(super) fn get(&mut self, path: &Path) -> Option<Arc<Image>> {
+    pub(super) fn get(&mut self, path: &Path, cx: &mut App) -> Option<Arc<RenderImage>> {
         if path.as_os_str().is_empty() {
             return None;
         }
-        if let Some(image) = self.0.get(path) {
+        if let Some(image) = self.images.get(path) {
             return image.clone();
         }
-        let image = extract(path).map(Arc::new);
-        self.0.insert(path.to_owned(), image.clone());
+        if self.images.len() == MAX_ICONS
+            && let Some(oldest) = self.insertion_order.pop_front()
+            && let Some(Some(image)) = self.images.remove(&oldest)
+        {
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
+        let image = extract(path).and_then(|image| image.to_image_data(cx.svg_renderer()).ok());
+        self.insertion_order.push_back(path.to_owned());
+        self.images.insert(path.to_owned(), image.clone());
         image
     }
 }

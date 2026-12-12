@@ -46,13 +46,13 @@ pub fn bar_model(update: loom_win32::daemon::Update) -> BarModel {
         bindings: update.bindings,
         windows: update
             .windows
-            .into_iter()
-            .map(|(id, meta)| {
+            .iter()
+            .map(|(&id, meta)| {
                 (
                     id,
                     WindowMeta {
-                        title: meta.title,
-                        process_path: meta.process_path.into(),
+                        title: meta.title.clone(),
+                        process_path: (&meta.process_path).into(),
                     },
                 )
             })
@@ -98,13 +98,13 @@ mod tests {
         let bindings = std::sync::Arc::from(loom_config::Config::default().keybindings);
         let model = bar_model(loom_win32::daemon::Update {
             snapshot: snapshot.clone(),
-            windows: [(
+            windows: std::collections::HashMap::from([(
                 id,
                 loom_win32::daemon::WindowMeta {
                     title: "Notes".into(),
                     process_path: path.into(),
                 },
-            )]
+            )])
             .into(),
             palette_requests: 2,
             overview_requests: 3,

@@ -1,5 +1,5 @@
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     mem::size_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -14,9 +14,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{
-            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, HANDLE, HLOCAL, LocalFree,
-        },
+        Foundation::{ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -29,7 +27,8 @@ use windows::{
         System::{
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT,
-                PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PeekNamedPipe,
+                PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
+                SetNamedPipeHandleState,
             },
             Threading::{GetCurrentProcess, OpenProcessToken},
         },
@@ -95,6 +94,9 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
+            // Wake a synchronous ConnectNamedPipe. A client can connect even before
+            // the listener enters that call, so there is no stop/check-to-wait gap.
+            let _wake = OpenOptions::new().read(true).write(true).open(PIPE_PATH);
             join_until(worker, Instant::now() + SERVER_JOIN_TIMEOUT, "IPC listener");
         }
     }
@@ -177,7 +179,7 @@ fn make_pipe(security: &Security, first: bool) -> windows::core::Result<File> {
         CreateNamedPipeW(
             PCWSTR(name.as_ptr()),
             access,
-            PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             MAX_CLIENTS as u32 + 1,
             64 * 1024,
             4096,
@@ -209,10 +211,17 @@ fn accept(
             continue;
         }
 
-        match connected(&pipe)
-            .and_then(|connected| connected.then(|| make_pipe(security, false)).transpose())
-        {
-            Ok(Some(next)) => {
+        match connect(&pipe, stopping) {
+            Ok(()) if stopping.load(Ordering::Acquire) => break,
+            Ok(()) => {
+                let next = match make_pipe(security, false) {
+                    Ok(next) => next,
+                    Err(error) => {
+                        log::warn!("IPC listener could not create the next instance: {error}");
+                        stopping.store(true, Ordering::Release);
+                        break;
+                    }
+                };
                 let pipe = std::mem::replace(&mut pipe, next);
                 let sender = sender.clone();
                 let updates = Arc::clone(updates);
@@ -225,7 +234,6 @@ fn accept(
                     Err(error) => log::warn!("could not start IPC client thread: {error}"),
                 }
             }
-            Ok(None) => thread::sleep(POLL),
             Err(error) => {
                 log::warn!("IPC listener stopped: {error}");
                 stopping.store(true, Ordering::Release);
@@ -242,21 +250,26 @@ fn accept(
     }
 }
 
-fn connected(pipe: &File) -> windows::core::Result<bool> {
+fn connect(pipe: &File, stopping: &AtomicBool) -> windows::core::Result<()> {
     let handle = HANDLE(pipe.as_raw_handle());
     // SAFETY: this is a live non-overlapped pipe instance, exclusively owned by the listener.
-    match unsafe { ConnectNamedPipe(handle, None) } {
-        // In nonblocking mode success means a disconnected instance is ready to listen again.
-        Ok(()) => Ok(false),
-        Err(error) if error.code() == ERROR_PIPE_CONNECTED.to_hresult() => Ok(true),
-        Err(error) if error.code() == ERROR_PIPE_LISTENING.to_hresult() => Ok(false),
-        Err(error) if error.code() == ERROR_NO_DATA.to_hresult() => {
-            // SAFETY: the previous client already closed; reset this listener instance.
-            unsafe { DisconnectNamedPipe(handle) }?;
-            Ok(false)
+    loop {
+        if stopping.load(Ordering::Acquire) {
+            return Ok(());
         }
-        Err(error) => Err(error),
+        match unsafe { ConnectNamedPipe(handle, None) } {
+            Ok(()) => break,
+            Err(error) if error.code() == ERROR_PIPE_CONNECTED.to_hresult() => break,
+            Err(error) if error.code() == ERROR_NO_DATA.to_hresult() => {
+                // The client connected and closed before the listener entered ConnectNamedPipe.
+                unsafe { DisconnectNamedPipe(handle) }?;
+            }
+            Err(error) => return Err(error),
+        }
     }
+    // Only the accept wait is blocking. Per-client transfers retain bounded shutdown
+    // and backpressure even if a peer never reads or sends a complete request.
+    unsafe { SetNamedPipeHandleState(handle, Some(&PIPE_NOWAIT), None, None) }
 }
 
 fn serve(pipe: File, sender: &Sender, updates: &Mutex<Updates>, stopping: &AtomicBool) {

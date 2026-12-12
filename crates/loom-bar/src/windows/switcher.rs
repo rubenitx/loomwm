@@ -2,7 +2,6 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::mpsc::Sender,
-    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -49,7 +48,6 @@ struct Switcher {
     accent: Hsla,
     icons: Rc<RefCell<Icons>>,
     thumbnails: Rc<RefCell<Thumbnails>>,
-    last_preview_refresh: Instant,
     focus: FocusHandle,
     _activation: Subscription,
     activated: bool,
@@ -136,18 +134,14 @@ impl Switcher {
         }
         if !held(VK_MENU) {
             self.close(window, self.ids.get(self.selected).copied());
-        } else if changed
-            || steps != [0; 2]
-            || self.last_preview_refresh.elapsed() >= Duration::from_millis(500)
-        {
-            self.last_preview_refresh = Instant::now();
+        } else if changed || steps != [0; 2] {
             cx.notify();
         }
     }
 
-    fn card(&self, id: WindowId, rect: Rect, selected: bool) -> Div {
+    fn card(&self, id: WindowId, rect: Rect, selected: bool, cx: &mut App) -> Div {
         let meta = self.model.windows.get(&id);
-        let icon = meta.and_then(|meta| self.icons.borrow_mut().get(&meta.process_path));
+        let icon = meta.and_then(|meta| self.icons.borrow_mut().get(&meta.process_path, cx));
         let workspace = self
             .model
             .snapshot
@@ -290,7 +284,7 @@ impl Render for Switcher {
             .children(
                 cards
                     .into_iter()
-                    .map(|(id, rect, selected)| self.card(id, rect, selected)),
+                    .map(|(id, rect, selected)| self.card(id, rect, selected, cx)),
             )
             .child(
                 canvas(
@@ -339,6 +333,10 @@ impl SwitcherHost {
 
     pub fn is_open(&self) -> bool {
         self.handle.is_some()
+    }
+
+    pub fn needs_tick(&self) -> bool {
+        self.is_open() || self.keys.cancelled()
     }
 
     pub async fn sync(&mut self, cx: &mut AsyncApp, model: &Rc<BarModel>, changed: bool) {
@@ -447,7 +445,6 @@ impl SwitcherHost {
                                 accent,
                                 icons,
                                 thumbnails: Rc::default(),
-                                last_preview_refresh: Instant::now(),
                                 focus,
                                 _activation: activation,
                                 activated: window.is_window_active(),

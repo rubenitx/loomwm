@@ -5,6 +5,7 @@
 //! Events injected by this module carry [`MARKER`] in `dwExtraInfo`, which the hooks skip.
 
 use std::{
+    cell::Cell,
     panic::{self, AssertUnwindSafe},
     sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError, mpsc},
     thread::{self, JoinHandle},
@@ -13,7 +14,12 @@ use std::{
 
 use ::windows::Win32::{
     Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM},
-    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Threading::{
+            GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        },
+    },
     UI::{
         Input::KeyboardAndMouse::{
             INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
@@ -47,11 +53,19 @@ type Post = Arc<dyn Fn(Command) + Send + Sync>;
 
 struct Shared {
     engine: Engine,
+    pending: Option<Engine>,
     post: Post,
 }
 
 /// The hook callbacks have no context pointer, so the one input layer lives in a static.
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+
+thread_local! {
+    // Routing and the engines are swapped on the hook thread, between callbacks.
+    static TRACKED_KEYS: std::cell::RefCell<[bool; 256]> = const { std::cell::RefCell::new([false; 256]) };
+    static WHEEL: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
+    static TAP_PENDING: Cell<bool> = const { Cell::new(false) };
+}
 
 fn shared() -> MutexGuard<'static, Option<Shared>> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -68,6 +82,7 @@ impl InputLayer {
         install_panic_release();
         *shared() = Some(Shared {
             engine: Engine::new(config),
+            pending: None,
             post: Arc::new(post),
         });
         let (ready, started) = mpsc::sync_channel(0);
@@ -91,11 +106,10 @@ impl InputLayer {
     /// Apply a reloaded configuration: release held remapped keys, swap the tables, and have
     /// the hook thread install or remove the hooks that are no longer needed.
     pub fn reconfigure(&self, config: &Config) {
-        let released = shared()
-            .as_mut()
-            .map(|shared| shared.engine.reconfigure(config))
-            .unwrap_or_default();
-        inject_releases(&released);
+        let engine = Engine::new(config);
+        if let Some(shared) = shared().as_mut() {
+            shared.pending = Some(engine);
+        }
         // SAFETY: the hook thread's queue exists once `start` returned; failure means it died.
         if let Err(error) =
             unsafe { PostThreadMessageW(self.thread_id, REAPPLY, WPARAM(0), LPARAM(0)) }
@@ -131,6 +145,7 @@ fn run(ready: &mpsc::SyncSender<u32>) {
     // SAFETY: PeekMessageW creates this thread's queue and writes at most one message.
     let thread_id = unsafe {
         let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         GetCurrentThreadId()
     };
     let mut hooks = Hooks::default();
@@ -165,9 +180,28 @@ struct Hooks {
 
 impl Hooks {
     fn sync(&mut self) {
-        let (keyboard, mouse) = shared().as_ref().map_or((false, false), |s| {
-            (s.engine.wants_keyboard(), s.engine.wants_mouse())
-        });
+        let (keyboard, mouse, released) = {
+            let mut guard = shared();
+            let Some(shared) = guard.as_mut() else { return };
+            let released = shared
+                .pending
+                .take()
+                .map_or_else(Vec::new, |engine| shared.engine.replace(engine));
+            TRACKED_KEYS.with(|keys| {
+                *keys.borrow_mut() = std::array::from_fn(|vk| shared.engine.tracks_key(vk as u8));
+            });
+            WHEEL.set([
+                shared.engine.inverts(Axis::Vertical),
+                shared.engine.inverts(Axis::Horizontal),
+            ]);
+            TAP_PENDING.set(shared.engine.tap_pending());
+            (
+                shared.engine.wants_keyboard(),
+                shared.engine.wants_mouse(),
+                released,
+            )
+        };
+        inject_releases(&released);
         Self::set(&mut self.keyboard, keyboard, WH_KEYBOARD_LL, keyboard_proc);
         Self::set(&mut self.mouse, mouse, WH_MOUSE_LL, mouse_proc);
     }
@@ -263,10 +297,7 @@ fn input_of(mi: MOUSEINPUT) -> INPUT {
 
 fn send(inputs: &[INPUT]) {
     // SAFETY: `inputs` is a valid slice of fully initialised INPUT structures.
-    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-    if sent as usize != inputs.len() {
-        log::debug!("SendInput injected {sent} of {} events", inputs.len());
-    }
+    let _ = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
 }
 
 fn send_key(target: Target, down: bool) {
@@ -324,6 +355,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         };
         if let Some(down) = down
             && event.dwExtraInfo != MARKER
+            && (TAP_PENDING.get()
+                || event.vkCode < 256
+                    && TRACKED_KEYS.with(|keys| keys.borrow()[event.vkCode as usize]))
             && guarded(|| on_key(event, down))
         {
             return LRESULT(1);
@@ -340,12 +374,12 @@ fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         let Some(shared) = guard.as_mut() else {
             return false;
         };
-        (
-            shared.engine.key(event.vkCode, down, event.time),
-            Arc::clone(&shared.post),
-        )
+        let result = shared.engine.key(event.vkCode, down, event.time);
+        TAP_PENDING.set(shared.engine.tap_pending());
+        let post = result.trigger.is_some().then(|| Arc::clone(&shared.post));
+        (result, post)
     };
-    if let Some(command) = result.trigger {
+    if let (Some(command), Some(post)) = (result.trigger, post) {
         post(command);
     }
     // The lock is released first: injecting can re-enter this hook.
@@ -360,11 +394,22 @@ fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT valid during this call.
-        let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        if event.dwExtraInfo != MARKER {
-            let message = wparam.0 as u32;
-            if guarded(|| on_mouse(message, event)) {
+        let route = match wparam.0 as u32 {
+            WM_MOUSEWHEEL if WHEEL.get()[0] || TAP_PENDING.get() => Some(Some(Axis::Vertical)),
+            WM_MOUSEHWHEEL if WHEEL.get()[1] || TAP_PENDING.get() => Some(Some(Axis::Horizontal)),
+            // Ctrl+click and similar chords must cancel a pending tap. There is no
+            // corresponding keyboard event, so keep only these button-down messages.
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+                if TAP_PENDING.get() =>
+            {
+                Some(None)
+            }
+            _ => None,
+        };
+        if let Some(axis) = route {
+            // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT valid during this call.
+            let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            if event.dwExtraInfo != MARKER && guarded(|| on_mouse(axis, event)) {
                 return LRESULT(1);
             }
         }
@@ -374,19 +419,13 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 }
 
 /// Returns whether the physical event is swallowed.
-fn on_mouse(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
-    let axis = match message {
-        WM_MOUSEWHEEL => Some(Axis::Vertical),
-        WM_MOUSEHWHEEL => Some(Axis::Horizontal),
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => None,
-        _ => return false,
-    };
+fn on_mouse(axis: Option<Axis>, event: &MSLLHOOKSTRUCT) -> bool {
     let inverted = {
         let mut guard = shared();
         let Some(shared) = guard.as_mut() else {
             return false;
         };
-        match axis {
+        let inverted = match axis {
             Some(axis) => shared
                 .engine
                 .wheel(axis, event.mouseData, event.time)
@@ -395,7 +434,9 @@ fn on_mouse(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
                 shared.engine.mouse_button(event.time);
                 None
             }
-        }
+        };
+        TAP_PENDING.set(shared.engine.tap_pending());
+        inverted
     };
     match inverted {
         Some((axis, delta)) => {

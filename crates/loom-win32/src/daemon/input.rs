@@ -52,9 +52,9 @@ impl Engine {
 
     /// Switch to a new configuration; returns the remapped keys that were held and must be
     /// released before the new tables take over.
-    pub fn reconfigure(&mut self, config: &Config) -> Vec<Target> {
+    pub fn replace(&mut self, new: Self) -> Vec<Target> {
         let released = self.remapper.release_all();
-        *self = Self::new(config);
+        *self = new;
         released
     }
 
@@ -64,6 +64,22 @@ impl Engine {
 
     pub fn wants_mouse(&self) -> bool {
         self.has_double_taps() || self.wheel.is_active()
+    }
+
+    pub fn tracks_key(&self, vk: u8) -> bool {
+        self.remapper.maps(vk)
+            || (self.has_double_taps() && matches!(classify(vk), Input::Modifier { .. }))
+    }
+
+    pub fn tap_pending(&self) -> bool {
+        self.double_tap.pending()
+    }
+
+    pub fn inverts(&self, axis: Axis) -> bool {
+        match axis {
+            Axis::Vertical => self.wheel.vertical,
+            Axis::Horizontal => self.wheel.horizontal,
+        }
     }
 
     fn has_double_taps(&self) -> bool {

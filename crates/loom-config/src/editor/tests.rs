@@ -372,3 +372,14 @@ fn saving_through_a_symlink_updates_the_target_and_keeps_the_link() {
     );
     assert!(fs::read_to_string(&target).unwrap().contains("gap = 9"));
 }
+
+#[cfg(unix)]
+#[test]
+fn saving_keeps_the_file_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let path = scratch.file("[layout]\ngap = 4\n");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    ConfigEditor::update_file(&path, &[ConfigEdit::LayoutGap(9)]).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+}

@@ -1,0 +1,491 @@
+//! Workspace and monitor state built on the strip layout engine.
+
+use crate::{
+    ColumnDirection, Command, Direction, LayoutSettings, Placement, Rect, Step, Strip, WindowId,
+    WorkspaceTarget,
+};
+
+/// Stable identifier of a backend monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MonitorId(pub u64);
+
+/// Monitor geometry before the world reserves space for the bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub id: MonitorId,
+    pub name: String,
+    pub bounds: Rect,
+    pub work_area: Rect,
+}
+
+/// Workspace name and optional zero-based index in the monitor list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceConfig {
+    pub name: String,
+    pub monitor: Option<usize>,
+}
+
+/// Actions the backend should perform after a command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Effects {
+    pub focus: Option<WindowId>,
+    pub close: Option<WindowId>,
+    pub exec: Option<String>,
+    pub quit: bool,
+    pub reload: bool,
+    pub toggle_bar: bool,
+}
+
+/// Read-only state for UI and IPC clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Snapshot {
+    pub monitors: Vec<MonitorSnapshot>,
+    pub workspaces: Vec<WorkspaceSnapshot>,
+    pub focused_window: Option<WindowId>,
+}
+
+/// Monitor state including the effective work area and displayed workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MonitorSnapshot {
+    pub id: MonitorId,
+    pub name: String,
+    pub bounds: Rect,
+    pub work_area: Rect,
+    pub active_workspace: String,
+    pub focused: bool,
+}
+
+/// Workspace state including its columns and local focus, even when hidden.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WorkspaceSnapshot {
+    pub name: String,
+    /// `MonitorId(0)` when there are no monitors.
+    pub monitor: MonitorId,
+    pub active: bool,
+    pub focused: bool,
+    pub columns: Vec<Vec<WindowId>>,
+    pub focused_window: Option<WindowId>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Home {
+    Configured(Option<usize>),
+    Generated(MonitorId),
+}
+
+#[derive(Debug)]
+struct Workspace {
+    name: String,
+    home: Home,
+    monitor: Option<usize>,
+    strip: Strip,
+}
+
+#[derive(Debug)]
+struct Monitor {
+    info: MonitorInfo,
+    active: usize,
+}
+
+/// Platform-independent state for all monitors and workspaces.
+#[derive(Debug)]
+pub struct World {
+    settings: LayoutSettings,
+    workspaces: Vec<Workspace>,
+    monitors: Vec<Monitor>,
+    focused_monitor: Option<usize>,
+    previous_workspace: Option<usize>,
+    reserved_top: i32,
+}
+
+impl World {
+    /// Creates configured workspaces, or workspaces `1` through `9` if omitted.
+    pub fn new(settings: LayoutSettings, workspaces: Vec<WorkspaceConfig>) -> Self {
+        let mut world = Self {
+            settings,
+            workspaces: Vec::new(),
+            monitors: Vec::new(),
+            focused_monitor: None,
+            previous_workspace: None,
+            reserved_top: 0,
+        };
+        if workspaces.is_empty() {
+            for i in 1..=9 {
+                world.push_workspace(i.to_string(), Home::Configured(None), None);
+            }
+        } else {
+            for config in workspaces {
+                world.push_workspace(config.name, Home::Configured(config.monitor), None);
+            }
+        }
+        world
+    }
+
+    /// Reassigns workspaces to the current monitors, with the primary first.
+    pub fn set_monitors(&mut self, monitors: Vec<MonitorInfo>) {
+        let previous = self.active_workspace();
+        let focused_id = self.focused_monitor.map(|i| self.monitors[i].info.id);
+        let primary = (!monitors.is_empty()).then_some(0);
+        for workspace in &mut self.workspaces {
+            workspace.monitor = match workspace.home {
+                Home::Configured(index) => index.filter(|&index| index < monitors.len()),
+                Home::Generated(id) => monitors.iter().position(|monitor| monitor.id == id),
+            }
+            .or(primary);
+        }
+
+        let mut current = Vec::with_capacity(monitors.len());
+        for (index, info) in monitors.into_iter().enumerate() {
+            let active = self
+                .monitors
+                .iter()
+                .find(|monitor| monitor.info.id == info.id)
+                .map(|monitor| monitor.active)
+                .filter(|&workspace| self.workspaces[workspace].monitor == Some(index))
+                .or_else(|| {
+                    self.workspaces
+                        .iter()
+                        .position(|ws| ws.monitor == Some(index))
+                })
+                .unwrap_or_else(|| {
+                    let name = self.next_workspace_name();
+                    self.push_workspace(name, Home::Generated(info.id), Some(index))
+                });
+            current.push(Monitor { info, active });
+        }
+        self.focused_monitor = current
+            .iter()
+            .position(|monitor| Some(monitor.info.id) == focused_id)
+            .or(primary);
+        self.monitors = current;
+        self.remember_previous(previous);
+    }
+
+    /// Applies new layout settings to every workspace (config reload).
+    pub fn set_settings(&mut self, settings: LayoutSettings) {
+        for workspace in &mut self.workspaces {
+            workspace.strip.set_settings(settings.clone());
+        }
+        self.settings = settings;
+    }
+
+    /// Reserves pixels at the top of each monitor's original work area.
+    pub fn set_reserved_top(&mut self, px: i32) {
+        self.reserved_top = px.max(0);
+    }
+
+    /// Opens a window on a named workspace or the focused workspace.
+    /// Unknown names are created on the primary monitor.
+    pub fn add_window(&mut self, id: WindowId, workspace: Option<&str>) -> bool {
+        if self.window_workspace(id).is_some() {
+            return false;
+        }
+        let workspace = match workspace {
+            Some(name) => self.named_workspace(name).unwrap_or_else(|| {
+                let monitor = (!self.monitors.is_empty()).then_some(0);
+                self.push_workspace(name.into(), Home::Configured(None), monitor)
+            }),
+            None => match self.active_workspace() {
+                Some(index) => index,
+                None => return false,
+            },
+        };
+        let added = self.workspaces[workspace].strip.add_window(id);
+        if added && self.is_active(workspace) {
+            self.activate(workspace);
+        }
+        added
+    }
+
+    /// Stops managing a window, returning whether it was managed.
+    pub fn remove_window(&mut self, id: WindowId) -> bool {
+        self.window_workspace(id)
+            .is_some_and(|index| self.workspaces[index].strip.remove_window(id))
+    }
+
+    /// Synchronizes an OS focus event, showing the window's workspace if necessary.
+    pub fn on_focus(&mut self, id: WindowId) -> bool {
+        let Some(index) = self.window_workspace(id) else {
+            return false;
+        };
+        self.workspaces[index].strip.focus_window(id);
+        self.activate(index);
+        true
+    }
+
+    /// Applies a command and returns any requested backend actions.
+    pub fn execute(&mut self, command: &Command) -> Effects {
+        use Command::*;
+
+        let mut effects = Effects::default();
+        match command {
+            Workspace(target) => {
+                effects.focus = self
+                    .resolve_workspace(target)
+                    .and_then(|ws| self.activate(ws));
+            }
+            WorkspaceBack => {
+                effects.focus = self.previous_workspace.and_then(|ws| self.activate(ws));
+            }
+            MoveToWorkspace(target) => {
+                if let Some(target) = self.resolve_workspace(target)
+                    && self.move_window(target)
+                {
+                    effects.focus = self.focused_window();
+                }
+            }
+            FocusMonitor(step) => {
+                effects.focus = self
+                    .adjacent_monitor(*step)
+                    .and_then(|ws| self.activate(ws));
+            }
+            MoveToMonitor(step) => {
+                if let Some(target) = self.adjacent_monitor(*step)
+                    && self.move_window(target)
+                {
+                    effects.focus = self.activate(target);
+                }
+            }
+            Close => effects.close = self.focused_window(),
+            Exec(command_line) => effects.exec = Some(command_line.clone()),
+            Quit => effects.quit = true,
+            Reload => effects.reload = true,
+            ToggleBar => effects.toggle_bar = true,
+            _ => effects.focus = self.execute_strip(command),
+        }
+        effects
+    }
+
+    /// Lays out visible workspaces, including hide requests for all other windows.
+    pub fn layout(&mut self) -> Vec<Placement> {
+        let mut placements = Vec::new();
+        for (index, workspace) in self.workspaces.iter_mut().enumerate() {
+            if let Some(monitor) = workspace.monitor
+                && self.monitors[monitor].active == index
+            {
+                let area = work_area(&self.monitors[monitor].info, self.reserved_top);
+                placements.extend(workspace.strip.layout(area).into_iter().map(|mut p| {
+                    p.visible &=
+                        !self.monitors.iter().enumerate().any(|(i, other)| {
+                            i != monitor && p.rect.intersects(&other.info.bounds)
+                        });
+                    p
+                }));
+            } else {
+                placements.extend(workspace.strip.windows().map(|id| Placement {
+                    id,
+                    rect: Rect::default(),
+                    visible: false,
+                }));
+            }
+        }
+        placements
+    }
+
+    /// Captures workspaces, monitor geometry and the current focus.
+    pub fn snapshot(&self) -> Snapshot {
+        let focused = self.active_workspace();
+        Snapshot {
+            monitors: self
+                .monitors
+                .iter()
+                .enumerate()
+                .map(|(index, monitor)| MonitorSnapshot {
+                    id: monitor.info.id,
+                    name: monitor.info.name.clone(),
+                    bounds: monitor.info.bounds,
+                    work_area: work_area(&monitor.info, self.reserved_top),
+                    active_workspace: self.workspaces[monitor.active].name.clone(),
+                    focused: self.focused_monitor == Some(index),
+                })
+                .collect(),
+            workspaces: self
+                .workspaces
+                .iter()
+                .enumerate()
+                .map(|(index, workspace)| WorkspaceSnapshot {
+                    name: workspace.name.clone(),
+                    monitor: workspace
+                        .monitor
+                        .map_or(MonitorId(0), |i| self.monitors[i].info.id),
+                    active: self.is_active(index),
+                    focused: focused == Some(index),
+                    columns: workspace
+                        .strip
+                        .columns()
+                        .iter()
+                        .map(|column| column.windows().to_vec())
+                        .collect(),
+                    focused_window: workspace.strip.focused_window(),
+                })
+                .collect(),
+            focused_window: self.focused_window(),
+        }
+    }
+
+    /// Returns the focused window on the focused monitor, if any.
+    pub fn focused_window(&self) -> Option<WindowId> {
+        self.active_workspace()
+            .and_then(|index| self.workspaces[index].strip.focused_window())
+    }
+
+    /// Returns the name of the workspace containing a managed window.
+    pub fn workspace_of(&self, id: WindowId) -> Option<&str> {
+        self.window_workspace(id)
+            .map(|index| self.workspaces[index].name.as_str())
+    }
+
+    fn execute_strip(&mut self, command: &Command) -> Option<WindowId> {
+        use Command::*;
+
+        let monitor = &self.monitors[self.focused_monitor?];
+        let strip = &mut self.workspaces[monitor.active].strip;
+        match *command {
+            Focus(direction) => match direction {
+                Direction::Left => strip.focus_left(),
+                Direction::Right => strip.focus_right(),
+                Direction::Up => strip.focus_up(),
+                Direction::Down => strip.focus_down(),
+            },
+            FocusFirst => strip.focus_first(),
+            FocusLast => strip.focus_last(),
+            FocusColumn(index) => strip.focus_column(index),
+            Move(direction) => match direction {
+                Direction::Left => strip.move_window_left(),
+                Direction::Right => strip.move_window_right(),
+                Direction::Up => strip.move_window_up(),
+                Direction::Down => strip.move_window_down(),
+            },
+            MoveColumn(direction) => match direction {
+                ColumnDirection::Left => strip.move_column_left(),
+                ColumnDirection::Right => strip.move_column_right(),
+                ColumnDirection::First => strip.move_column_first(),
+                ColumnDirection::Last => strip.move_column_last(),
+            },
+            CycleWidth(step) => strip.cycle_width(step == Step::Next),
+            SetWidth(width) => strip.set_column_width(width),
+            Resize(delta) => strip.resize_column(delta),
+            ToggleFullWidth => strip.toggle_full_width(),
+            ToggleFullscreen => strip.toggle_fullscreen(),
+            Balance => strip.balance(),
+            Center => {
+                let area = work_area(&monitor.info, self.reserved_top);
+                strip.center_focused(area.inset(strip.settings().gap).w);
+            }
+            _ => unreachable!("non-strip command"),
+        }
+        match command {
+            Focus(_) | FocusFirst | FocusLast | FocusColumn(_) => strip.focused_window(),
+            _ => None,
+        }
+    }
+
+    fn push_workspace(&mut self, name: String, home: Home, monitor: Option<usize>) -> usize {
+        let index = self.workspaces.len();
+        self.workspaces.push(Workspace {
+            name,
+            home,
+            monitor,
+            strip: Strip::new(self.settings.clone()),
+        });
+        index
+    }
+
+    fn next_workspace_name(&self) -> String {
+        (1..)
+            .map(|i| i.to_string())
+            .find(|name| self.named_workspace(name).is_none())
+            .unwrap()
+    }
+
+    fn named_workspace(&self, name: &str) -> Option<usize> {
+        self.workspaces.iter().position(|ws| ws.name == name)
+    }
+
+    fn window_workspace(&self, id: WindowId) -> Option<usize> {
+        self.workspaces
+            .iter()
+            .position(|workspace| workspace.strip.contains(id))
+    }
+
+    fn active_workspace(&self) -> Option<usize> {
+        self.focused_monitor
+            .map(|index| self.monitors[index].active)
+    }
+
+    fn is_active(&self, workspace: usize) -> bool {
+        self.workspaces[workspace]
+            .monitor
+            .is_some_and(|i| self.monitors[i].active == workspace)
+    }
+
+    fn remember_previous(&mut self, previous: Option<usize>) {
+        if previous.is_some() && self.active_workspace() != previous {
+            self.previous_workspace = previous;
+        }
+    }
+
+    fn activate(&mut self, workspace: usize) -> Option<WindowId> {
+        let previous = self.active_workspace();
+        let monitor = self.workspaces[workspace].monitor?;
+        self.monitors[monitor].active = workspace;
+        self.focused_monitor = Some(monitor);
+        self.remember_previous(previous);
+        self.focused_window()
+    }
+
+    fn resolve_workspace(&self, target: &WorkspaceTarget) -> Option<usize> {
+        match target {
+            WorkspaceTarget::Named(name) => self.named_workspace(name),
+            WorkspaceTarget::Relative(step) => {
+                let monitor = self.focused_monitor?;
+                let candidates: Vec<_> = self
+                    .workspaces
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ws)| ws.monitor == Some(monitor))
+                    .map(|(index, _)| index)
+                    .collect();
+                let current = candidates
+                    .iter()
+                    .position(|&i| i == self.monitors[monitor].active)?;
+                Some(candidates[wrapped(current, candidates.len(), *step)])
+            }
+        }
+    }
+
+    fn adjacent_monitor(&self, step: Step) -> Option<usize> {
+        let current = self.focused_monitor?;
+        Some(self.monitors[wrapped(current, self.monitors.len(), step)].active)
+    }
+
+    fn move_window(&mut self, target: usize) -> bool {
+        let Some(source) = self.active_workspace().filter(|&source| source != target) else {
+            return false;
+        };
+        let Some(id) = self.workspaces[source].strip.focused_window() else {
+            return false;
+        };
+        self.workspaces[source].strip.remove_window(id);
+        self.workspaces[target].strip.add_window(id)
+    }
+}
+
+fn wrapped(index: usize, len: usize, step: Step) -> usize {
+    match step {
+        Step::Next => (index + 1) % len,
+        Step::Prev => index.checked_sub(1).unwrap_or(len - 1),
+    }
+}
+
+fn work_area(info: &MonitorInfo, reserved_top: i32) -> Rect {
+    let mut area = info.work_area;
+    let top = reserved_top.min(area.h.max(0));
+    area.y += top;
+    area.h -= top;
+    area
+}

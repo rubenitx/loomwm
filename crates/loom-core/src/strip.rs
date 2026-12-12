@@ -2,6 +2,7 @@ use crate::Rect;
 
 /// Opaque identifier of a managed window (an `HWND` on Windows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowId(pub u64);
 
 /// When the viewport centres the focused column.

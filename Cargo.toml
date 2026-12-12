@@ -18,6 +18,8 @@ windows = { version = "0.62", features = [
 ] }
 gpui = "0.3"
 gpui_platform = "0.3"
+embed-resource = "3"
+serde = { version = "1", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

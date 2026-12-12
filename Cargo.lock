@@ -2515,6 +2515,9 @@ dependencies = [
 [[package]]
 name = "loom-core"
 version = "0.0.1"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "loom-win32"
@@ -2528,6 +2531,7 @@ dependencies = [
 name = "loomwm"
 version = "0.0.1"
 dependencies = [
+ "embed-resource",
  "loom-core",
  "loom-win32",
 ]

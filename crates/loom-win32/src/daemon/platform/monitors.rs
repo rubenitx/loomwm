@@ -7,9 +7,12 @@ use windows::Win32::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
         MONITORINFOEXW, MonitorFromRect,
     },
-    UI::WindowsAndMessaging::{
-        GetSystemMetrics, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    UI::{
+        HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        WindowsAndMessaging::{
+            GetSystemMetrics, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        },
     },
 };
 use windows::core::BOOL;
@@ -60,6 +63,20 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data:
         ));
     }
     true.into()
+}
+
+pub(super) fn dpi(id: MonitorId) -> u32 {
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: Monitor IDs from EnumDisplayMonitors identify HMONITORs; both outputs are writable.
+    let result = unsafe {
+        GetDpiForMonitor(
+            HMONITOR(id.0 as usize as _),
+            MDT_EFFECTIVE_DPI,
+            &mut x,
+            &mut y,
+        )
+    };
+    if result.is_ok() && x != 0 { x } else { 96 }
 }
 
 pub(super) fn screen() -> Rect {

@@ -34,6 +34,7 @@ AutoHotkey together.
 - **Workspace bar** rendered with GPUI on the GPU: floating islands with the focused window,
   one chip per workspace with the **icons of its applications**, and a clock in your Windows
   locale. Click a chip to switch, or click an icon to focus that window.
+  It reserves its space like the taskbar: maximized windows stop below it.
 - **Floating windows**: toggle a window out of the tiled layout without losing workspace
   membership. Floating windows return to their last position when their workspace reopens.
 - **Scratchpads**: park up to ten windows and summon them centred on the current workspace.

@@ -1,7 +1,7 @@
 //! Workspace bar with a channel-based API independent of the window manager thread.
 
 use loom_config::{Binding, Config, ConfigEdit};
-use loom_core::{Command, Snapshot, WindowId};
+use loom_core::{Command, MonitorId, Snapshot, WindowId};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -33,7 +33,7 @@ mod windows;
 /// Appearance and visibility settings for the workspace bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BarConfig {
-    /// Height in physical pixels, matching the space reserved by the window manager.
+    /// Height at 96 DPI, scaled to physical pixels on each monitor.
     pub height: i32,
     pub show_labels: bool,
     pub hide_empty_workspaces: bool,
@@ -44,6 +44,25 @@ pub struct BarConfig {
     pub show_stats: bool,
     pub show_clock: bool,
     pub show_focused_title: bool,
+}
+
+impl From<&loom_config::BarConfig> for BarConfig {
+    fn from(config: &loom_config::BarConfig) -> Self {
+        let hex = config.accent.trim().trim_start_matches('#');
+        Self {
+            height: config.height,
+            show_labels: config.show_labels,
+            hide_empty_workspaces: config.hide_empty_workspaces,
+            background_opacity: config.background_opacity,
+            accent: (hex.len() == 6)
+                .then(|| u32::from_str_radix(hex, 16).ok())
+                .flatten()
+                .unwrap_or(0x17fff9),
+            show_clock: config.show_clock,
+            show_focused_title: config.show_focused_title,
+            show_stats: config.show_stats,
+        }
+    }
 }
 
 impl Default for BarConfig {
@@ -101,6 +120,8 @@ pub enum BarAction {
     FocusWindow(WindowId),
     Run(Command),
     OverlayVisibility(bool),
+    /// Physical bottom edge reserved by the shell, or no active AppBar reservation.
+    AppBarPosition(MonitorId, Option<i32>),
     /// While `true`, release non-quit global hotkeys so the UI can read shortcut chords.
     CaptureKeys(bool),
     /// Change the configuration file. The window manager validates and writes it, reloads, and
@@ -113,7 +134,7 @@ pub type EditOutcome = Result<(), String>;
 
 /// How the welcome tour and settings window talk to the host.
 pub struct UiOptions {
-    /// Open the workspace bar windows (the palette and overlays work either way).
+    /// Allow the config to open bar windows (the palette and overlays work either way).
     pub show_bar: bool,
     /// Open the welcome tour after the first update, once the desktop is interactive.
     pub open_welcome: bool,
@@ -144,6 +165,12 @@ impl Default for UiOptions {
 /// On other platforms this returns immediately without opening any windows.
 pub fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sender<BarAction>) {
     run_with_bar_visibility(config, true, updates, actions);
+}
+
+/// Releases native work-area reservations before a forced process exit.
+#[cfg(windows)]
+pub fn shutdown_appbars() {
+    windows::appbar::shutdown();
 }
 
 /// Runs the palette, Overview and switcher even when the workspace bar windows are disabled.

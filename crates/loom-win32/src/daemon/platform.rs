@@ -32,7 +32,10 @@ use ::windows::Win32::{
 };
 use ::windows::core::w;
 use loom_config::{Binding, Config, RuleMatch};
-use loom_core::{Command, FloatingMode, MonitorInfo, Step, WindowId, World};
+use loom_core::{
+    Command, FloatingMode, MonitorId, MonitorInfo, Step, WindowId, World,
+    bar::{layout_work_area, top_bar_rect},
+};
 
 use super::{
     Update, WindowMeta,
@@ -48,6 +51,7 @@ pub(super) enum Request {
     Command(Command),
     Focus(WindowId),
     OverlayVisibility(bool),
+    AppBarPosition(MonitorId, Option<i32>),
     CaptureKeys(bool),
     IpcCommand(Command, mpsc::Sender<()>),
 }
@@ -468,6 +472,7 @@ struct State {
     no_bar: bool,
     world: World,
     monitors: Vec<MonitorInfo>,
+    appbar_bottoms: HashMap<MonitorId, i32>,
     metadata: Arc<HashMap<WindowId, WindowMeta>>,
     minimized_workspaces: HashMap<WindowId, (String, bool)>,
     palette_requests: u64,
@@ -495,9 +500,8 @@ impl State {
         no_bar: bool,
         post: impl Fn(Command) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let mut world = World::new(config.layout.clone(), config.workspaces.clone());
+        let world = World::new(config.layout.clone(), config.workspaces.clone());
         let monitors = monitors::all()?;
-        world.set_monitors(monitors.clone());
         let input = input::InputLayer::start(&config, post)?;
         let mut state = Self {
             bindings: Arc::from(config.keybindings.as_slice()),
@@ -507,6 +511,7 @@ impl State {
             no_bar,
             world,
             monitors,
+            appbar_bottoms: HashMap::new(),
             metadata: Arc::default(),
             minimized_workspaces: HashMap::new(),
             palette_requests: 0,
@@ -552,12 +557,17 @@ impl State {
     }
 
     fn update_monitors(&mut self) {
+        self.read_monitors();
+        self.reserve_bar();
+    }
+
+    fn read_monitors(&mut self) {
         match monitors::all() {
-            Ok(monitors) if monitors != self.monitors => {
-                self.world.set_monitors(monitors.clone());
+            Ok(monitors) => {
+                self.appbar_bottoms
+                    .retain(|id, _| monitors.iter().any(|monitor| monitor.id == *id));
                 self.monitors = monitors;
             }
-            Ok(_) => {}
             Err(error) => log::warn!("{error}"),
         }
     }
@@ -585,16 +595,24 @@ impl State {
     }
 
     fn reserve_bar(&mut self) {
-        self.world
-            .set_reserved_top(if self.config.bar.enabled && !self.no_bar {
-                self.config
-                    .bar
-                    .height
-                    .max(0)
-                    .saturating_add(self.config.layout.gap.clamp(0, 200))
-            } else {
-                0
-            });
+        let mut layout_monitors = self.monitors.clone();
+        if self.config.bar.enabled && !self.no_bar {
+            for monitor in &mut layout_monitors {
+                let height = top_bar_rect(
+                    monitor.bounds,
+                    self.config.bar.height,
+                    monitors::dpi(monitor.id),
+                )
+                .h;
+                monitor.work_area = layout_work_area(
+                    monitor.work_area,
+                    height,
+                    self.appbar_bottoms.get(&monitor.id).copied(),
+                    self.config.layout.gap.clamp(0, 200),
+                );
+            }
+        }
+        self.world.set_monitors(layout_monitors);
     }
 
     fn inspect(&mut self, id: WindowId) {
@@ -866,6 +884,15 @@ impl State {
                 effects.focus
             }
             Request::Focus(id) => self.world.on_focus(id).then_some(id),
+            Request::AppBarPosition(monitor, bottom) => {
+                if let Some(bottom) = bottom {
+                    self.appbar_bottoms.insert(monitor, bottom);
+                } else {
+                    self.appbar_bottoms.remove(&monitor);
+                }
+                self.update_monitors();
+                None
+            }
             Request::OverlayVisibility(visible) => {
                 self.overlay_visible = visible;
                 None

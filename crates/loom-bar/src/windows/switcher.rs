@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::mpsc::Sender,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -30,6 +31,7 @@ use super::{
 
 const PREVIEW_PAD: i32 = 7;
 const FOOTER: i32 = 40;
+const PREVIEW_INTERVAL: Duration = Duration::from_millis(350);
 
 fn held(key: VIRTUAL_KEY) -> bool {
     // SAFETY: This reads the async state of one predefined virtual key.
@@ -48,6 +50,7 @@ struct Switcher {
     accent: Hsla,
     icons: Rc<RefCell<Icons>>,
     thumbnails: Rc<RefCell<Thumbnails>>,
+    next_preview: Instant,
     focus: FocusHandle,
     _activation: Subscription,
     activated: bool,
@@ -134,8 +137,15 @@ impl Switcher {
         }
         if !held(VK_MENU) {
             self.close(window, self.ids.get(self.selected).copied());
-        } else if changed || steps != [0; 2] {
-            cx.notify();
+        } else {
+            let now = Instant::now();
+            let refresh_preview = now >= self.next_preview;
+            if refresh_preview {
+                self.next_preview = now + PREVIEW_INTERVAL;
+            }
+            if refresh_preview || changed || steps != [0; 2] {
+                cx.notify();
+            }
         }
     }
 
@@ -445,6 +455,7 @@ impl SwitcherHost {
                                 accent,
                                 icons,
                                 thumbnails: Rc::default(),
+                                next_preview: Instant::now() + PREVIEW_INTERVAL,
                                 focus,
                                 _activation: activation,
                                 activated: window.is_window_active(),

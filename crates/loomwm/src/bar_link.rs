@@ -1,30 +1,6 @@
 //! Translation between the daemon and the GPUI bar.
 
-use loom_bar::{BarConfig, BarModel, WindowMeta};
-
-const DEFAULT_ACCENT: u32 = 0x17fff9;
-
-/// Parses `#rrggbb` (or `rrggbb`) into `0xRRGGBB`, falling back to the default accent.
-pub fn accent_rgb(value: &str) -> u32 {
-    let hex = value.trim().trim_start_matches('#');
-    if hex.len() != 6 {
-        return DEFAULT_ACCENT;
-    }
-    u32::from_str_radix(hex, 16).unwrap_or(DEFAULT_ACCENT)
-}
-
-pub fn bar_config(config: &loom_config::BarConfig) -> BarConfig {
-    BarConfig {
-        height: config.height,
-        show_labels: config.show_labels,
-        hide_empty_workspaces: config.hide_empty_workspaces,
-        background_opacity: config.background_opacity,
-        accent: accent_rgb(&config.accent),
-        show_clock: config.show_clock,
-        show_focused_title: config.show_focused_title,
-        show_stats: config.show_stats,
-    }
-}
+use loom_bar::{BarModel, WindowMeta};
 
 /// Applies one settings edit to the config file, or returns the message to show the user.
 pub fn apply_edit(path: &std::path::Path, edit: &loom_config::ConfigEdit) -> loom_bar::EditOutcome {
@@ -75,6 +51,7 @@ pub fn send_action(
         BarAction::FocusWindow(id) => commands.focus_window(id),
         BarAction::Run(command) => commands.send(command),
         BarAction::OverlayVisibility(visible) => commands.set_overlay_visible(visible),
+        BarAction::AppBarPosition(monitor, bottom) => commands.set_appbar_position(monitor, bottom),
         BarAction::CaptureKeys(capture) => commands.set_key_capture(capture),
         // Edits are applied by the action thread, which owns the config path.
         BarAction::EditConfig(_) => Ok(()),
@@ -177,25 +154,22 @@ mod tests {
     }
 
     #[test]
-    fn accent_accepts_hex_with_or_without_hash() {
-        assert_eq!(accent_rgb("#ff8800"), 0xff8800);
-        assert_eq!(accent_rgb("00aaff"), 0x00aaff);
-    }
-
-    #[test]
-    fn invalid_accent_falls_back_to_default() {
-        assert_eq!(accent_rgb("teal"), DEFAULT_ACCENT);
-        assert_eq!(accent_rgb("#12345"), DEFAULT_ACCENT);
-        assert_eq!(accent_rgb("#gggggg"), DEFAULT_ACCENT);
-    }
-
-    #[test]
     fn bar_config_carries_every_setting() {
-        let config = loom_config::Config::default().bar;
-        let bar = bar_config(&config);
+        let mut config = loom_config::Config::default().bar;
+        let bar = loom_bar::BarConfig::from(&config);
         assert_eq!(bar.height, config.height);
-        assert_eq!(bar.accent, DEFAULT_ACCENT);
+        assert_eq!(bar.accent, 0x17fff9);
         assert_eq!(bar.show_clock, config.show_clock);
         assert_eq!(bar.background_opacity, config.background_opacity);
+        for (hex, expected) in [
+            ("#ff8800", 0xff8800),
+            ("00aaff", 0x00aaff),
+            ("teal", 0x17fff9),
+            ("#12345", 0x17fff9),
+            ("#gggggg", 0x17fff9),
+        ] {
+            config.accent = hex.into();
+            assert_eq!(loom_bar::BarConfig::from(&config).accent, expected);
+        }
     }
 }

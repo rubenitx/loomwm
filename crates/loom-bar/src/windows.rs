@@ -1,3 +1,4 @@
+pub(crate) mod appbar;
 mod clock;
 mod edit;
 mod icons;
@@ -29,7 +30,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div, img, prelude::*, px,
     rems, rgb,
 };
-use loom_core::{Command, MonitorId, Rect};
+use loom_core::{Command, MonitorId, bar::top_bar_rect};
 use windows::Win32::Foundation::HWND;
 
 use crate::{
@@ -41,8 +42,9 @@ use crate::{
 use clock::local_time;
 use edit::{EditSink, Target};
 use icons::Icons;
-use native::{BarPlacement, PerMonitorDpi, nonactivating_window, place};
+use native::{PerMonitorDpi, logical_window_bounds, monitor_dpi, nonactivating_window};
 use stats::{Sampler, Stats};
+use windows::Win32::Graphics::Gdi::HMONITOR;
 
 fn dp(value: f32) -> Rems {
     rems(value / 16.0)
@@ -57,7 +59,6 @@ struct Readouts {
 struct Bar {
     monitor: MonitorId,
     hwnd: Option<HWND>,
-    rect: Option<Rect>,
     config: BarConfig,
     model: Rc<BarModel>,
     readouts: Readouts,
@@ -238,17 +239,15 @@ impl Bar {
         &mut self,
         model: Rc<BarModel>,
         readouts: &Readouts,
-        rect: Rect,
+        config: BarConfig,
         cx: &mut Context<Self>,
-    ) -> Option<HWND> {
-        if !Rc::ptr_eq(&self.model, &model) || self.readouts != *readouts {
+    ) {
+        if !Rc::ptr_eq(&self.model, &model) || self.readouts != *readouts || self.config != config {
             self.model = model;
             self.readouts = readouts.clone();
+            self.config = config;
             cx.notify();
         }
-        // Moving the native window re-enters GPUI's resize handlers, which need
-        // the app borrow this call holds: the caller places it afterwards.
-        self.hwnd.filter(|_| self.rect != Some(rect))
     }
 }
 
@@ -299,9 +298,8 @@ fn stat_readout(glyph: Div, percent: Option<u8>) -> Div {
 
 impl Render for Bar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The layout reserves a physical height. Fit the content at high DPI
-        // or with compact heights instead of clipping the icons and text.
-        let height = self.config.height.max(1) as f32 / window.scale_factor();
+        // Keep compact heights from clipping the icons and text.
+        let height = self.config.height.max(1) as f32;
         window.set_rem_size(px((16.0 * height / 32.0).min(16.0)));
         let [r, g, b] = rgb24(self.config.accent);
         let accent = Hsla::from(rgb(u32::from_be_bytes([0, r, g, b])));
@@ -381,113 +379,147 @@ impl Render for Bar {
     }
 }
 
-async fn sync_monitors(
-    cx: &mut AsyncApp,
-    bars: &mut HashMap<MonitorId, WindowHandle<Bar>>,
-    model: &Rc<BarModel>,
-    readouts: &Readouts,
-    config: BarConfig,
-    actions: &Sender<BarAction>,
-    icons: &Rc<RefCell<Icons>>,
-) {
-    bars.retain(|id, bar| {
-        if model
-            .snapshot
-            .monitors
+struct HostedBar {
+    native: appbar::AppBar,
+    view: WindowHandle<Bar>,
+}
+
+impl HostedBar {
+    fn close(self, cx: &mut AsyncApp) {
+        drop(self.native);
+        let _ = self.view.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+struct Bars {
+    windows: HashMap<MonitorId, HostedBar>,
+    actions: Sender<BarAction>,
+    icons: Rc<RefCell<Icons>>,
+    wake: Arc<Latest<()>>,
+}
+
+impl Bars {
+    fn close(&mut self, cx: &mut AsyncApp) {
+        for (monitor, bar) in self.windows.drain() {
+            bar.close(cx);
+            let _ = self.actions.send(BarAction::AppBarPosition(monitor, None));
+        }
+    }
+
+    async fn sync(
+        &mut self,
+        cx: &mut AsyncApp,
+        model: &Rc<BarModel>,
+        readouts: &Readouts,
+        config: BarConfig,
+    ) {
+        let stale: Vec<_> = self
+            .windows
             .iter()
-            .any(|monitor| monitor.id == *id && monitor.work_area.w > 0)
-        {
-            true
-        } else {
-            let _ = bar.update(cx, |_, window, _| window.remove_window());
-            false
+            .filter_map(|(&id, bar)| {
+                (bar.native.destroyed()
+                    || !model
+                        .snapshot
+                        .monitors
+                        .iter()
+                        .any(|monitor| monitor.id == id && monitor.bounds.w > 0))
+                .then_some(id)
+            })
+            .collect();
+        for id in stale {
+            if let Some(bar) = self.windows.remove(&id) {
+                bar.close(cx);
+                let _ = self.actions.send(BarAction::AppBarPosition(id, None));
+            }
         }
-    });
-    for monitor in &model.snapshot.monitors {
-        if monitor.work_area.w <= 0 {
-            continue;
-        }
-        let placement = BarPlacement::new(monitor, config.height);
-        let rect = placement.rect;
-        let bar = match bars.entry(monitor.id) {
-            Entry::Occupied(entry) => *entry.get(),
-            Entry::Vacant(entry) => {
-                let (id, model, readouts, actions, icons) = (
-                    monitor.id,
-                    model.clone(),
-                    readouts.clone(),
-                    actions.clone(),
-                    icons.clone(),
-                );
-                let task = cx.update(|cx| {
-                    cx.open_window(
-                        WindowOptions {
-                            // Initialize GPUI's drawable on the target display, rather
-                            // than showing a default primary-monitor window via Win32.
-                            display_id: Some(placement.display),
-                            window_bounds: Some(placement.window_bounds()),
-                            titlebar: None,
-                            focus: false,
-                            show: true,
-                            kind: WindowKind::PopUp,
-                            window_background: WindowBackgroundAppearance::Transparent,
-                            is_movable: false,
-                            is_resizable: false,
-                            is_minimizable: false,
-                            ..Default::default()
-                        },
-                        move |window, cx| {
-                            let hwnd = nonactivating_window(window, id.0);
-                            if hwnd.is_none() {
-                                eprintln!("loom-bar: cannot make monitor {id:?} non-activating");
-                                window.remove_window();
-                            }
-                            cx.new(|_| Bar {
-                                monitor: id,
-                                hwnd,
-                                rect: None,
-                                config,
-                                model,
-                                readouts,
-                                actions,
-                                icons,
-                            })
-                        },
-                    )
-                });
-                match task.await {
-                    Ok(bar) => *entry.insert(bar),
-                    Err(err) => {
-                        eprintln!("loom-bar: cannot open monitor {id:?}: {err}");
+        for monitor in &model.snapshot.monitors {
+            if monitor.bounds.w <= 0 {
+                continue;
+            }
+            let id = monitor.id;
+            let native_monitor = HMONITOR(id.0 as usize as _);
+            let desired = top_bar_rect(monitor.bounds, config.height, monitor_dpi(native_monitor));
+            let bar = match self.windows.entry(id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let bounds = logical_window_bounds(native_monitor, desired);
+                    let (model, readouts, actions, icons) = (
+                        model.clone(),
+                        readouts.clone(),
+                        self.actions.clone(),
+                        self.icons.clone(),
+                    );
+                    let task = cx.update(|cx| {
+                        cx.open_window(
+                            WindowOptions {
+                                display_id: Some(gpui::DisplayId::new(id.0)),
+                                window_bounds: Some(bounds),
+                                titlebar: None,
+                                focus: false,
+                                show: false,
+                                kind: WindowKind::PopUp,
+                                window_background: WindowBackgroundAppearance::Transparent,
+                                is_movable: false,
+                                is_resizable: false,
+                                is_minimizable: false,
+                                ..Default::default()
+                            },
+                            move |window, cx| {
+                                let hwnd = nonactivating_window(window, id.0);
+                                cx.new(|_| Bar {
+                                    monitor: id,
+                                    hwnd,
+                                    config,
+                                    model,
+                                    readouts,
+                                    actions,
+                                    icons,
+                                })
+                            },
+                        )
+                    });
+                    let view = match task.await {
+                        Ok(view) => view,
+                        Err(err) => {
+                            log::warn!("cannot open monitor {id:?}: {err}");
+                            continue;
+                        }
+                    };
+                    let native = view
+                        .update(cx, |bar, _, _| bar.hwnd)
+                        .ok()
+                        .flatten()
+                        .and_then(|hwnd| appbar::AppBar::new(hwnd, self.wake.clone()));
+                    let Some(native) = native else {
+                        log::warn!("cannot initialize the bar on monitor {id:?}");
+                        let _ = view.update(cx, |_, window, _| window.remove_window());
                         continue;
+                    };
+                    entry.insert(HostedBar { native, view })
+                }
+            };
+            let updated = bar.view.update(cx, |bar, _, cx| {
+                bar.update(model.clone(), readouts, config, cx)
+            });
+            // Native placement can synchronously re-enter GPUI.
+            let result = updated
+                .ok()
+                .map(|()| bar.native.sync(id, monitor.bounds, desired, model));
+            match result {
+                Some(Ok(Some(bottom))) => {
+                    let _ = self.actions.send(BarAction::AppBarPosition(id, bottom));
+                }
+                Some(Ok(None)) => {}
+                result => {
+                    if let Some(Err(err)) = result {
+                        log::warn!("cannot position bar on monitor {id:?}: {err}");
+                    }
+                    if let Some(bar) = self.windows.remove(&id) {
+                        bar.close(cx);
+                        let _ = self.actions.send(BarAction::AppBarPosition(id, None));
                     }
                 }
             }
-        };
-        let pending = bar.update(cx, |bar, _, cx| {
-            bar.update(model.clone(), readouts, rect, cx)
-        });
-        let Ok(pending) = pending else {
-            bars.remove(&monitor.id);
-            continue;
-        };
-        let Some(hwnd) = pending else { continue };
-        let placed = match place(hwnd, rect) {
-            Ok(()) => true,
-            Err(err) => {
-                eprintln!("loom-bar: cannot position monitor {:?}: {err}", monitor.id);
-                false
-            }
-        };
-        let done = bar.update(cx, |bar, window, _| {
-            if placed {
-                bar.rect = Some(rect);
-            } else {
-                window.remove_window();
-            }
-        });
-        if done.is_err() || !placed {
-            bars.remove(&monitor.id);
         }
     }
 }
@@ -517,29 +549,35 @@ pub(super) fn run(
             feed.set(Err(Disconnected));
         }
     });
+    let follow_config = config_path.is_some();
     let _dpi = PerMonitorDpi::enter();
     gpui_platform::application()
         .with_assets(crate::ui::icons::IconAssets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
-            if on_quit.is_some() {
-                cx.on_app_quit(move |_| {
-                    if let Some(notify) = on_quit.take() {
-                        notify();
-                    }
-                    std::future::ready(())
-                })
-                .detach();
-            }
+            cx.on_app_quit(move |_| {
+                appbar::shutdown();
+                if let Some(notify) = on_quit.take() {
+                    notify();
+                }
+                std::future::ready(())
+            })
+            .detach();
             let timer = cx.background_executor().clone();
             cx.spawn(async move |cx| {
-                let mut bars = HashMap::new();
                 let mut model = None;
                 let mut readouts = Readouts::default();
                 let mut sampler = Sampler::default();
                 let mut next_clock_update = Instant::now();
                 let mut next_stats_update = next_clock_update;
                 let icons = Rc::new(RefCell::new(Icons::default()));
+                let mut bars = Bars {
+                    windows: HashMap::new(),
+                    actions: actions.clone(),
+                    icons: icons.clone(),
+                    wake: Arc::default(),
+                };
+                let mut native_changed = false;
                 let mut palette =
                     palette::PaletteHost::new(config.accent, actions.clone(), icons.clone());
                 let mut overview =
@@ -557,7 +595,9 @@ pub(super) fn run(
                 loop {
                     let mut bar_changed = next_model.as_ref().is_some_and(|update: &BarModel| {
                         model.as_deref().is_none_or(|current: &BarModel| {
-                            current.snapshot != update.snapshot || current.windows != update.windows
+                            current.snapshot != update.snapshot
+                                || current.windows != update.windows
+                                || current.config.bar != update.config.bar
                         })
                     });
                     let changed = next_model
@@ -593,30 +633,37 @@ pub(super) fn run(
                             let _ = actions.send(BarAction::OverlayVisibility(visible));
                         }
                     }
+                    let bar_enabled =
+                        show_bar && model.as_ref().is_some_and(|model| model.config.bar.enabled);
+                    let config = model
+                        .as_ref()
+                        .filter(|_| follow_config)
+                        .map_or(config, |model| BarConfig::from(&model.config.bar));
                     let now = Instant::now();
-                    if show_bar && config.show_clock && now >= next_clock_update {
+                    if bar_enabled && config.show_clock && now >= next_clock_update {
                         let (clock, delay) = local_time();
                         next_clock_update = now + delay;
                         bar_changed |= clock != readouts.clock;
                         readouts.clock = clock;
                     }
-                    if show_bar && config.show_stats && now >= next_stats_update {
+                    if bar_enabled && config.show_stats && now >= next_stats_update {
                         next_stats_update = now + Duration::from_secs(2);
                         let stats = sampler.sample();
                         bar_changed |= stats != readouts.stats;
                         readouts.stats = stats;
                     }
-                    if show_bar
-                        && bar_changed
+                    if !bar_enabled {
+                        bars.close(cx);
+                    } else if (bar_changed || native_changed)
                         && let Some(model) = &model
                     {
-                        sync_monitors(cx, &mut bars, model, &readouts, config, &actions, &icons)
-                            .await;
+                        bars.sync(cx, model, &readouts, config).await;
                     }
+                    native_changed = false;
                     let now = Instant::now();
                     let deadline = [
-                        (show_bar && config.show_clock).then_some(next_clock_update),
-                        (show_bar && config.show_stats).then_some(next_stats_update),
+                        (bar_enabled && config.show_clock).then_some(next_clock_update),
+                        (bar_enabled && config.show_stats).then_some(next_stats_update),
                         (overlay_visible || switcher.needs_tick()).then(|| {
                             now + Duration::from_millis(if switcher.needs_tick() {
                                 16
@@ -640,6 +687,10 @@ pub(super) fn run(
                         if let Poll::Ready(value) = pending.poll(cx) {
                             return Poll::Ready(value);
                         }
+                        if bars.wake.poll(cx).is_ready() {
+                            native_changed = true;
+                            return Poll::Ready(Ok(None));
+                        }
                         if tick
                             .as_mut()
                             .as_pin_mut()
@@ -655,6 +706,7 @@ pub(super) fn run(
                         Err(_) => break,
                     }
                 }
+                bars.close(cx);
                 cx.update(|cx| {
                     for handle in cx.windows() {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());

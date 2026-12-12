@@ -152,11 +152,11 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
         }
         None => startup::remember_good(&path),
     }
-    let with_bar = config.bar.enabled && !options.no_bar;
-    let bar = bar_link::bar_config(&config.bar);
+    let show_bar = !options.no_bar;
+    let bar = loom_bar::BarConfig::from(&config.bar);
     // A broken config falls back to defaults that cannot be saved to: no tour until it is fixed.
     let open_welcome = !config.welcome.done && notice_free;
-    let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path.clone()), !with_bar)?;
+    let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path.clone()), !show_bar)?;
     let restored = daemon.restoration();
     std::thread::Builder::new()
         .name("loomwm-shutdown".into())
@@ -164,10 +164,11 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
             if restored.recv().is_ok() {
                 // Only start the grace period once restoration has run on the WM thread.
                 std::thread::sleep(SHUTDOWN_GRACE);
+                loom_bar::shutdown_appbars();
                 std::process::exit(0);
             }
         })?;
-    run_bar(&daemon, bar, with_bar, open_welcome, path);
+    run_bar(&daemon, bar, show_bar, open_welcome, path);
     daemon.join()?;
     Ok(())
 }

@@ -6,6 +6,7 @@
 //! visible. Workspaces can instead use a Dwindle binary split tree. Neither
 //! layout talks to the OS.
 
+pub mod bar;
 pub mod command;
 mod dwindle;
 mod geometry;

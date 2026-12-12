@@ -7,7 +7,7 @@ use std::{
 };
 
 use loom_config::{Binding, Config};
-use loom_core::{Command, Snapshot, WindowId};
+use loom_core::{Command, MonitorId, Snapshot, WindowId};
 
 use crate::Result;
 
@@ -133,6 +133,19 @@ impl CommandSender {
         #[cfg(not(windows))]
         {
             let _ = capture;
+            Err(crate::Error::Unsupported)
+        }
+    }
+
+    /// Re-read the work area after the UI changes its AppBar registration.
+    pub fn set_appbar_position(&self, monitor: MonitorId, bottom: Option<i32>) -> Result<()> {
+        #[cfg(windows)]
+        return self
+            .inner
+            .post(platform::Request::AppBarPosition(monitor, bottom));
+        #[cfg(not(windows))]
+        {
+            let _ = (monitor, bottom);
             Err(crate::Error::Unsupported)
         }
     }

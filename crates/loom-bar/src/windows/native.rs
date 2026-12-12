@@ -1,4 +1,4 @@
-use gpui::{AsyncApp, Bounds, DisplayId, Render, WindowBounds, WindowHandle, point, px, size};
+use gpui::{AsyncApp, Bounds, Render, WindowBounds, WindowHandle, point, px, size};
 use loom_core::{MonitorSnapshot, Rect, WindowId};
 
 use crate::presentation::logical_bar_bounds;
@@ -10,7 +10,7 @@ use windows::{
                 DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
                 DwmSetWindowAttribute,
             },
-            Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
+            Gdi::HMONITOR,
         },
         System::{
             StationsAndDesktops::{
@@ -56,46 +56,6 @@ impl Drop for PerMonitorDpi {
             // SAFETY: The saved context was returned for the current UI thread.
             unsafe { SetThreadDpiAwarenessContext(self.0) };
         }
-    }
-}
-
-pub(super) struct BarPlacement {
-    pub rect: Rect,
-    pub display: DisplayId,
-    monitor: HMONITOR,
-}
-
-impl BarPlacement {
-    pub(super) fn new(monitor: &MonitorSnapshot, height: i32) -> Self {
-        // Both the daemon and GPUI Windows use the HMONITOR as their display ID.
-        let handle = HMONITOR(monitor.id.0 as usize as _);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        // The snapshot area has already reserved space for the bar; the native
-        // area excludes only shell appbars (e.g. the taskbar).
-        // SAFETY: info has the required size and remains writable during the call.
-        let area = if unsafe { GetMonitorInfoW(handle, &mut info).as_bool() } {
-            let shell = info.rcWork;
-            Rect::new(
-                shell.left,
-                shell.top,
-                shell.right - shell.left,
-                shell.bottom - shell.top,
-            )
-        } else {
-            monitor.work_area
-        };
-        Self {
-            rect: Rect::new(area.x, area.y, area.w, height.max(1)),
-            display: DisplayId::new(monitor.id.0),
-            monitor: handle,
-        }
-    }
-
-    pub(super) fn window_bounds(&self) -> WindowBounds {
-        logical_window_bounds(self.monitor, self.rect)
     }
 }
 

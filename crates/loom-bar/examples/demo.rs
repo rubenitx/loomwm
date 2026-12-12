@@ -108,6 +108,7 @@ fn main() {
                 Ok(
                     BarAction::OverlayVisibility(_)
                     | BarAction::CaptureKeys(_)
+                    | BarAction::AppBarPosition(_, _)
                     | BarAction::EditConfig(_),
                 ) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {

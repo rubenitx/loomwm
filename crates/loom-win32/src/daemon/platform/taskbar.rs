@@ -145,16 +145,17 @@ impl Taskbars {
     }
 
     fn hide_taskbar(&mut self) {
-        let current = app_bar_state(0);
+        let current = query_app_bar_state();
         self.original_state.get_or_insert(current);
         if current & ABS_AUTOHIDE == 0 {
-            app_bar_state(current | ABS_AUTOHIDE);
+            set_app_bar_state(current | ABS_AUTOHIDE);
         }
     }
 
     fn restore_auto_hide(&mut self) {
+        // A saved state of 0 (auto-hide off, the usual case) must be written back too.
         if let Some(original) = self.original_state.take() {
-            app_bar_state(original);
+            set_app_bar_state(original);
         }
     }
 }
@@ -165,18 +166,26 @@ impl Drop for Taskbars {
     }
 }
 
-/// With `state == 0` only queries; otherwise sets the state. Returns the state in effect.
-fn app_bar_state(state: u32) -> u32 {
-    let mut data = APPBARDATA {
+fn app_bar_data() -> APPBARDATA {
+    APPBARDATA {
         cbSize: size_of::<APPBARDATA>() as u32,
         ..Default::default()
-    };
-    if state == 0 {
-        return unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) } as u32;
     }
+}
+
+/// The taskbar's current auto-hide / always-on-top flags.
+fn query_app_bar_state() -> u32 {
+    let mut data = app_bar_data();
+    // SAFETY: `data` is a valid, sized APPBARDATA that lives for the call.
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) as u32 }
+}
+
+/// Writes the taskbar flags, including 0 (auto-hide off).
+fn set_app_bar_state(state: u32) {
+    let mut data = app_bar_data();
     data.lParam = LPARAM(state as isize);
+    // SAFETY: as above; ABM_SETSTATE reads lParam only.
     unsafe { SHAppBarMessage(ABM_SETSTATE, &mut data) };
-    state
 }
 
 fn load_set_attribute() -> Option<SetWindowCompositionAttribute> {

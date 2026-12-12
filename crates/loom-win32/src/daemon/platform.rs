@@ -2,6 +2,7 @@ mod events;
 mod focus;
 mod hotkeys;
 mod monitors;
+mod pipe;
 mod windows;
 
 use std::{
@@ -37,6 +38,7 @@ const WAKE_REQUESTS: u32 = WM_APP + 2;
 pub(super) enum Request {
     Command(Command),
     Focus(WindowId),
+    IpcCommand(Command, mpsc::Sender<()>),
 }
 
 pub(super) struct Handle {
@@ -48,20 +50,39 @@ pub(super) struct Handle {
 #[derive(Default)]
 struct Updates {
     latest: Option<Update>,
-    listeners: Vec<mpsc::Sender<Update>>,
+    listeners: Vec<Listener>,
     closed: bool,
+}
+
+enum Listener {
+    Local(mpsc::Sender<Update>),
+    Pipe(Arc<mpsc::SyncSender<Update>>),
+}
+
+impl Listener {
+    fn send(&self, update: &Update) -> bool {
+        match self {
+            Self::Local(sender) => sender.send(update.clone()).is_ok(),
+            Self::Pipe(sender) => sender.try_send(update.clone()).is_ok(),
+        }
+    }
+}
+
+impl Updates {
+    fn subscribe(&mut self, listener: Listener) {
+        if let Some(update) = &self.latest {
+            listener.send(update);
+        }
+        if !self.closed {
+            self.listeners.push(listener);
+        }
+    }
 }
 
 impl Handle {
     pub fn updates(&self) -> Receiver<Update> {
         let (send, receive) = mpsc::channel();
-        let mut updates = lock(&self.updates);
-        if let Some(update) = &updates.latest {
-            let _ = send.send(update.clone());
-        }
-        if !updates.closed {
-            updates.listeners.push(send);
-        }
+        lock(&self.updates).subscribe(Listener::Local(send));
         receive
     }
 
@@ -206,6 +227,14 @@ fn run(
     state.scan()?;
     state.sync_foreground();
     state.refresh(None, &channels);
+    let _pipe = pipe::Server::start(
+        Sender {
+            thread_id,
+            inbox: Arc::clone(&channels.inbox),
+        },
+        Arc::clone(&channels.updates),
+    )
+    .map_err(|error| os_error(format!("could not start IPC: {error}")))?;
     log::info!("window manager started");
     ready
         .send(thread_id)
@@ -438,6 +467,11 @@ impl State {
                 effects.focus
             }
             Request::Focus(id) => self.world.on_focus(id).then_some(id),
+            Request::IpcCommand(command, accepted) => {
+                let quit = self.request(Request::Command(command), channels);
+                let _ = accepted.send(());
+                return quit;
+            }
         };
         self.refresh(target, channels);
         false
@@ -498,9 +532,7 @@ impl State {
         };
         let mut updates = lock(&channels.updates);
         if updates.latest.as_ref() != Some(&update) {
-            updates
-                .listeners
-                .retain(|listener| listener.send(update.clone()).is_ok());
+            updates.listeners.retain(|listener| listener.send(&update));
             updates.latest = Some(update);
         }
     }

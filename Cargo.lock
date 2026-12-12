@@ -2537,6 +2537,17 @@ dependencies = [
  "log",
  "loom-config",
  "loom-core",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "loomc"
+version = "0.0.1"
+dependencies = [
+ "loom-win32",
+ "serde_json",
  "windows 0.62.2",
 ]
 

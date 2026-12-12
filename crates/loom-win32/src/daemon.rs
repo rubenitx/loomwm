@@ -12,7 +12,7 @@ mod decisions;
 #[cfg(windows)]
 mod platform;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WindowMeta {
     pub title: String,
     /// Full executable path, or an empty string if Windows denied access.

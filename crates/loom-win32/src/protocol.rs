@@ -1,0 +1,164 @@
+//! JSON request objects and response payloads shared by loomwm and loomc.
+
+use std::collections::HashMap;
+
+use loom_core::{Command, Snapshot, WindowId};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::daemon::{Update, WindowMeta};
+
+pub const PIPE_PATH: &str = r"\\.\pipe\loomwm";
+
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    Command(Command),
+    State,
+    Subscribe,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireRequest {
+    Command(String),
+    Query(String),
+    Subscribe(bool),
+}
+
+pub fn parse_request(line: &[u8]) -> Result<Request, String> {
+    let request =
+        serde_json::from_slice(line).map_err(|_| match serde_json::from_slice::<Value>(line) {
+            Ok(_) => "unknown request".into(),
+            Err(error) => format!("invalid JSON: {error}"),
+        })?;
+    match request {
+        WireRequest::Command(text) => text
+            .parse::<Command>()
+            .map(Request::Command)
+            .map_err(|error| error.to_string()),
+        WireRequest::Query(query) if query == "state" => Ok(Request::State),
+        WireRequest::Subscribe(true) => Ok(Request::Subscribe),
+        _ => Err("unknown request".into()),
+    }
+}
+
+pub fn ok() -> String {
+    r#"{"ok":true}"#.into()
+}
+
+pub fn error(message: &str) -> String {
+    #[derive(Serialize)]
+    struct Failure<'a> {
+        ok: bool,
+        error: &'a str,
+    }
+
+    serde_json::to_string(&Failure {
+        ok: false,
+        error: message,
+    })
+    .expect("error strings serialize to JSON")
+}
+
+pub fn state(update: &Update) -> String {
+    #[derive(Serialize)]
+    struct State<'a> {
+        ok: bool,
+        state: &'a Snapshot,
+        windows: &'a HashMap<WindowId, WindowMeta>,
+    }
+
+    serde_json::to_string(&State {
+        ok: true,
+        state: &update.snapshot,
+        windows: &update.windows,
+    })
+    .expect("snapshots and window metadata serialize to JSON")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::WindowMeta;
+    use loom_core::{Direction, Snapshot, WindowId};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn parses_each_request() {
+        assert_eq!(
+            parse_request(br#"{"command":"focus left"}"#),
+            Ok(Request::Command(Command::Focus(Direction::Left)))
+        );
+        assert_eq!(parse_request(br#"{"query":"state"}"#), Ok(Request::State));
+        assert_eq!(
+            parse_request(br#"{"subscribe":true}"#),
+            Ok(Request::Subscribe)
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_and_unknown_requests_and_reports_command_errors() {
+        assert!(
+            parse_request(br#"{"command":"#)
+                .unwrap_err()
+                .starts_with("invalid JSON:")
+        );
+        assert!(
+            parse_request(b"\xff")
+                .unwrap_err()
+                .starts_with("invalid JSON:")
+        );
+        for line in [
+            r#"{"query":"other"}"#,
+            r#"{"subscribe":false}"#,
+            r#"{"subscribe":1}"#,
+            r#"{"command":"quit","query":"state"}"#,
+            r#"{"command":"quit","command":"close"}"#,
+            r#"{"nope":true}"#,
+            "[]",
+        ] {
+            assert_eq!(
+                parse_request(line.as_bytes()),
+                Err("unknown request".into())
+            );
+        }
+        assert_eq!(
+            parse_request(br#"{"command":"focus sideways"}"#),
+            Err(r#"invalid command: "focus sideways""#.into())
+        );
+    }
+
+    #[test]
+    fn serializes_compact_response_objects() {
+        assert_eq!(ok(), r#"{"ok":true}"#);
+        assert_eq!(
+            error("bad\ncommand"),
+            r#"{"ok":false,"error":"bad\ncommand"}"#
+        );
+        let update = Update {
+            snapshot: Snapshot {
+                monitors: vec![],
+                workspaces: vec![],
+                focused_window: Some(WindowId(42)),
+            },
+            windows: [(
+                WindowId(42),
+                WindowMeta {
+                    title: "Editor\nDocument".into(),
+                    process_path: r"C:\editor.exe".into(),
+                },
+            )]
+            .into(),
+        };
+        let response = state(&update);
+        assert!(!response.contains('\n'));
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap(),
+            json!({
+                "ok": true,
+                "state": {"monitors": [], "workspaces": [], "focused_window": 42},
+                "windows": {"42": {"title": "Editor\nDocument", "process_path": r"C:\editor.exe"}}
+            })
+        );
+    }
+}

@@ -130,9 +130,12 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
         return dry_run(config.layout, out);
     }
     startup::init_log()?;
-    if let Some(notice) = notice {
-        log::error!("{notice}");
-        loom_win32::show_notice("loomwm: configuration error", &notice);
+    match notice {
+        Some(notice) => {
+            log::error!("{notice}");
+            loom_win32::show_notice("loomwm: configuration error", &notice);
+        }
+        None => startup::remember_good(&path),
     }
     let with_bar = config.bar.enabled && !options.no_bar;
     let bar = bar_link::bar_config(&config.bar);

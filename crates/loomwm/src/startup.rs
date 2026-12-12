@@ -46,14 +46,12 @@ fn load(path: PathBuf, dry_run: bool) -> Result<Loaded, Box<dyn std::error::Erro
         return Ok((Config::load(&path)?, path, None));
     }
     let current = Config::load(&path).map_err(|error| error.to_string());
-    if current.is_ok() {
-        remember_good(&path);
-    }
     let resolved = resolve(&path, current, || Config::load(last_good_path(&path)).ok());
     Ok((resolved.config, path, resolved.notice))
 }
 
-fn remember_good(path: &Path) {
+/// Keeps a copy of a config that loaded, for the fallback. Call after `init_log`.
+pub fn remember_good(path: &Path) {
     if let Err(error) = fs::copy(path, last_good_path(path)) {
         log::warn!("could not keep a copy of the working configuration: {error}");
     }

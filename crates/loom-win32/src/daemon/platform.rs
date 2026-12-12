@@ -22,8 +22,8 @@ use std::{
 };
 
 use ::windows::Win32::{
-    Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM},
-    System::Threading::{CreateMutexW, GetCurrentThreadId},
+    Foundation::{CloseHandle, HANDLE, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM},
+    System::Threading::{CreateMutexW, GetCurrentThreadId, ReleaseMutex, WaitForSingleObject},
     UI::WindowsAndMessaging::{
         DispatchMessageW, GetMessageW, KillTimer, MSG, PM_NOREMOVE, PeekMessageW,
         PostThreadMessageW, SetTimer, TranslateMessage, WM_APP, WM_HOTKEY, WM_TIMER,
@@ -192,16 +192,16 @@ struct Instance(HANDLE);
 
 impl Instance {
     fn acquire() -> Result<Self> {
-        // SAFETY: the mutex name is a static UTF-16 string; GetLastError immediately follows creation.
+        // Ownership, not existence, decides: a daemon that died (or is stuck tearing down) leaves
+        // the mutex unowned or abandoned, and must not block a new start.
+        // SAFETY: the mutex name is a static UTF-16 string and the handle is owned by `Self`.
         unsafe {
             let handle = CreateMutexW(None, false, w!("Local\\loomwm-daemon"))
                 .map_err(|err| os_error(err.to_string()))?;
-            let exists = GetLastError() == ERROR_ALREADY_EXISTS;
             let instance = Self(handle);
-            if exists {
-                Err(os_error("another loomwm daemon is already running"))
-            } else {
-                Ok(instance)
+            match WaitForSingleObject(handle, 0) {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(instance),
+                _ => Err(os_error("another loomwm daemon is already running")),
             }
         }
     }
@@ -209,8 +209,11 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        // SAFETY: the instance owns this handle and closes it once.
-        let _ = unsafe { CloseHandle(self.0) };
+        // SAFETY: the instance owns this handle (and the mutex, taken on this thread) and closes it once.
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
     }
 }
 

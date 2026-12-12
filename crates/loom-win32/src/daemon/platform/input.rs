@@ -8,6 +8,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
     sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError, mpsc},
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use ::windows::Win32::{
@@ -34,6 +35,7 @@ use loom_core::Command;
 use super::{
     super::input::{Axis, Engine, Target},
     os_error,
+    threads::join_until,
 };
 use crate::Result;
 
@@ -107,11 +109,18 @@ impl Drop for InputLayer {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
             // SAFETY: the thread id belongs to the hook thread started by `start`.
-            let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-            let _ = thread.join();
+            if let Err(error) =
+                unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }
+                && !thread.is_finished()
+            {
+                log::warn!("could not stop the input hook thread: {error}");
+            }
+            join_until(
+                thread,
+                Instant::now() + Duration::from_millis(250),
+                "input hook",
+            );
         }
-        release_held(false);
-        *shared() = None;
     }
 }
 
@@ -201,22 +210,21 @@ impl Drop for Hooks {
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
         // Unhooked first, so no new key can be remapped while the held ones are released.
-        release_held(false);
+        let released = shared()
+            .take()
+            .map(|mut shared| shared.engine.release_all())
+            .unwrap_or_default();
+        inject_releases(&released);
     }
 }
 
-/// Release every remapped key that is down. With `only_if_free`, give up instead of waiting
-/// for the lock (a panic may have happened while a callback held it).
-fn release_held(only_if_free: bool) {
+/// A panic may have happened while a callback held the lock, so never wait for it.
+fn release_held_after_panic() {
     let released = {
-        let mut guard = if only_if_free {
-            match SHARED.try_lock() {
-                Ok(guard) => guard,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
-            }
-        } else {
-            shared()
+        let mut guard = match SHARED.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
         };
         guard
             .as_mut()
@@ -232,7 +240,7 @@ fn install_panic_release() {
     ONCE.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            release_held(true);
+            release_held_after_panic();
             previous(info);
         }));
     });

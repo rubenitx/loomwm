@@ -15,7 +15,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, hash_map::Entry},
     rc::Rc,
-    sync::mpsc::{Receiver, Sender, TryRecvError},
+    sync::mpsc::{Receiver, Sender},
     time::{Duration, Instant},
 };
 
@@ -31,6 +31,7 @@ use crate::{
     BarAction, BarConfig, BarModel, UiOptions,
     presentation::{Chip, Icon, chips, focused_app, rgb24},
     stats::{Battery, format_percent},
+    updates::poll_updates,
 };
 use clock::local_time;
 use edit::{EditSink, Target};
@@ -493,14 +494,27 @@ pub(super) fn run(
         activate_window,
         config_path,
         edit_results,
+        mut on_quit,
     } = options;
     let _dpi = PerMonitorDpi::enter();
     gpui_platform::application()
         .with_assets(crate::ui::icons::IconAssets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
+            if on_quit.is_some() {
+                cx.on_app_quit(move |_| {
+                    if let Some(notify) = on_quit.take() {
+                        notify();
+                    }
+                    std::future::ready(())
+                })
+                .detach();
+            }
+            // Receiving updates must not depend on rendering or opening a native window.
+            let pending = Rc::new(RefCell::new(None));
+            let next_model = pending.clone();
             let timer = cx.background_executor().clone();
-            cx.spawn(async move |cx| {
+            let render = cx.spawn(async move |cx| {
                 let mut bars = HashMap::new();
                 let mut model = None;
                 let mut readouts = Readouts::default();
@@ -522,20 +536,10 @@ pub(super) fn run(
                 let mut capturing = false;
                 let mut overlay_visible = false;
                 loop {
-                    let mut changed = false;
-                    // Bound each drain so continuous updates cannot starve the UI.
-                    for _ in 0..128 {
-                        match updates.try_recv() {
-                            Ok(update) => {
-                                model = Some(Rc::new(update));
-                                changed = true;
-                            }
-                            Err(TryRecvError::Empty) => break,
-                            Err(TryRecvError::Disconnected) => {
-                                cx.update(|cx| cx.quit());
-                                return;
-                            }
-                        }
+                    let update = next_model.borrow_mut().take();
+                    let mut changed = update.is_some();
+                    if let Some(update) = update {
+                        model = Some(Rc::new(update));
                     }
                     if let Some(results) = &edit_results {
                         while let Ok(outcome) = results.try_recv() {
@@ -595,6 +599,27 @@ pub(super) fn run(
                         }))
                         .await;
                 }
+            });
+            let timer = cx.background_executor().clone();
+            cx.spawn(async move |cx| {
+                loop {
+                    match poll_updates(&updates) {
+                        Ok(Some(update)) => *pending.borrow_mut() = Some(update),
+                        Ok(None) => {}
+                        Err(_) => break,
+                    }
+                    timer.timer(Duration::from_millis(16)).await;
+                }
+                drop(render);
+                cx.update(|cx| {
+                    for handle in cx.windows() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                });
+                // Keep pumping native messages so GPUI's deferred HWND destruction runs
+                // on the owning thread before ending its message loop.
+                timer.timer(Duration::from_millis(40)).await;
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });

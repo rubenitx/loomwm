@@ -15,9 +15,13 @@ pub(super) struct Hotkeys {
 }
 
 impl Hotkeys {
-    pub fn replace(&mut self, bindings: &[Binding]) {
+    pub fn replace(&mut self, bindings: &[Binding], capturing: bool) {
         self.clear();
         for binding in bindings {
+            // Quit is a safety shortcut even during welcome practice or rebinding.
+            if capturing && binding.command != Command::Quit {
+                continue;
+            }
             if self.next_id >= 0xbfff {
                 self.next_id = 0;
             }

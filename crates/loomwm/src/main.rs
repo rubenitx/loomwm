@@ -129,6 +129,9 @@ fn dry_run(
 }
 
 #[cfg(windows)]
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(windows)]
 fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let (config, path, notice) = startup::config(options.config, options.dry_run)?;
     if options.dry_run {
@@ -148,8 +151,17 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
     // A broken config falls back to defaults that cannot be saved to: no tour until it is fixed.
     let open_welcome = !config.welcome.done && notice_free;
     let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path.clone()), !with_bar)?;
+    let restored = daemon.restoration();
+    std::thread::Builder::new()
+        .name("loomwm-shutdown".into())
+        .spawn(move || {
+            if restored.recv().is_ok() {
+                // Only start the grace period once restoration has run on the WM thread.
+                std::thread::sleep(SHUTDOWN_GRACE);
+                std::process::exit(0);
+            }
+        })?;
     run_bar(&daemon, bar, with_bar, open_welcome, path);
-    log::info!("UI closed; the window manager keeps running until it is told to quit");
     daemon.join()?;
     Ok(())
 }
@@ -170,6 +182,7 @@ fn run_bar(
 
     let (model_tx, model_rx) = mpsc::channel();
     let updates = daemon.updates();
+    // Only the forwarder owns model_tx; UI actions and edit results cannot keep it alive.
     thread::spawn(move || {
         for update in updates {
             if model_tx.send(bar_link::bar_model(update)).is_err() {
@@ -182,8 +195,14 @@ fn run_bar(
     let (edit_tx, edit_rx) = mpsc::channel();
     let commands = daemon.sender();
     let edited_path = config_path.clone();
+    let restored = daemon.restoration();
     thread::spawn(move || {
-        for action in action_rx {
+        while let Err(mpsc::TryRecvError::Empty) = restored.try_recv() {
+            let action = match action_rx.recv_timeout(std::time::Duration::from_millis(40)) {
+                Ok(action) => action,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
             if let BarAction::EditConfig(edit) = &action {
                 // Validated and written here; the daemon then reloads the file it just read.
                 let outcome = bar_link::apply_edit(&edited_path, edit);
@@ -203,12 +222,23 @@ fn run_bar(
         let _ = commands.set_overlay_visible(false);
     });
 
+    let commands = daemon.sender();
+    let restored = daemon.restoration();
+    let finished = daemon.shutdown_completion();
     let options = loom_bar::UiOptions {
         show_bar,
         open_welcome,
         activate_window: Some(loom_win32::activate_own_window),
         config_path: Some(config_path),
         edit_results: Some(edit_rx),
+        on_quit: Some(Box::new(move || {
+            // GPUI can exit the process from its WM_ENDSESSION handler. Request restoration
+            // ourselves rather than relying on Windows delivering the broadcast to the WM first.
+            if restored.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                let _ = commands.send(loom_core::Command::Quit);
+                let _ = finished.recv_timeout(SHUTDOWN_GRACE);
+            }
+        })),
     };
     loom_bar::run_with_options(config, options, model_rx, action_tx);
 }

@@ -91,14 +91,6 @@ thread_local! {
     static ORIGINALS: RefCell<HashMap<WindowId, Tracked>> = RefCell::default();
 }
 
-pub(super) struct RestoreOnExit;
-
-impl Drop for RestoreOnExit {
-    fn drop(&mut self) {
-        restore_all();
-    }
-}
-
 /// Set once every managed window has been put back on screen.
 pub(super) static RESTORED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);

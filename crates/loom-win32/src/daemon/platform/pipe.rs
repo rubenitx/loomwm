@@ -37,7 +37,7 @@ use windows::{
     core::{PCWSTR, PWSTR},
 };
 
-use super::{Listener, Request, Sender, Updates, lock};
+use super::{Listener, Request, Sender, Updates, lock, threads::join_until};
 use crate::protocol::{self, PIPE_PATH, Request as IpcRequest};
 
 const POLL: Duration = Duration::from_millis(25);
@@ -45,6 +45,8 @@ const MAX_CLIENTS: usize = 32;
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_PENDING_UPDATES: usize = 32;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const CLIENT_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
+const SERVER_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub(super) struct Server {
     stopping: Arc<AtomicBool>,
@@ -93,7 +95,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            join_until(worker, Instant::now() + SERVER_JOIN_TIMEOUT, "IPC listener");
         }
     }
 }
@@ -199,7 +201,9 @@ fn accept(
 ) {
     let mut clients: Vec<JoinHandle<()>> = Vec::new();
     while !stopping.load(Ordering::Acquire) {
-        clients.retain(|client| !client.is_finished());
+        for client in clients.extract_if(.., |client| client.is_finished()) {
+            let _ = client.join();
+        }
         if clients.len() == MAX_CLIENTS {
             thread::sleep(POLL);
             continue;
@@ -230,8 +234,11 @@ fn accept(
         }
     }
     drop(pipe);
+    // PIPE_NOWAIT avoids waiting for a peer; acknowledgment and subscription waits
+    // poll the stop flag. Share one deadline across all clients.
+    let deadline = Instant::now() + CLIENT_JOIN_TIMEOUT;
     for client in clients {
-        let _ = client.join();
+        join_until(client, deadline, "IPC client");
     }
 }
 

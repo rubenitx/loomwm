@@ -25,6 +25,8 @@ mod stats;
 mod switcher;
 #[cfg(any(windows, test))]
 mod ui;
+#[cfg(any(windows, test))]
+mod updates;
 #[cfg(windows)]
 mod windows;
 
@@ -99,7 +101,7 @@ pub enum BarAction {
     FocusWindow(WindowId),
     Run(Command),
     OverlayVisibility(bool),
-    /// While `true`, global hotkeys are released so the UI can read shortcut chords.
+    /// While `true`, release non-quit global hotkeys so the UI can read shortcut chords.
     CaptureKeys(bool),
     /// Change the configuration file. The window manager validates and writes it, reloads, and
     /// answers on [`UiOptions::edit_results`], one outcome per edit in the order sent.
@@ -121,6 +123,8 @@ pub struct UiOptions {
     pub config_path: Option<PathBuf>,
     /// Answers to [`BarAction::EditConfig`].
     pub edit_results: Option<Receiver<EditOutcome>>,
+    /// Notify the host before GPUI tears down, including on Windows session end.
+    pub on_quit: Option<Box<dyn FnOnce()>>,
 }
 
 impl Default for UiOptions {
@@ -131,6 +135,7 @@ impl Default for UiOptions {
             activate_window: None,
             config_path: None,
             edit_results: None,
+            on_quit: None,
         }
     }
 }

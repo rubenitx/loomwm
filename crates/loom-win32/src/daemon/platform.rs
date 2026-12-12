@@ -6,6 +6,7 @@ mod input;
 mod monitors;
 mod pipe;
 mod taskbar;
+mod threads;
 mod windows;
 
 use std::{
@@ -36,6 +37,7 @@ use loom_core::{Command, FloatingMode, MonitorInfo, Step, WindowId, World};
 use super::{
     Update, WindowMeta,
     decisions::{Adoption, FocusHistory, QuakeLaunch, border_color, dim_target, window_adoption},
+    shutdown::Completion,
 };
 use crate::{Error, Result};
 use events::{Event, WAKE_EVENTS};
@@ -61,6 +63,8 @@ struct Updates {
     latest: Option<Update>,
     listeners: Vec<Listener>,
     closed: bool,
+    restoration: Completion,
+    finished: Completion,
 }
 
 enum Listener {
@@ -93,6 +97,14 @@ impl Handle {
         let (send, receive) = mpsc::channel();
         lock(&self.updates).subscribe(Listener::Local(send));
         receive
+    }
+
+    pub fn restoration(&self) -> Receiver<()> {
+        lock(&self.updates).restoration.subscribe()
+    }
+
+    pub fn shutdown_completion(&self) -> Receiver<()> {
+        lock(&self.updates).finished.subscribe()
     }
 
     pub fn sender(&self) -> Sender {
@@ -150,12 +162,40 @@ struct Channels {
     updates: Arc<Mutex<Updates>>,
 }
 
-impl Drop for Channels {
-    fn drop(&mut self) {
-        lock(&self.inbox).take();
+impl Channels {
+    fn close_updates(&self, restored: bool) {
         let mut updates = lock(&self.updates);
         updates.closed = true;
         updates.listeners.clear();
+        if restored {
+            updates.restoration.complete();
+        }
+    }
+}
+
+impl Drop for Channels {
+    fn drop(&mut self) {
+        lock(&self.inbox).take();
+        self.close_updates(false);
+    }
+}
+
+// Runs on the WM thread, before destructors that wait for other threads.
+struct RestoreOnExit<'a>(&'a Channels);
+
+impl Drop for RestoreOnExit<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.inbox).take();
+        windows::restore_all();
+        self.0.close_updates(true);
+    }
+}
+
+struct SignalFinished(Arc<Mutex<Updates>>);
+
+impl Drop for SignalFinished {
+    fn drop(&mut self) {
+        lock(&self.0).finished.complete();
     }
 }
 
@@ -168,9 +208,13 @@ pub(super) fn spawn(config: Config, reload_path: Option<PathBuf>, no_bar: bool) 
     };
     let (ready, started) = mpsc::sync_channel(0);
 
+    let finished = Arc::clone(&updates);
     let thread = thread::Builder::new()
         .name("loomwm".into())
-        .spawn(move || run(config, reload_path, no_bar, channels, ready))
+        .spawn(move || {
+            let _finished = SignalFinished(finished);
+            run(config, reload_path, no_bar, channels, ready)
+        })
         .map_err(|error| os_error(error.to_string()))?;
 
     match started.recv() {
@@ -238,7 +282,6 @@ fn run(
     let _window = events::NotificationWindow::create()?;
     let _console = events::ConsoleHandler::install(thread_id)?;
     let _hooks = events::Hooks::install()?;
-    let _restore = windows::RestoreOnExit;
     let commands = Sender {
         thread_id,
         inbox: Arc::clone(&channels.inbox),
@@ -246,12 +289,16 @@ fn run(
     let mut state = State::new(config, reload_path, no_bar, move |command| {
         let _ = commands.post(Request::Command(command));
     })?;
+    // Declare the pipe before the restore guard so even error and panic paths
+    // restore windows and notify the UI before waiting on pipe/input teardown.
+    let _pipe;
+    let _restore = RestoreOnExit(&channels);
     let mut animation_timer = AnimationTimer::default();
     state.scan()?;
     state.sync_foreground();
     state.refresh(None, &channels);
     animation_timer.sync();
-    let _pipe = pipe::Server::start(
+    _pipe = pipe::Server::start(
         Sender {
             thread_id,
             inbox: Arc::clone(&channels.inbox),
@@ -518,10 +565,7 @@ impl State {
                 })
             })
             .flatten();
-        // While a UI reads chords the hotkeys stay released; leaving capture re-registers them.
-        if !self.capturing_keys {
-            self.hotkeys.replace(&self.bindings);
-        }
+        self.hotkeys.replace(&self.bindings, self.capturing_keys);
     }
 
     fn reserve_bar(&mut self) {
@@ -809,8 +853,7 @@ impl State {
             Request::CaptureKeys(capture) => {
                 if self.capturing_keys != capture {
                     self.capturing_keys = capture;
-                    let active: &[Binding] = if capture { &[] } else { &self.bindings };
-                    self.hotkeys.replace(active);
+                    self.hotkeys.replace(&self.bindings, capture);
                 }
                 None
             }

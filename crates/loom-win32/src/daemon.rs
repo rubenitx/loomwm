@@ -19,6 +19,8 @@ mod decisions;
 mod input;
 #[cfg(windows)]
 pub(crate) mod platform;
+#[cfg(any(windows, test))]
+mod shutdown;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WindowMeta {
@@ -56,6 +58,22 @@ impl DaemonHandle {
     pub fn updates(&self) -> Receiver<Update> {
         #[cfg(windows)]
         return self.inner.updates();
+        #[cfg(not(windows))]
+        std::sync::mpsc::channel().1
+    }
+
+    /// Receive one notification after managed windows are restored, even if shutdown already began.
+    pub fn restoration(&self) -> Receiver<()> {
+        #[cfg(windows)]
+        return self.inner.restoration();
+        #[cfg(not(windows))]
+        std::sync::mpsc::channel().1
+    }
+
+    /// Receive one notification after teardown has released the WM thread's resources.
+    pub fn shutdown_completion(&self) -> Receiver<()> {
+        #[cfg(windows)]
+        return self.inner.shutdown_completion();
         #[cfg(not(windows))]
         std::sync::mpsc::channel().1
     }
@@ -107,7 +125,7 @@ impl CommandSender {
         }
     }
 
-    /// While `true` the global hotkeys are released, so a UI can read shortcut chords
+    /// While `true` non-quit global hotkeys are released, so a UI can read shortcut chords
     /// (practice and rebinding) instead of the daemon consuming them.
     pub fn set_key_capture(&self, capture: bool) -> Result<()> {
         #[cfg(windows)]

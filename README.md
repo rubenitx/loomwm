@@ -1,73 +1,187 @@
-# loomwm
+<p align="center">
+  <img src="assets/logo.png" width="128" alt="loomwm logo">
+</p>
 
-**A scrolling tiling window manager for Windows, written in Rust with a GPUI-rendered shell.**
+<h1 align="center">loomwm</h1>
 
-loomwm brings the niri / OmniWM way of working to Windows: windows live in **columns on an
-infinite horizontal strip**, and your monitor is a viewport that scrolls over it. Opening a
-window never squeezes the others; it just adds a column to the right.
+<p align="center">
+  <strong>A scrolling tiling window manager for Windows, with a GPU-rendered workspace bar.</strong><br>
+  The niri / OmniWM way of working, native on Windows. Written in Rust with GPUI.
+</p>
 
-> **Status: pre-alpha.** The daemon tiles windows and registers global hotkeys. The bar is not
-> wired into the daemon yet. Do not use it as your daily driver.
+---
 
-## Why
+loomwm puts your windows in **columns on an infinite horizontal strip**. Your monitor is a
+viewport that scrolls over the strip, so opening a window never squeezes the others: it just
+adds a column to the right. Workspaces, a modern workspace bar with real application icons,
+keyboard-first control and a CLI come in one tool, instead of stitching a tiler, a bar and
+AutoHotkey together.
 
-| | GlazeWM | komorebi | OmniWM (macOS) | **loomwm** |
-| --- | --- | --- | --- | --- |
-| Platform | Windows | Windows | macOS only | Windows |
-| Model | i3 tree | BSP + basic scrolling | niri columns + Dwindle BSP | niri columns first, Dwindle later |
-| Bar | Zebar (web stack) | komorebi-bar (egui) | built-in | **built-in, GPUI (GPU)** |
-| Command palette | no | no | yes | planned |
+> **Status: pre-alpha.** Usable for testing. Expect rough edges and breaking config changes.
+> loomwm always puts every window back on screen when it exits (quit hotkey, Ctrl+C, closing
+> its console, logoff or a crash).
 
-The goal is one coherent tool (window manager, bar, palette, IPC) instead of stitching
-GlazeWM, Zebar and AutoHotkey together.
+## Features
+
+- **Scrolling columns** (niri style): column width presets ⅓ · ½ · ⅔, full-width and
+  fullscreen toggles, centring, stacking windows inside a column, moving columns around.
+- **Workspaces per monitor**: 1–9 by default, back-and-forth, next/previous, move windows
+  between workspaces and monitors. Hidden workspaces are parked off-screen, so taskbar and
+  Alt+Tab keep working (selecting a parked window brings its workspace back).
+- **Workspace bar** rendered with GPUI on the GPU: floating islands with the focused window,
+  one chip per workspace with the **icons of its applications**, and a clock. Click a chip to
+  switch, click an icon to focus that window.
+- **Focus border** in the accent colour on the active window (Windows 11).
+- **TOML config** (reload with `Alt+Shift+R`), OmniWM-style default shortcuts and window rules.
+- **IPC + `loomc`**: drive everything from scripts, or subscribe to state changes as JSON.
+
+## Install
+
+Download the `loomwm-windows-x64` artifact from the latest
+[CI run](https://github.com/rubenitx/loomwm/actions/workflows/ci.yml) (it contains `loomwm.exe`
+and `loomc.exe`), or build from source:
+
+```powershell
+git clone https://github.com/rubenitx/loomwm
+cd loomwm
+cargo build --release          # needs Rust (MSVC) and the Windows SDK
+.\target\release\loomwm.exe
+```
+
+Run `loomwm --dry-run` first to print the layout it would apply without moving anything.
+
+| Flag | Meaning |
+| --- | --- |
+| `--config <path>` | Config file (default `%APPDATA%\loomwm\config.toml`, created on first run). |
+| `--no-bar` | Run the window manager without the workspace bar. |
+| `--dry-run` | Print the one-shot layout plan and exit. |
+| `--version`, `--help` | Version and usage. |
+
+Logs go to `%LOCALAPPDATA%\loomwm\loomwm.log`.
+
+## Default shortcuts
+
+`Alt` plays the role of OmniWM's Option key. Every binding can be changed in the config.
+
+| Keys | Action |
+| --- | --- |
+| `Alt+1…9` | Switch to workspace N |
+| `Alt+Shift+1…9` | Move the focused window to workspace N |
+| `Alt+←/→/↑/↓` | Focus left / right / up / down |
+| `Alt+Shift+←/→/↑/↓` | Move the window (into or out of neighbouring columns, or within its column) |
+| `Alt+Home` / `Alt+End` | Focus the first / last column |
+| `Ctrl+Alt+1…9` | Focus column N |
+| `Ctrl+Alt+Shift+←/→` | Move the column left / right |
+| `Ctrl+Alt+Home` / `Ctrl+Alt+End` | Move the column to the start / end |
+| `Alt+.` / `Alt+,` | Cycle column width through the presets |
+| `Alt+-` / `Alt+=` | Shrink / grow the column by 5 % |
+| `Alt+Shift+F` | Toggle full-width column |
+| `Alt+Enter` | Toggle fullscreen |
+| `Alt+Shift+B` | Balance column widths |
+| `Alt+C` | Centre the focused column |
+| `Ctrl+Alt+Tab` | Back to the previous workspace |
+| `Ctrl+Alt+Shift+↑/↓` | Move the window to the previous / next workspace |
+| `Ctrl+Win+Tab` | Focus the next monitor |
+| `Alt+Shift+Q` | Close the focused window |
+| `Alt+Shift+R` | Reload the config |
+| `Alt+Shift+E` | Quit loomwm (windows are restored) |
+
+## Configuration
+
+The first run writes a documented default file to `%APPDATA%\loomwm\config.toml`
+([source](crates/loom-config/default.toml)). The main sections:
+
+```toml
+[layout]
+gap = 16                      # pixels around and between windows
+default_width = 0.5           # new column width, as a fraction of the screen
+width_presets = [0.3333333333, 0.5, 0.6666666667]
+single_window_fill = true     # a lone window fills the screen
+center = "never"              # "never", "always" or "on-overflow"
+
+[bar]
+enabled = true
+height = 32
+background_opacity = 0.85
+accent = "#17fff9"
+show_clock = true
+show_focused_title = true
+
+[[workspaces]]
+name = "1"
+# monitor = 1                 # optional, zero-based (0 = primary)
+
+[[rules]]                     # case-insensitive substrings; all given fields must match
+match_process = "spotify.exe"
+workspace = "9"
+
+[keybindings]
+"alt+1" = "workspace 1"
+"alt+shift+e" = "quit"
+```
+
+Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down`,
+`move left|right|up|down`, `focus-first`, `focus-last`, `focus-column <n>`,
+`move-column left|right|first|last`, `workspace <name>|next|prev|back`,
+`move-to-workspace <name>|next|prev`, `focus-monitor next|prev`, `move-to-monitor next|prev`,
+`cycle-width next|prev`, `set-width <0.1-1.0>`, `resize <±fraction>`, `toggle-full-width`,
+`toggle-fullscreen`, `balance`, `center`, `close`, `reload`, `quit`,
+`exec <command line>`.
+
+## Scripting with `loomc`
+
+```powershell
+loomc workspace 3        # run any command
+loomc state              # current monitors, workspaces, columns and windows as JSON
+loomc subscribe          # one JSON line per change, until you stop it
+```
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 loomwm not running. The named-pipe protocol is
+documented in [crates/loomc/README.md](crates/loomc/README.md).
 
 ## Architecture
 
 ```
 crates/
-├── loom-core   pure layout engine (strip, columns, viewport). No OS code, fully unit-tested.
-├── loom-win32  Win32 backend: discover HWNDs, read the work area, move windows.
-├── loomwm      the window manager binary (wires core + backend).
-└── loom-bar    status bar rendered with GPUI (Zed's GPU UI framework).
+├── loom-core    layout engine: strip, columns, workspaces, monitors, commands. No OS code.
+├── loom-config  TOML config, hotkey parser, window rules.
+├── loom-win32   Win32 daemon: event hooks, hotkeys, placement, parking, IPC server.
+├── loom-bar     workspace bar rendered with GPUI (Zed's GPU UI framework).
+├── loomwm       the executable: daemon thread + bar on the main thread.
+└── loomc        command-line client for the IPC pipe.
 ```
 
-Design rules:
-
-- **The engine never touches the OS.** Every layout rule is a unit test in `loom-core`.
-- **GPUI draws, Win32 manages.** GPUI renders the bar, overlays and palette; window
-  management goes through the Win32 API directly.
-- **Clean-room.** OmniWM (GPL-2.0, Swift) inspires the behaviour; no code is copied.
-
-## Try it (Windows)
-
-Requirements: Rust stable (MSVC toolchain) and the Visual Studio C++ build tools with a Windows SDK.
-
-```powershell
-git clone https://github.com/rubenitx/loomwm
-cd loomwm
-cargo run -p loomwm -- --no-bar   # starts the daemon without reserving bar space
-cargo run -p loomwm -- --dry-run  # prints a one-shot layout without moving windows
-```
-
-Use `--config <path>` to override `%APPDATA%\loomwm\config.toml`, or `--help` to list options.
-Quit with Alt+Shift+E or Ctrl+C to restore managed windows. Logs are written to
-`%LOCALAPPDATA%\loomwm\loomwm.log`.
-
-Prebuilt binaries for every push are attached to the CI run as the `loomwm-windows-x64` artifact.
+- **The engine never touches the OS**: every layout rule is a unit test in `loom-core`.
+- **GPUI draws, Win32 manages**: GPUI renders the bar; windows are managed through the Win32 API.
+- **Clean-room**: OmniWM (GPL-2.0) inspires the behaviour; no code is copied.
 
 ## Roadmap
 
-- [x] **M0** Layout engine (columns, focus, move, consume/expel, viewport scroll), one-shot tiling, bar window.
-- [ ] **M1** Daemon: `SetWinEventHook` for window open/close/focus, global hotkeys, live re-layout.
-- [ ] **M2** Workspaces per monitor, multi-monitor, hide off-screen columns (cloaking).
-- [ ] **M3** Config file (TOML) with hot reload, window rules.
-- [ ] **M4** IPC + `loomc` CLI; bar shows workspaces, columns and focused window.
-- [ ] **M5** Smooth scroll animations, command palette (GPUI), Dwindle BSP layout.
+- [x] Scrolling layout engine, workspaces per monitor, multi-monitor
+- [x] Live daemon: event hooks, global hotkeys, off-screen parking, safe restore
+- [x] TOML config with reload (hotkey) and window rules
+- [x] GPUI workspace bar with application icons
+- [x] IPC and `loomc`
+- [ ] Smooth scroll animations
+- [ ] Command palette and window switcher (GPUI)
+- [ ] Overview of all workspaces
+- [ ] Dwindle (BSP) layout per workspace
 
 ## Contributing
 
-Issues and PRs are welcome. Run `cargo fmt`, `cargo clippy --workspace --all-targets` and
-`cargo test --workspace` before opening a PR. Layout behaviour changes need a test in `loom-core`.
+Issues and PRs are welcome. Before opening a PR run:
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace
+```
+
+Layout behaviour changes need a test in `loom-core`. The Win32 code can be linted from Linux
+with [`cargo-xwin`](https://github.com/rust-cross/cargo-xwin):
+`cargo xwin clippy --workspace --target x86_64-pc-windows-msvc` (needs `llvm-rc` and
+`clang-cl` on `PATH`). Release builds from Linux also need GPUI's precompiled shaders: point
+`GPUI_SHADERS_DIR` at the `gpui-shaders` artifact of a Windows CI run.
 
 ## License
 

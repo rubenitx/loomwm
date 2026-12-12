@@ -1,6 +1,6 @@
 //! Workspace bar with a channel-based API independent of the window manager thread.
 
-use loom_config::Binding;
+use loom_config::{Binding, Config, ConfigEdit};
 use loom_core::{Command, Snapshot, WindowId};
 use std::{
     collections::HashMap,
@@ -23,6 +23,8 @@ mod presentation;
 mod stats;
 #[cfg(any(windows, test))]
 mod switcher;
+#[cfg(any(windows, test))]
+mod ui;
 #[cfg(windows)]
 mod windows;
 
@@ -68,6 +70,11 @@ pub struct BarModel {
     pub palette_requests: u64,
     /// Cumulative Overview toggle requests.
     pub overview_requests: u64,
+    /// Cumulative requests to open the welcome tour and the settings window.
+    pub welcome_requests: u64,
+    pub settings_requests: u64,
+    /// The live configuration the settings window shows.
+    pub config: Arc<Config>,
     /// Cumulative next and previous switcher requests, respectively.
     pub switcher_requests: [u64; 2],
     /// Switcher candidates in most-recently-focused order.
@@ -92,6 +99,37 @@ pub enum BarAction {
     FocusWindow(WindowId),
     Run(Command),
     OverlayVisibility(bool),
+    /// While `true`, global hotkeys are released so the UI can read shortcut chords.
+    CaptureKeys(bool),
+    /// Change the configuration file. The window manager validates and writes it, reloads, and
+    /// answers on [`UiOptions::edit_results`], one outcome per edit in the order sent.
+    EditConfig(ConfigEdit),
+}
+
+/// The result of one [`BarAction::EditConfig`]: `Err` carries the message to show the user.
+pub type EditOutcome = Result<(), String>;
+
+/// How the welcome tour and settings window talk to the host.
+pub struct UiOptions {
+    /// Open the workspace bar windows (the palette and overlays work either way).
+    pub show_bar: bool,
+    /// Open the welcome tour as soon as the first update arrives.
+    pub open_welcome: bool,
+    /// Where the configuration lives, for "Open config file".
+    pub config_path: Option<PathBuf>,
+    /// Answers to [`BarAction::EditConfig`].
+    pub edit_results: Option<Receiver<EditOutcome>>,
+}
+
+impl Default for UiOptions {
+    fn default() -> Self {
+        Self {
+            show_bar: true,
+            open_welcome: false,
+            config_path: None,
+            edit_results: None,
+        }
+    }
 }
 
 /// Runs the Windows GPUI event loop on this thread until the update channel closes.
@@ -107,8 +145,22 @@ pub fn run_with_bar_visibility(
     updates: Receiver<BarModel>,
     actions: Sender<BarAction>,
 ) {
+    let options = UiOptions {
+        show_bar,
+        ..UiOptions::default()
+    };
+    run_with_options(config, options, updates, actions);
+}
+
+/// Runs every window of the UI: bar, palette, overlays, welcome tour and settings.
+pub fn run_with_options(
+    config: BarConfig,
+    options: UiOptions,
+    updates: Receiver<BarModel>,
+    actions: Sender<BarAction>,
+) {
     #[cfg(windows)]
-    windows::run(config, show_bar, updates, actions);
+    windows::run(config, options, updates, actions);
     #[cfg(not(windows))]
-    let _ = (config, show_bar, updates, actions);
+    let _ = (config, options, updates, actions);
 }

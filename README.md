@@ -42,6 +42,8 @@ AutoHotkey together.
 - **Focus border** in the accent colour on the active window (Windows 11). Optional
   **inactive-window dimming** keeps the foreground window undimmed.
 - **Keyboard and mouse layer**: double-tap modifier triggers, key remapping and wheel inversion.
+- **Welcome tour and settings window**: a skippable first-run tour (practice the shortcuts, pick
+  your accent and keys) and a settings app that edits `config.toml` live, comments intact.
 - **TOML config** (reload with `Alt+Shift+R`), OmniWM-style default shortcuts and window rules.
 - **IPC + `loomc`**: drive everything from scripts, or subscribe to state changes as JSON.
 
@@ -124,6 +126,32 @@ windows in most-recent focus order, or hold Shift to reverse. Release Alt to foc
 and show its workspace, or press Esc to cancel. A quick Alt+Backquote toggles between your two
 most recent windows. Windows still handles Alt+Tab. For custom bindings, add
 `"alt+backquote" = "window-switcher next"` and `"alt+shift+backquote" = "window-switcher prev"`.
+
+## Welcome and settings
+
+On the first run loomwm opens a short **welcome tour**; skip it any time with the Skip button
+or Esc. Its six steps are Hello, Workflow (modifier Alt, Win or Ctrl+Alt, and the Niri or
+Dwindle layout, with animated previews), Accent (six swatches or a custom hex colour),
+Practice (a mock desktop that reacts to the real shortcuts you press, plus a five-item
+checklist whose rows you can also click), Make it yours (click a shortcut, press the new
+keys; conflicts are flagged inline and a modifier is required) and Ready. While the tour is
+open loomwm releases its global hotkeys so your key presses reach the practice desktop.
+Finishing or skipping writes `[welcome] done = true`; the tour reopens until then. Replay it
+with the `welcome` command (palette, `loomc welcome` or a binding).
+
+Open **settings** by clicking the logo at the left of the bar, with the `settings` command, or
+from the palette. Sections: General, Appearance (live preview of the bar and the focus
+border, accent and border colours, dimming, animations), Shortcuts (searchable, click a key
+and press the new one), Layout (default layout and gap), Bar, Input (double-tap speed, key
+remaps, wheel inversion), Taskbar (style, tint, auto-hide), Rules (read-only, with "Open
+config file") and About. Every change is validated, written to `config.toml` straight away
+with your comments and formatting preserved, and the daemon reloads it; a "Saved" toast
+confirms it, and an invalid value is shown as an error and never written.
+
+```toml
+[welcome]
+done = false   # set to true by the tour; set it back to false to see the tour again
+```
 
 ## Taskbar
 
@@ -224,6 +252,9 @@ show_focused_title = true
 enabled = false
 strength = 0.05               # black overlay opacity, from 0.0 to 1.0
 
+[welcome]
+done = false                  # the first-run tour sets this to true
+
 [input]
 double_tap_ms = 300          # window for "double-ctrl" style bindings
 invert_wheel = false
@@ -292,7 +323,7 @@ Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down
 `move-to-workspace <name>|next|prev`, `focus-monitor next|prev`, `move-to-monitor next|prev`,
 `cycle-width next|prev`, `set-width <0.1-1.0>`, `resize <±fraction>`, `toggle-full-width`,
 `toggle-fullscreen`, `toggle-layout`, `toggle-floating`, `balance`, `center`, `close`, `reload`, `quit`,
-`toggle-palette`, `toggle-overview`, `window-switcher next|prev`, `toggle-dim`,
+`toggle-palette`, `toggle-overview`, `welcome`, `settings`, `window-switcher next|prev`, `toggle-dim`,
 `scratchpad <1–10>`, `scratchpad-assign <1–10>`, `toggle-quake`,
 `exec <command line>` (configured bindings and palette only; refused over IPC).
 
@@ -336,6 +367,7 @@ crates/
 - [x] Optional inactive-window dimming
 - [x] Overview of the focused monitor’s workspaces (GPUI)
 - [x] Dwindle (BSP) layout per workspace
+- [x] Welcome tour and settings window (GPUI)
 
 ## Contributing
 

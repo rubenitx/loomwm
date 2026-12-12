@@ -135,6 +135,7 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
         return dry_run(config.layout, out);
     }
     startup::init_log()?;
+    let notice_free = notice.is_none();
     match notice {
         Some(notice) => {
             log::error!("{notice}");
@@ -144,8 +145,10 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
     }
     let with_bar = config.bar.enabled && !options.no_bar;
     let bar = bar_link::bar_config(&config.bar);
-    let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path), !with_bar)?;
-    run_bar(&daemon, bar, with_bar);
+    // A broken config falls back to defaults that cannot be saved to: no tour until it is fixed.
+    let open_welcome = !config.welcome.done && notice_free;
+    let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path.clone()), !with_bar)?;
+    run_bar(&daemon, bar, with_bar, open_welcome, path);
     log::info!("UI closed; the window manager keeps running until it is told to quit");
     daemon.join()?;
     Ok(())
@@ -153,9 +156,17 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
 
 /// Runs the GPUI bar on this thread until the daemon stops publishing updates.
 #[cfg(windows)]
-fn run_bar(daemon: &loom_win32::daemon::DaemonHandle, config: loom_bar::BarConfig, show_bar: bool) {
+fn run_bar(
+    daemon: &loom_win32::daemon::DaemonHandle,
+    config: loom_bar::BarConfig,
+    show_bar: bool,
+    open_welcome: bool,
+    config_path: PathBuf,
+) {
     use std::sync::mpsc;
     use std::thread;
+
+    use loom_bar::BarAction;
 
     let (model_tx, model_rx) = mpsc::channel();
     let updates = daemon.updates();
@@ -168,9 +179,22 @@ fn run_bar(daemon: &loom_win32::daemon::DaemonHandle, config: loom_bar::BarConfi
     });
 
     let (action_tx, action_rx) = mpsc::channel();
+    let (edit_tx, edit_rx) = mpsc::channel();
     let commands = daemon.sender();
+    let edited_path = config_path.clone();
     thread::spawn(move || {
         for action in action_rx {
+            if let BarAction::EditConfig(edit) = &action {
+                // Validated and written here; the daemon then reloads the file it just read.
+                let outcome = bar_link::apply_edit(&edited_path, edit);
+                if outcome.is_ok()
+                    && let Err(error) = commands.send(loom_core::Command::Reload)
+                {
+                    log::warn!("reload after a settings change failed: {error}");
+                }
+                let _ = edit_tx.send(outcome);
+                continue;
+            }
             let result = bar_link::send_action(&commands, action);
             if let Err(error) = result {
                 log::warn!("bar action dropped: {error}");
@@ -179,7 +203,13 @@ fn run_bar(daemon: &loom_win32::daemon::DaemonHandle, config: loom_bar::BarConfi
         let _ = commands.set_overlay_visible(false);
     });
 
-    loom_bar::run_with_bar_visibility(config, show_bar, model_rx, action_tx);
+    let options = loom_bar::UiOptions {
+        show_bar,
+        open_welcome,
+        config_path: Some(config_path),
+        edit_results: Some(edit_rx),
+    };
+    loom_bar::run_with_options(config, options, model_rx, action_tx);
 }
 
 #[cfg(not(windows))]

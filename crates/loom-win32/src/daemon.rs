@@ -33,6 +33,11 @@ pub struct Update {
     pub windows: HashMap<WindowId, WindowMeta>,
     pub palette_requests: u64,
     pub overview_requests: u64,
+    /// Cumulative requests to open the welcome tour and the settings window.
+    pub welcome_requests: u64,
+    pub settings_requests: u64,
+    /// The live configuration, replaced only when a reload or toggle changes it.
+    pub config: Arc<Config>,
     /// Cumulative next and previous switcher requests, respectively.
     pub switcher_requests: [u64; 2],
     pub recent_windows: Vec<WindowId>,
@@ -98,6 +103,18 @@ impl CommandSender {
         #[cfg(not(windows))]
         {
             let _ = visible;
+            Err(crate::Error::Unsupported)
+        }
+    }
+
+    /// While `true` the global hotkeys are released, so a UI can read shortcut chords
+    /// (practice and rebinding) instead of the daemon consuming them.
+    pub fn set_key_capture(&self, capture: bool) -> Result<()> {
+        #[cfg(windows)]
+        return self.inner.post(platform::Request::CaptureKeys(capture));
+        #[cfg(not(windows))]
+        {
+            let _ = capture;
             Err(crate::Error::Unsupported)
         }
     }

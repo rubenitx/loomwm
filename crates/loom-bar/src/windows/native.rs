@@ -12,16 +12,16 @@ use windows::{
                 DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
                 GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
             },
-            Shell::{DefSubclassProc, SetWindowSubclass},
+            Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW},
             WindowsAndMessaging::{
                 FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
-                GetWindowThreadProcessId, MA_NOACTIVATE, PA_NOACTIVATE, SWP_NOACTIVATE,
-                SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, WM_MOUSEACTIVATE,
-                WM_POINTERACTIVATE, WS_EX_NOACTIVATE,
+                GetWindowThreadProcessId, MA_NOACTIVATE, PA_NOACTIVATE, SW_SHOWNORMAL,
+                SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
+                WM_MOUSEACTIVATE, WM_POINTERACTIVATE, WS_EX_NOACTIVATE,
             },
         },
     },
-    core::{HSTRING, PCWSTR},
+    core::{HSTRING, PCWSTR, w},
 };
 
 pub(super) fn foreground() -> HWND {
@@ -150,6 +150,28 @@ unsafe extern "system" fn no_activate(
         WM_POINTERACTIVATE => LRESULT(PA_NOACTIVATE as isize),
         // SAFETY: Forward the original message arguments within the active subclass callback.
         _ => unsafe { DefSubclassProc(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// Opens `path` with its default application (the user's editor for `config.toml`).
+pub(super) fn open_file(path: &std::path::Path) -> Result<(), String> {
+    let target = HSTRING::from(path.to_string_lossy().as_ref());
+    // SAFETY: both strings are live NUL-terminated UTF-16 buffers for the duration of the call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &target,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW reports success with a value greater than 32.
+    if result.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(format!("Windows could not open {}", path.display()))
     }
 }
 

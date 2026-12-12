@@ -1,11 +1,15 @@
 mod clock;
+mod edit;
 mod icons;
+mod kit;
 mod native;
 mod overview;
 mod palette;
+mod settings;
 mod stats;
 mod switcher;
 mod thumbnails;
+mod welcome;
 
 use std::{
     cell::RefCell,
@@ -20,15 +24,16 @@ use gpui::{
     WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div, img, prelude::*, px,
     rems, rgb,
 };
-use loom_core::{MonitorId, Rect};
+use loom_core::{Command, MonitorId, Rect};
 use windows::Win32::Foundation::HWND;
 
 use crate::{
-    BarAction, BarConfig, BarModel,
+    BarAction, BarConfig, BarModel, UiOptions,
     presentation::{Chip, Icon, chips, focused_app, rgb24},
     stats::{Battery, format_percent},
 };
 use clock::local_time;
+use edit::{EditSink, Target};
 use icons::Icons;
 use native::{BarPlacement, PerMonitorDpi, nonactivating_window, place};
 use stats::{Sampler, Stats};
@@ -306,21 +311,34 @@ impl Render for Bar {
             .text_size(dp(12.0))
             .line_height(dp(16.0))
             .text_color(rgb(0xe5eaf4))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .children(focused.map(|app| {
-                        self.island().min_w_0().child(self.image(&app)).child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(app.meta.map_or("", |meta| &meta.title).to_owned()),
-                        )
-                    })),
-            )
+            .child(div().flex().flex_1().min_w_0().h_full().child({
+                let actions = self.actions.clone();
+                // The logo opens the settings window.
+                let island = self.island().min_w_0().child(
+                    div()
+                        .id("logo")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .p(dp(2.0))
+                        .rounded(dp(4.0))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(Hsla::from(rgb(0xffffff)).opacity(0.13)))
+                        .on_click(move |_, _, _| {
+                            let _ = actions.send(BarAction::Run(Command::Settings));
+                        })
+                        .child(kit::logo(16.0)),
+                );
+                match focused {
+                    Some(app) => island.child(self.image(&app)).child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(app.meta.map_or("", |meta| &meta.title).to_owned()),
+                    ),
+                    None => island,
+                }
+            }))
             .when(!chips.is_empty(), |el| {
                 el.child(
                     self.island()
@@ -465,10 +483,16 @@ async fn sync_monitors(
 
 pub(super) fn run(
     config: BarConfig,
-    show_bar: bool,
+    options: UiOptions,
     updates: Receiver<BarModel>,
     actions: Sender<BarAction>,
 ) {
+    let UiOptions {
+        show_bar,
+        open_welcome,
+        config_path,
+        edit_results,
+    } = options;
     let _dpi = PerMonitorDpi::enter();
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
@@ -488,6 +512,12 @@ pub(super) fn run(
                     overview::OverviewHost::new(config.accent, actions.clone(), icons.clone());
                 let mut switcher =
                     switcher::SwitcherHost::new(config.accent, actions.clone(), icons.clone());
+                let sink = Rc::new(EditSink::new(actions.clone()));
+                let mut welcome = welcome::WelcomeHost::new(actions.clone(), sink.clone());
+                let mut settings =
+                    settings::SettingsHost::new(actions.clone(), sink.clone(), config_path);
+                let mut open_welcome = open_welcome;
+                let mut capturing = false;
                 let mut overlay_visible = false;
                 loop {
                     let mut changed = false;
@@ -505,7 +535,24 @@ pub(super) fn run(
                             }
                         }
                     }
+                    if let Some(results) = &edit_results {
+                        while let Ok(outcome) = results.try_recv() {
+                            match sink.next_target() {
+                                Some(Target::Welcome) => welcome.deliver(cx, outcome),
+                                Some(Target::Settings) => settings.deliver(cx, outcome),
+                                None => {}
+                            }
+                        }
+                    }
                     if let Some(model) = &model {
+                        welcome.sync(cx, model, open_welcome).await;
+                        open_welcome = false;
+                        settings.sync(cx, model).await;
+                        let capture = welcome.capture.get() || settings.capture.get();
+                        if capture != capturing {
+                            capturing = capture;
+                            let _ = actions.send(BarAction::CaptureKeys(capture));
+                        }
                         palette.sync(cx, model, changed).await;
                         overview.sync(cx, model, changed).await;
                         switcher.sync(cx, model, changed).await;

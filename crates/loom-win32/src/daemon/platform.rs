@@ -46,6 +46,7 @@ pub(super) enum Request {
     Command(Command),
     Focus(WindowId),
     OverlayVisibility(bool),
+    CaptureKeys(bool),
     IpcCommand(Command, mpsc::Sender<()>),
 }
 
@@ -401,6 +402,10 @@ struct State {
     minimized_workspaces: HashMap<WindowId, (String, bool)>,
     palette_requests: u64,
     overview_requests: u64,
+    welcome_requests: u64,
+    settings_requests: u64,
+    shared_config: Arc<Config>,
+    capturing_keys: bool,
     switcher_requests: [u64; 2],
     focus_history: FocusHistory,
     overlay_visible: bool,
@@ -426,6 +431,7 @@ impl State {
         let input = input::InputLayer::start(&config, post)?;
         let mut state = Self {
             bindings: Arc::from(config.keybindings.as_slice()),
+            shared_config: Arc::new(config.clone()),
             config,
             reload_path,
             no_bar,
@@ -435,6 +441,9 @@ impl State {
             minimized_workspaces: HashMap::new(),
             palette_requests: 0,
             overview_requests: 0,
+            welcome_requests: 0,
+            settings_requests: 0,
+            capturing_keys: false,
             switcher_requests: [0; 2],
             focus_history: FocusHistory::default(),
             overlay_visible: false,
@@ -502,7 +511,10 @@ impl State {
                 })
             })
             .flatten();
-        self.hotkeys.replace(&self.bindings);
+        // While a UI reads chords the hotkeys stay released; leaving capture re-registers them.
+        if !self.capturing_keys {
+            self.hotkeys.replace(&self.bindings);
+        }
     }
 
     fn reserve_bar(&mut self) {
@@ -764,6 +776,12 @@ impl State {
                 if effects.toggle_overview {
                     self.overview_requests = self.overview_requests.wrapping_add(1);
                 }
+                if effects.show_welcome {
+                    self.welcome_requests = self.welcome_requests.wrapping_add(1);
+                }
+                if effects.show_settings {
+                    self.settings_requests = self.settings_requests.wrapping_add(1);
+                }
                 if let Some(step) = effects.window_switcher {
                     let counter = &mut self.switcher_requests[match step {
                         Step::Next => 0,
@@ -779,6 +797,14 @@ impl State {
             Request::Focus(id) => self.world.on_focus(id).then_some(id),
             Request::OverlayVisibility(visible) => {
                 self.overlay_visible = visible;
+                None
+            }
+            Request::CaptureKeys(capture) => {
+                if self.capturing_keys != capture {
+                    self.capturing_keys = capture;
+                    let active: &[Binding] = if capture { &[] } else { &self.bindings };
+                    self.hotkeys.replace(active);
+                }
                 None
             }
             Request::IpcCommand(command, accepted) => {
@@ -889,11 +915,17 @@ impl State {
             windows::border(id, color.unwrap_or(windows::DEFAULT_BORDER));
         }
 
+        if *self.shared_config != self.config {
+            self.shared_config = Arc::new(self.config.clone());
+        }
         let update = Update {
             snapshot: self.world.snapshot(),
             windows: self.metadata.clone(),
             palette_requests: self.palette_requests,
             overview_requests: self.overview_requests,
+            welcome_requests: self.welcome_requests,
+            settings_requests: self.settings_requests,
+            config: Arc::clone(&self.shared_config),
             switcher_requests: self.switcher_requests,
             recent_windows: self
                 .focus_history

@@ -71,6 +71,9 @@ fn main() {
                 windows: metadata.clone(),
                 palette_requests,
                 overview_requests,
+                welcome_requests: 0,
+                settings_requests: 0,
+                config: Default::default(),
                 switcher_requests,
                 recent_windows: recent_windows.to_vec(),
                 managed_foreground,
@@ -102,7 +105,11 @@ fn main() {
                         *counter = counter.wrapping_add(1);
                     }
                 }
-                Ok(BarAction::OverlayVisibility(_)) => {}
+                Ok(
+                    BarAction::OverlayVisibility(_)
+                    | BarAction::CaptureKeys(_)
+                    | BarAction::EditConfig(_),
+                ) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     world.on_focus(cycle.next().unwrap());
                 }

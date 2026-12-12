@@ -178,6 +178,9 @@ mod tests {
             // UI-only metadata must never change the wire response.
             palette_requests: 1,
             overview_requests: 1,
+            welcome_requests: 1,
+            settings_requests: 1,
+            config: Default::default(),
             switcher_requests: [3, 5],
             recent_windows: vec![WindowId(42)],
             managed_foreground: Some(WindowId(42)),

@@ -1,0 +1,139 @@
+//! Turning a pressed key and its modifiers into a shortcut.
+
+use std::fmt;
+
+use loom_config::{Hotkey, Key, Modifiers};
+
+use crate::palette::key_hint;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChordError {
+    NeedsModifier,
+    UnsupportedKey,
+}
+
+impl fmt::Display for ChordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NeedsModifier => {
+                "Add a modifier (Ctrl, Alt, Shift or Win) so typing never triggers it."
+            }
+            Self::UnsupportedKey => "That key cannot be used in a shortcut. Press another one.",
+        })
+    }
+}
+
+/// The shortcut key named by GPUI's lowercase key string, such as `a`, `3`, `left` or `\``.
+pub(crate) fn key_from_name(name: &str) -> Option<Key> {
+    let mut chars = name.chars();
+    if let (Some(only), None) = (chars.next(), chars.next()) {
+        return Some(match only {
+            'A'..='Z' => Key::Letter(only.to_ascii_lowercase()),
+            'a'..='z' => Key::Letter(only),
+            '0'..='9' => Key::Digit(only as u8 - b'0'),
+            '`' => Key::Backquote,
+            '-' => Key::Minus,
+            '=' => Key::Equal,
+            ',' => Key::Comma,
+            '.' => Key::Period,
+            '/' => Key::Slash,
+            ';' => Key::Semicolon,
+            '\'' => Key::Quote,
+            '[' => Key::BracketLeft,
+            ']' => Key::BracketRight,
+            '\\' => Key::Backslash,
+            _ => return None,
+        });
+    }
+    // Named keys share the configuration file's spelling (left, enter, f5, pageup...).
+    format!("alt+{name}")
+        .parse::<Hotkey>()
+        .ok()
+        .map(|hotkey| hotkey.key)
+}
+
+/// A shortcut needs at least one modifier, so ordinary typing never triggers it.
+pub(crate) fn capture(mods: Modifiers, key: &str) -> Result<Hotkey, ChordError> {
+    let key = key_from_name(key).ok_or(ChordError::UnsupportedKey)?;
+    if !(mods.alt || mods.ctrl || mods.shift || mods.win) {
+        return Err(ChordError::NeedsModifier);
+    }
+    Ok(Hotkey { mods, key })
+}
+
+/// The labels of each key cap, e.g. `["Ctrl", "Alt", "Space"]`.
+pub(crate) fn caps(hotkey: Hotkey) -> Vec<String> {
+    key_hint(hotkey).split('+').map(str::to_owned).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mods(alt: bool, ctrl: bool, shift: bool, win: bool) -> Modifiers {
+        Modifiers {
+            alt,
+            ctrl,
+            shift,
+            win,
+        }
+    }
+
+    #[test]
+    fn a_chord_with_a_modifier_becomes_a_hotkey() {
+        assert_eq!(
+            capture(mods(true, false, true, false), "right"),
+            Ok("alt+shift+right".parse().unwrap())
+        );
+        assert_eq!(
+            capture(mods(true, true, false, false), "space"),
+            Ok("ctrl+alt+space".parse().unwrap())
+        );
+        assert_eq!(
+            capture(mods(false, false, false, true), "3"),
+            Ok("win+3".parse().unwrap())
+        );
+        assert_eq!(
+            capture(mods(true, false, false, false), "`"),
+            Ok("alt+backquote".parse().unwrap())
+        );
+        assert_eq!(
+            capture(mods(true, false, false, false), "f5"),
+            Ok("alt+f5".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn typing_keys_without_a_modifier_are_refused_with_a_reason() {
+        let error = capture(mods(false, false, false, false), "a").unwrap_err();
+        assert_eq!(error, ChordError::NeedsModifier);
+        assert_eq!(
+            error.to_string(),
+            "Add a modifier (Ctrl, Alt, Shift or Win) so typing never triggers it."
+        );
+    }
+
+    #[test]
+    fn keys_a_hotkey_cannot_name_are_unsupported() {
+        for key in ["insert", "delete", "menu", "back", "é", "", "alt", "ab"] {
+            assert_eq!(
+                capture(mods(true, false, false, false), key),
+                Err(ChordError::UnsupportedKey),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn key_caps_read_naturally() {
+        assert_eq!(
+            caps("ctrl+alt+space".parse().unwrap()),
+            ["Ctrl", "Alt", "Space"]
+        );
+        assert_eq!(
+            caps("alt+shift+left".parse().unwrap()),
+            ["Alt", "Shift", "←"]
+        );
+        assert_eq!(caps("alt+period".parse().unwrap()), ["Alt", "."]);
+    }
+}

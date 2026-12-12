@@ -92,6 +92,8 @@ pub(crate) fn rows(model: &BarModel, bindings: &[Binding]) -> Vec<Row> {
         "toggle-bar",
         "toggle-palette",
         "toggle-overview",
+        "welcome",
+        "settings",
         "window-switcher next",
         "window-switcher prev",
         "toggle-dim",
@@ -171,7 +173,7 @@ fn fuzzy_score(text: &str, token: &str) -> Option<usize> {
     Some(40 - skipped.min(39))
 }
 
-fn key_hint(hotkey: Hotkey) -> String {
+pub(crate) fn key_hint(hotkey: Hotkey) -> String {
     use Key::*;
     let mods = hotkey.mods;
     let key = match hotkey.key {
@@ -264,6 +266,9 @@ mod tests {
             },
             palette_requests: 0,
             overview_requests: 0,
+            welcome_requests: 0,
+            settings_requests: 0,
+            config: Default::default(),
             switcher_requests: [0; 2],
             recent_windows: vec![],
             managed_foreground: None,
@@ -303,6 +308,9 @@ mod tests {
             windows: Default::default(),
             palette_requests: 0,
             overview_requests: 0,
+            welcome_requests: 0,
+            settings_requests: 0,
+            config: Default::default(),
             switcher_requests: [0; 2],
             recent_windows: vec![],
             managed_foreground: None,
@@ -328,6 +336,36 @@ mod tests {
             rows.iter()
                 .any(|row| row.title == "focus left" && row.detail.is_empty())
         );
+    }
+
+    #[test]
+    fn offers_the_welcome_tour_and_settings_as_commands() {
+        let model = BarModel {
+            snapshot: Snapshot {
+                scratchpads: vec![],
+                monitors: vec![],
+                workspaces: vec![],
+                focused_window: None,
+            },
+            windows: Default::default(),
+            palette_requests: 0,
+            overview_requests: 0,
+            welcome_requests: 0,
+            settings_requests: 0,
+            config: Default::default(),
+            switcher_requests: [0; 2],
+            recent_windows: vec![],
+            managed_foreground: None,
+            bindings: Default::default(),
+        };
+        let rows = rows(&model, &[]);
+        for (title, command) in [
+            ("welcome", Command::Welcome),
+            ("settings", Command::Settings),
+        ] {
+            let row = rows.iter().find(|row| row.title == title).unwrap();
+            assert_eq!(row.action, BarAction::Run(command));
+        }
     }
 
     #[test]

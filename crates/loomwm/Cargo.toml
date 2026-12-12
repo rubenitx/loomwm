@@ -12,6 +12,7 @@ readme = "../../README.md"
 loom-core.workspace = true
 loom-config.workspace = true
 loom-win32.workspace = true
+loom-bar.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 log.workspace = true

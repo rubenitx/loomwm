@@ -8,6 +8,8 @@ use std::{
 
 use loom_core::{LayoutSettings, Strip};
 
+#[cfg_attr(not(windows), allow(dead_code))]
+mod bar_link;
 #[cfg(test)]
 mod cli_tests;
 #[cfg(windows)]
@@ -80,8 +82,49 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
         return dry_run(config.layout, out);
     }
     startup::init_log()?;
-    loom_win32::daemon::spawn_with_config_path(config, Some(path), options.no_bar)?.join()?;
+    let with_bar = config.bar.enabled && !options.no_bar;
+    let bar = bar_link::bar_config(&config.bar);
+    let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path), !with_bar)?;
+    if with_bar {
+        run_bar(&daemon, bar);
+    }
+    daemon.join()?;
     Ok(())
+}
+
+/// Runs the GPUI bar on this thread until the daemon stops publishing updates.
+#[cfg(windows)]
+fn run_bar(daemon: &loom_win32::daemon::DaemonHandle, config: loom_bar::BarConfig) {
+    use std::sync::mpsc;
+    use std::thread;
+
+    let (model_tx, model_rx) = mpsc::channel();
+    let updates = daemon.updates();
+    thread::spawn(move || {
+        for update in updates {
+            if model_tx.send(bar_link::bar_model(update)).is_err() {
+                break;
+            }
+        }
+    });
+
+    let (action_tx, action_rx) = mpsc::channel();
+    let commands = daemon.sender();
+    thread::spawn(move || {
+        for action in action_rx {
+            let result = match action {
+                loom_bar::BarAction::SwitchWorkspace(name) => commands.send(
+                    loom_core::Command::Workspace(loom_core::WorkspaceTarget::Named(name)),
+                ),
+                loom_bar::BarAction::FocusWindow(id) => commands.focus_window(id),
+            };
+            if let Err(error) = result {
+                log::warn!("bar action dropped: {error}");
+            }
+        }
+    });
+
+    loom_bar::run(config, model_rx, action_tx);
 }
 
 #[cfg(not(windows))]

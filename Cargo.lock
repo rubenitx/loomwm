@@ -2546,6 +2546,7 @@ version = "0.0.1"
 dependencies = [
  "embed-resource",
  "log",
+ "loom-bar",
  "loom-config",
  "loom-core",
  "loom-win32",

@@ -12,6 +12,7 @@ authors = ["rubenitx"]
 [workspace.dependencies]
 loom-core = { path = "crates/loom-core", version = "0.0.1" }
 loom-config = { path = "crates/loom-config", version = "0.0.1" }
+loom-bar = { path = "crates/loom-bar", version = "0.0.1" }
 loom-win32 = { path = "crates/loom-win32", version = "0.0.1" }
 windows = { version = "0.62", features = [
     "Win32_Foundation",

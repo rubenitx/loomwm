@@ -1,0 +1,73 @@
+//! Translation between the daemon and the GPUI bar.
+
+use loom_bar::{BarConfig, BarModel, WindowMeta};
+
+const DEFAULT_ACCENT: u32 = 0x17fff9;
+
+/// Parses `#rrggbb` (or `rrggbb`) into `0xRRGGBB`, falling back to the default accent.
+pub fn accent_rgb(value: &str) -> u32 {
+    let hex = value.trim().trim_start_matches('#');
+    if hex.len() != 6 {
+        return DEFAULT_ACCENT;
+    }
+    u32::from_str_radix(hex, 16).unwrap_or(DEFAULT_ACCENT)
+}
+
+pub fn bar_config(config: &loom_config::BarConfig) -> BarConfig {
+    BarConfig {
+        height: config.height,
+        show_labels: config.show_labels,
+        hide_empty_workspaces: config.hide_empty_workspaces,
+        background_opacity: config.background_opacity,
+        accent: accent_rgb(&config.accent),
+        show_clock: config.show_clock,
+        show_focused_title: config.show_focused_title,
+    }
+}
+
+pub fn bar_model(update: loom_win32::daemon::Update) -> BarModel {
+    BarModel {
+        snapshot: update.snapshot,
+        windows: update
+            .windows
+            .into_iter()
+            .map(|(id, meta)| {
+                (
+                    id,
+                    WindowMeta {
+                        title: meta.title,
+                        process_path: meta.process_path.into(),
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_accepts_hex_with_or_without_hash() {
+        assert_eq!(accent_rgb("#ff8800"), 0xff8800);
+        assert_eq!(accent_rgb("00aaff"), 0x00aaff);
+    }
+
+    #[test]
+    fn invalid_accent_falls_back_to_default() {
+        assert_eq!(accent_rgb("teal"), DEFAULT_ACCENT);
+        assert_eq!(accent_rgb("#12345"), DEFAULT_ACCENT);
+        assert_eq!(accent_rgb("#gggggg"), DEFAULT_ACCENT);
+    }
+
+    #[test]
+    fn bar_config_carries_every_setting() {
+        let config = loom_config::Config::default().bar;
+        let bar = bar_config(&config);
+        assert_eq!(bar.height, config.height);
+        assert_eq!(bar.accent, DEFAULT_ACCENT);
+        assert_eq!(bar.show_clock, config.show_clock);
+        assert_eq!(bar.background_opacity, config.background_opacity);
+    }
+}

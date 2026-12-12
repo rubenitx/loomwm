@@ -5,7 +5,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, sync::mpsc::Sender};
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Context, DisplayId, FocusHandle, FontWeight,
     KeyDownEvent, SharedString, Stateful, Window, WindowControlArea, WindowHandle, div, prelude::*,
-    px,
+    px, svg,
 };
 use loom_config::{BarToggle, Config, ConfigEdit, Hotkey, Modifiers, TaskbarStyle};
 use loom_core::{Command, LayoutKind};
@@ -23,6 +23,7 @@ use crate::{
     BarAction, BarModel, EditOutcome,
     ui::{
         chord as chords, color,
+        icons::section_icon_path,
         settings::{
             self, Section, ShortcutRow, filter_shortcuts, remap_edit, remap_rows, rule_summary,
             shortcut_rows, step_double_tap, step_gap, taskbar_tint,
@@ -1176,11 +1177,13 @@ impl SettingsView {
                             .px(px(10.0))
                             .rounded(px(8.0))
                             .cursor_pointer()
-                            .when(current, |el| {
-                                el.bg(kit::white(0.06))
-                                    .border_l_2()
-                                    .border_color(accent.color)
+                            .border_l_2()
+                            .border_color(if current {
+                                accent.color
+                            } else {
+                                kit::white(0.0)
                             })
+                            .when(current, |el| el.bg(kit::white(0.06)))
                             .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .hover(|style| style.bg(kit::white(0.05)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1190,33 +1193,19 @@ impl SettingsView {
                                 cx.notify();
                             }))
                             .child(
-                                div()
-                                    .w(px(18.0))
-                                    .font_family("Segoe UI Symbol")
+                                svg()
+                                    .path(section_icon_path(section))
+                                    .size(px(18.0))
+                                    .flex_none()
                                     .text_color(if current {
                                         accent.color
                                     } else {
                                         kit::text_color(kit::MUTED)
-                                    })
-                                    .child(icon(section)),
+                                    }),
                             )
                             .child(section.label())
                     }),
             )
-    }
-}
-
-fn icon(section: Section) -> &'static str {
-    match section {
-        Section::General => "⚙",
-        Section::Appearance => "◐",
-        Section::Shortcuts => "⌨",
-        Section::Layout => "▦",
-        Section::Bar => "▬",
-        Section::Input => "⇄",
-        Section::Taskbar => "▁",
-        Section::Rules => "≡",
-        Section::About => "ⓘ",
     }
 }
 

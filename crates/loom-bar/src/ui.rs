@@ -5,8 +5,10 @@
 
 pub(crate) mod chord;
 pub(crate) mod color;
+pub(crate) mod icons;
 pub(crate) mod settings;
 pub(crate) mod text;
 pub(crate) mod titles;
 pub(crate) mod welcome;
+pub(crate) mod welcome_layout;
 pub(crate) mod window_request;

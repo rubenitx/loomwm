@@ -25,6 +25,7 @@ use crate::{
         color,
         text::TextInput,
         welcome::{Advance, Modifier, PracticeAction, REBINDABLE, Screen, Step, Welcome},
+        welcome_layout::{BODY_INSET, COLUMN_GAP, FIXED_COLUMN, Stage, stage},
         window_request::WindowRequest,
     },
 };
@@ -253,14 +254,41 @@ impl WelcomeView {
             )
     }
 
-    fn columns(left: impl IntoElement, right: impl IntoElement) -> gpui::Div {
+    fn columns(
+        stage: Stage,
+        wide_first: bool,
+        left: impl IntoElement,
+        right: impl IntoElement,
+    ) -> gpui::Div {
+        let (left_width, right_width) = match stage {
+            Stage::Stacked { width } => (width, width),
+            Stage::SideBySide { wide } if wide_first => (wide, FIXED_COLUMN),
+            Stage::SideBySide { wide } => (FIXED_COLUMN, wide),
+        };
         div()
             .flex()
-            .flex_1()
+            .w_full()
             .items_center()
-            .gap(px(56.0))
-            .child(div().flex_1().min_w_0().child(left))
-            .child(div().flex_1().min_w_0().child(right))
+            .gap(px(COLUMN_GAP))
+            .when(matches!(stage, Stage::Stacked { .. }), |el| el.flex_col())
+            .child(div().flex_none().w(px(left_width)).child(left))
+            .child(div().flex_none().w(px(right_width)).child(right))
+    }
+
+    fn stage_view(step: Option<Step>, body: AnyElement) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(("stage", step.map_or(Step::ALL.len(), Step::index)))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .min_h_full()
+                    .child(body),
+            )
     }
 
     fn group(&self, legend: &str, body: impl IntoElement) -> gpui::Div {
@@ -276,10 +304,12 @@ impl WelcomeView {
             .child(body)
     }
 
-    fn step_body(&self, step: Step, cx: &Context<Self>) -> AnyElement {
+    fn step_body(&self, step: Step, stage: Stage, cx: &Context<Self>) -> AnyElement {
         let accent = self.accent();
         match step {
             Step::Hello => Self::columns(
+                stage,
+                false,
                 div()
                     .flex()
                     .flex_col()
@@ -329,6 +359,8 @@ impl WelcomeView {
                     }),
                 );
                 Self::columns(
+                    stage,
+                    false,
                     self.copy(
                         "Your style",
                         "How do you like to work?",
@@ -393,6 +425,8 @@ impl WelcomeView {
                     )
                     .child(status.text_size(px(12.0)));
                 Self::columns(
+                    stage,
+                    false,
                     self.copy(
                         "Your colour",
                         "Pick your glow.",
@@ -408,7 +442,7 @@ impl WelcomeView {
                 )
                 .into_any_element()
             }
-            Step::Practice => self.practice_body(cx).into_any_element(),
+            Step::Practice => self.practice_body(stage, cx).into_any_element(),
             Step::Shortcuts => {
                 let rows = REBINDABLE.iter().enumerate().map(|(index, (title, detail, command))| {
                     let listening = self.state.rebinding.as_ref() == Some(command);
@@ -474,6 +508,8 @@ impl WelcomeView {
                         )
                 });
                 Self::columns(
+                    stage,
+                    false,
                     self.copy(
                         "Your keys",
                         "Make it yours.",
@@ -501,6 +537,8 @@ impl WelcomeView {
                 ];
                 let hotkeys = self.state.practice_hotkeys();
                 Self::columns(
+                    stage,
+                    false,
                     self.copy(
                         "Ready",
                         "Five keys, that is all.",
@@ -528,7 +566,7 @@ impl WelcomeView {
         }
     }
 
-    fn practice_body(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn practice_body(&self, stage: Stage, cx: &Context<Self>) -> impl IntoElement {
         let accent = self.accent();
         let hotkeys = self.state.practice_hotkeys();
         let rows = PracticeAction::CHECKLIST
@@ -590,60 +628,53 @@ impl WelcomeView {
                         "Press the shortcuts on your keyboard, or click a row. Nothing here touches your windows.",
                     )),
             )
-            .child(
+            .child(Self::columns(
+                stage,
+                true,
                 div()
                     .flex()
-                    .gap(px(18.0))
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(self.art(
+                        "Practice desktop",
+                        &format!("Workspace {}", self.state.practice.workspace),
+                        "Press the keys",
+                    ))
+                    .child(muted(self.state.practice.feedback.clone())),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .p(px(18.0))
+                    .rounded(px(14.0))
+                    .border_1()
+                    .border_color(kit::white(0.08))
+                    .bg(kit::hsla(kit::GLASS).opacity(0.85))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Flight checklist"))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.0))
-                            .child(self.art(
-                                "Practice desktop",
-                                &format!("Workspace {}", self.state.practice.workspace),
-                                "Press the keys",
-                            ))
-                            .child(muted(self.state.practice.feedback.clone())),
+                        muted(format!(
+                            "{} of 5 tried · Click any row to try it without keys.",
+                            self.state.practice.tried_count()
+                        ))
+                        .text_size(px(12.0)),
                     )
+                    .child(div().flex().flex_col().children(rows))
                     .child(
-                        div()
-                            .w(px(280.0))
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .p(px(18.0))
-                            .rounded(px(14.0))
-                            .border_1()
-                            .border_color(kit::white(0.08))
-                            .bg(kit::hsla(kit::GLASS).opacity(0.85))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Flight checklist"))
-                            .child(
-                                muted(format!(
-                                    "{} of 5 tried · Click any row to try it without keys.",
-                                    self.state.practice.tried_count()
-                                ))
-                                .text_size(px(12.0)),
-                            )
-                            .child(div().flex().flex_col().children(rows))
-                            .child(
-                                button("reset", "Reset practice", ButtonKind::Ghost, accent, true)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.state.reset_practice();
-                                        cx.notify();
-                                    })),
-                            ),
+                        button("reset", "Reset practice", ButtonKind::Ghost, accent, true)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.state.reset_practice();
+                                cx.notify();
+                            })),
                     ),
-            )
+            ))
     }
 
-    fn skipped(&self, cx: &Context<Self>) -> AnyElement {
+    fn skipped(&self, stage: Stage, cx: &Context<Self>) -> AnyElement {
         let accent = self.accent();
         let actions = self.actions.clone();
         Self::columns(
+            stage,
+            false,
             div()
                 .flex()
                 .flex_col()
@@ -656,6 +687,7 @@ impl WelcomeView {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(px(10.0))
                         .child(
                             button("open-settings", "Open settings  →", ButtonKind::Primary, accent, true)
@@ -679,7 +711,8 @@ impl WelcomeView {
 }
 
 impl Render for WelcomeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stage = stage(f32::from(window.viewport_size().width));
         let accent = self.accent();
         let step = self.state.step();
         let header = div()
@@ -760,6 +793,7 @@ impl Render for WelcomeView {
                 let footer = div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(14.0))
@@ -821,20 +855,25 @@ impl Render for WelcomeView {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .px(px(44.0))
+                    .min_h_0()
+                    .px(px(BODY_INSET))
                     .pt(px(26.0))
                     .pb(px(18.0))
-                    .child(meter)
-                    .child(div().flex().flex_1().child(self.step_body(step, cx)))
+                    .child(meter.flex_none())
+                    .child(Self::stage_view(
+                        Some(step),
+                        self.step_body(step, stage, cx),
+                    ))
                     .child(footer)
             }
             None => div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .px(px(44.0))
+                .min_h_0()
+                .px(px(BODY_INSET))
                 .py(px(26.0))
-                .child(self.skipped(cx)),
+                .child(Self::stage_view(None, self.skipped(stage, cx))),
         };
         div()
             .size_full()

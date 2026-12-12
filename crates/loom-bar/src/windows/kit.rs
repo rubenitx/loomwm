@@ -62,16 +62,15 @@ pub(super) fn shell(accent: Accent, content: impl IntoElement) -> Div {
         .text_size(px(14.0))
         .text_color(text_color(TEXT))
         .child(
-            // A soft accent glow in the corner, the way the mock-ups light the backdrop.
+            // Use the entire inset panel so no edge of a smaller glow can show through.
             div()
                 .absolute()
-                .top(px(0.0))
-                .right(px(0.0))
-                .size(px(420.0))
+                .inset_0()
+                .rounded(px(13.0))
                 .bg(linear_gradient(
                     225.0,
                     linear_color_stop(accent.color.opacity(0.16), 0.0),
-                    linear_color_stop(accent.color.opacity(0.0), 0.7),
+                    linear_color_stop(accent.color.opacity(0.0), 0.48),
                 )),
         )
         .child(content)
@@ -589,27 +588,26 @@ pub(super) fn mock_desktop(mock: &Mock<'_>) -> Div {
     });
     let bar = div()
         .flex()
+        .flex_wrap()
         .items_center()
+        .justify_between()
         .gap(px(5.0))
         .mb(px(12.0))
-        .child(div().flex().flex_1().min_w_0().when(mock.title, |el| {
+        .child(div().flex_none().when(mock.title, |el| {
             el.child(
                 island()
                     .child(app_icon(mock.focused, 14.0))
                     .child(mock.focused.name()),
             )
         }))
-        .child(island().gap(px(2.0)).children(chips))
-        .child(div().flex().flex_1().min_w_0().justify_end().when(
-            mock.stats || mock.clock,
-            |el| {
-                el.child(
-                    island()
-                        .when(mock.stats, |el| el.child("CPU 14% · RAM 42%"))
-                        .when(mock.clock, |el| el.child("17:28")),
-                )
-            },
-        ));
+        .child(island().flex_none().gap(px(2.0)).children(chips))
+        .child(div().flex_none().when(mock.stats || mock.clock, |el| {
+            el.child(
+                island()
+                    .when(mock.stats, |el| el.child("CPU 14% · RAM 42%"))
+                    .when(mock.clock, |el| el.child("17:28")),
+            )
+        }));
     let tiles =
         match mock.layout {
             LayoutKind::Niri => div().flex().gap(px(7.0)).h(px(150.0)).children(
@@ -667,6 +665,7 @@ pub(super) fn mock_desktop(mock: &Mock<'_>) -> Div {
                     .child(
                         div()
                             .w(px(300.0))
+                            .max_w_full()
                             .flex()
                             .flex_col()
                             .gap(px(6.0))

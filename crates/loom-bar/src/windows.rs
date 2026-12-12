@@ -496,6 +496,7 @@ pub(super) fn run(
     } = options;
     let _dpi = PerMonitorDpi::enter();
     gpui_platform::application()
+        .with_assets(crate::ui::icons::IconAssets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             let timer = cx.background_executor().clone();

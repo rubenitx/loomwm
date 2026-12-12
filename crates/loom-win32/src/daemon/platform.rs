@@ -5,6 +5,7 @@ mod hotkeys;
 mod input;
 mod monitors;
 mod pipe;
+mod taskbar;
 mod windows;
 
 use std::{
@@ -284,6 +285,7 @@ fn run(
                     }
                     match event {
                         Event::Display => state.update_monitors(),
+                        Event::Taskbar => state.taskbar.on_taskbar_created(),
                         Event::Inspect(id) => state.inspect(id),
                         Event::Destroy(id) => state.remove(id, false),
                         Event::Minimize(id) => state.suspend(id),
@@ -407,6 +409,7 @@ struct State {
     dim: dim::Overlays,
     hotkeys: hotkeys::Hotkeys,
     input: input::InputLayer,
+    taskbar: taskbar::Taskbars,
     accent: Option<u32>,
 }
 
@@ -440,6 +443,7 @@ impl State {
             dim: dim::Overlays::default(),
             hotkeys: hotkeys::Hotkeys::default(),
             input,
+            taskbar: taskbar::Taskbars::new(),
             accent: None,
         };
         state.configure();
@@ -461,6 +465,13 @@ impl State {
         Ok(())
     }
 
+    fn apply_taskbar(&mut self) {
+        let taskbar = &self.config.taskbar;
+        // The config parser already rejected invalid colours.
+        let rgba = taskbar.rgba().unwrap_or(0);
+        self.taskbar.apply(taskbar.style, rgba, taskbar.hide);
+    }
+
     fn update_monitors(&mut self) {
         match monitors::all() {
             Ok(monitors) if monitors != self.monitors => {
@@ -474,6 +485,7 @@ impl State {
 
     fn configure(&mut self) {
         self.reserve_bar();
+        self.apply_taskbar();
         self.world
             .set_scratchpad_labels(self.config.scratchpads.labels.clone());
         self.world.set_quake_height(

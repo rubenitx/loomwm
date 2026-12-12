@@ -125,6 +125,19 @@ and show its workspace, or press Esc to cancel. A quick Alt+Backquote toggles be
 most recent windows. Windows still handles Alt+Tab. For custom bindings, add
 `"alt+backquote" = "window-switcher next"` and `"alt+shift+backquote" = "window-switcher prev"`.
 
+## Taskbar
+
+loomwm can restyle the Windows taskbar like TranslucentTB, and hide it while loomwm runs (it has its own bar):
+
+```toml
+[taskbar]
+style = "clear"     # "normal", "clear", "blur" or "acrylic"
+color = "#00000040" # #RRGGBBAA tint for clear and acrylic
+hide = false        # auto-hide the taskbar; the previous state comes back on exit
+```
+
+The taskbar is restored when loomwm exits. If TranslucentTB is running, loomwm leaves the taskbar alone.
+
 ## Keyboard and mouse
 
 loomwm can hook keyboard and mouse input on its own thread (low-level hooks). All of it is off

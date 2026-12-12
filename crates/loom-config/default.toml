@@ -89,6 +89,13 @@ name = "9"
 # width = 0.33
 
 # Omit this table to use the defaults, or use an empty table to disable all bindings.
+# Windows taskbar look, like TranslucentTB: "normal", "clear", "blur" or "acrylic".
+# color is #RRGGBBAA (tint for clear/acrylic); hide = true auto-hides it while loomwm runs.
+[taskbar]
+style = "normal"
+color = "#00000000"
+hide = false
+
 [keybindings]
 # Double-tap triggers fire when a modifier is pressed and released twice on its own:
 # "double-ctrl" = "toggle-palette"

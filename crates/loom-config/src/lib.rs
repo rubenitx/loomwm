@@ -2,6 +2,7 @@
 
 mod hotkey;
 mod input;
+pub mod taskbar;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -15,6 +16,7 @@ use serde::Deserialize;
 
 pub use hotkey::{Hotkey, Key, Modifiers, ParseHotkeyError};
 pub use input::{DoubleTapBinding, DoubleTapModifier, InputConfig, Remap, RemapKey};
+pub use taskbar::{TaskbarConfig, TaskbarStyle};
 
 pub const DEFAULT_TOML: &str = include_str!("../default.toml");
 
@@ -43,6 +45,7 @@ pub struct Config {
     /// Bindings such as `"double-ctrl"`, which are fired by the input hooks, not `RegisterHotKey`.
     pub double_taps: Vec<DoubleTapBinding>,
     pub input: InputConfig,
+    pub taskbar: TaskbarConfig,
     pub rules: Vec<Rule>,
 }
 
@@ -107,6 +110,7 @@ impl Default for Config {
             keybindings: default_bindings(),
             double_taps: Vec::new(),
             input: InputConfig::default(),
+            taskbar: TaskbarConfig::default(),
             rules: Vec::new(),
         }
     }
@@ -143,6 +147,7 @@ impl FromStr for Config {
             )));
         }
         let input = InputConfig::from_raw(raw.input)?;
+        raw.taskbar.rgba().map_err(Error)?;
         let (keybindings, double_taps) = match raw.keybindings {
             Some(bindings) => parse_bindings(bindings)?,
             None => (default_bindings(), Vec::new()),
@@ -171,6 +176,7 @@ impl FromStr for Config {
             keybindings,
             double_taps,
             input,
+            taskbar: raw.taskbar,
             rules: raw.rules,
         })
     }
@@ -365,6 +371,7 @@ struct RawConfig {
     border: BorderConfig,
     dim: DimConfig,
     input: input::RawInput,
+    taskbar: TaskbarConfig,
     scratchpads: RawScratchpads,
     quake: QuakeConfig,
     workspaces: Option<Vec<Workspace>>,

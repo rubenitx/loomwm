@@ -29,6 +29,8 @@ pub(super) const WAKE_EVENTS: u32 = WM_APP + 1;
 #[derive(Clone, Copy)]
 pub(super) enum Event {
     Display,
+    /// Explorer recreated the taskbar; its styling must be applied again.
+    Taskbar,
     Inspect(WindowId),
     Destroy(WindowId),
     Minimize(WindowId),
@@ -187,6 +189,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     match msg {
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             enqueue(Event::Display);
+            LRESULT(0)
+        }
+        _ if msg == super::taskbar::taskbar_created_message() => {
+            enqueue(Event::Taskbar);
             LRESULT(0)
         }
         WM_QUERYENDSESSION => LRESULT(1),

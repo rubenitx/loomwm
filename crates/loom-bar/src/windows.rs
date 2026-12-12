@@ -1,6 +1,7 @@
 mod clock;
 mod icons;
 mod native;
+mod palette;
 mod stats;
 
 use std::{
@@ -464,7 +465,12 @@ async fn sync_monitors(
     }
 }
 
-pub(super) fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sender<BarAction>) {
+pub(super) fn run(
+    config: BarConfig,
+    show_bar: bool,
+    updates: Receiver<BarModel>,
+    actions: Sender<BarAction>,
+) {
     let _dpi = PerMonitorDpi::enter();
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
@@ -478,6 +484,8 @@ pub(super) fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sende
                 let mut next_clock_update = Instant::now();
                 let mut next_stats_update = next_clock_update;
                 let icons = Rc::new(RefCell::new(Icons::default()));
+                let mut palette =
+                    palette::PaletteHost::new(config.accent, actions.clone(), icons.clone());
                 loop {
                     let mut changed = false;
                     // Bound each drain so continuous updates cannot starve the UI.
@@ -494,20 +502,26 @@ pub(super) fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sende
                             }
                         }
                     }
+                    if let Some(model) = &model {
+                        palette.sync(cx, model, changed).await;
+                    }
                     let now = Instant::now();
-                    if config.show_clock && now >= next_clock_update {
+                    if show_bar && config.show_clock && now >= next_clock_update {
                         next_clock_update = now + Duration::from_secs(1);
                         let clock = local_time();
                         changed |= clock != readouts.clock;
                         readouts.clock = clock;
                     }
-                    if config.show_stats && now >= next_stats_update {
+                    if show_bar && config.show_stats && now >= next_stats_update {
                         next_stats_update = now + Duration::from_secs(2);
                         let stats = sampler.sample();
                         changed |= stats != readouts.stats;
                         readouts.stats = stats;
                     }
-                    if changed && let Some(model) = &model {
+                    if show_bar
+                        && changed
+                        && let Some(model) = &model
+                    {
                         sync_monitors(cx, &mut bars, model, &readouts, config, &actions, &icons)
                             .await;
                     }

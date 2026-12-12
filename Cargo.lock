@@ -2510,6 +2510,7 @@ version = "0.0.1"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "loom-config",
  "loom-core",
  "windows 0.62.2",
 ]

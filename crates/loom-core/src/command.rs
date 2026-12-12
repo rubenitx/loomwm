@@ -61,6 +61,7 @@ pub enum Command {
     Reload,
     Quit,
     ToggleBar,
+    TogglePalette,
     Exec(String),
 }
 
@@ -137,6 +138,7 @@ fn parse(input: &str) -> Option<Command> {
         ("reload", "") => Reload,
         ("quit", "") => Quit,
         ("toggle-bar", "") => ToggleBar,
+        ("toggle-palette", "") => TogglePalette,
         ("exec", command_line) if !command_line.is_empty() => Exec(command_line.into()),
         _ => return None,
     })
@@ -185,6 +187,7 @@ impl fmt::Display for Command {
             Reload => f.write_str("reload"),
             Quit => f.write_str("quit"),
             ToggleBar => f.write_str("toggle-bar"),
+            TogglePalette => f.write_str("toggle-palette"),
             Exec(command_line) => write!(f, "exec {command_line}"),
         }
     }

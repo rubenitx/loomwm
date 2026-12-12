@@ -100,6 +100,10 @@ mod tests {
             parse_request(br#"{"command":"focus left"}"#),
             Ok(Request::Command(Command::Focus(Direction::Left)))
         );
+        assert_eq!(
+            parse_request(br#"{"command":"toggle-palette"}"#),
+            Ok(Request::Command(Command::TogglePalette))
+        );
         assert_eq!(parse_request(br#"{"query":"state"}"#), Ok(Request::State));
         assert_eq!(
             parse_request(br#"{"subscribe":true}"#),
@@ -147,6 +151,9 @@ mod tests {
             r#"{"ok":false,"error":"bad\ncommand"}"#
         );
         let update = Update {
+            // UI-only metadata must never change the wire response.
+            palette_requests: 1,
+            bindings: loom_config::Config::default().keybindings,
             snapshot: Snapshot {
                 monitors: vec![],
                 workspaces: vec![],

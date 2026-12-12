@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, path::PathBuf, sync::mpsc::Receiver};
 
-use loom_config::Config;
+use loom_config::{Binding, Config};
 use loom_core::{Command, Snapshot, WindowId};
 
 use crate::Result;
@@ -19,10 +19,12 @@ pub struct WindowMeta {
     pub process_path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Update {
     pub snapshot: Snapshot,
     pub windows: HashMap<WindowId, WindowMeta>,
+    pub palette_requests: u64,
+    pub bindings: Vec<Binding>,
 }
 
 /// Owns the daemon; dropping it requests shutdown and waits for restoration.

@@ -62,6 +62,7 @@ fn documented_file_matches_defaults_and_has_every_binding() {
         ("alt+shift+q", "close"),
         ("alt+shift+r", "reload"),
         ("alt+shift+e", "quit"),
+        ("ctrl+alt+space", "toggle-palette"),
     ];
     assert_eq!(parsed.keybindings.len(), expected.len());
     for (key, command) in expected {

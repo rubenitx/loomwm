@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 loom-core.workspace = true
+loom-config.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

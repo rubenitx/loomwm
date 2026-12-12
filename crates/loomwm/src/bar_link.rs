@@ -29,6 +29,8 @@ pub fn bar_config(config: &loom_config::BarConfig) -> BarConfig {
 pub fn bar_model(update: loom_win32::daemon::Update) -> BarModel {
     BarModel {
         snapshot: update.snapshot,
+        palette_requests: update.palette_requests,
+        bindings: update.bindings,
         windows: update
             .windows
             .into_iter()
@@ -45,9 +47,61 @@ pub fn bar_model(update: loom_win32::daemon::Update) -> BarModel {
     }
 }
 
+#[cfg(windows)]
+pub fn send_action(
+    commands: &loom_win32::daemon::CommandSender,
+    action: loom_bar::BarAction,
+) -> loom_win32::Result<()> {
+    use loom_bar::BarAction;
+    use loom_core::{Command, WorkspaceTarget};
+
+    match action {
+        BarAction::SwitchWorkspace(name) => {
+            commands.send(Command::Workspace(WorkspaceTarget::Named(name)))
+        }
+        BarAction::FocusWindow(id) => commands.focus_window(id),
+        BarAction::Run(command) => commands.send(command),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_model_carries_palette_requests_and_configured_bindings() {
+        let id = loom_core::WindowId(42);
+        let snapshot = loom_core::Snapshot {
+            monitors: vec![],
+            workspaces: vec![],
+            focused_window: Some(id),
+        };
+        let path = r"C:\Windows\notepad.exe";
+        let bindings = loom_config::Config::default().keybindings;
+        let model = bar_model(loom_win32::daemon::Update {
+            snapshot: snapshot.clone(),
+            windows: [(
+                id,
+                loom_win32::daemon::WindowMeta {
+                    title: "Notes".into(),
+                    process_path: path.into(),
+                },
+            )]
+            .into(),
+            palette_requests: 2,
+            bindings: bindings.clone(),
+        });
+        assert_eq!(model.snapshot, snapshot);
+        assert_eq!(
+            model.windows[&id],
+            WindowMeta {
+                title: "Notes".into(),
+                process_path: path.into()
+            }
+        );
+        assert_eq!(model.palette_requests, 2);
+        assert_eq!(model.bindings, bindings);
+    }
 
     #[test]
     fn accent_accepts_hex_with_or_without_hash() {

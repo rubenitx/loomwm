@@ -505,6 +505,13 @@ fn backend_actions_return_only_their_effect_and_do_not_mutate_the_world() {
                 ..Effects::default()
             },
         ),
+        (
+            "toggle-palette",
+            Effects {
+                toggle_palette: true,
+                ..Effects::default()
+            },
+        ),
     ] {
         assert_eq!(run(&mut world, cmd), expected);
         assert_eq!(world.snapshot(), before);
@@ -555,6 +562,7 @@ fn every_command_parses_and_displays_round_trip() {
         "reload",
         "quit",
         "toggle-bar",
+        "toggle-palette",
         "exec app --flag  \"two words\"",
     ] {
         let parsed: Command = input.parse().unwrap();

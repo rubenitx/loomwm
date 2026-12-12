@@ -308,6 +308,7 @@ struct State {
     monitors: Vec<MonitorInfo>,
     metadata: HashMap<WindowId, WindowMeta>,
     minimized_workspaces: HashMap<WindowId, (String, bool)>,
+    palette_requests: u64,
     hotkeys: hotkeys::Hotkeys,
     accent: Option<u32>,
 }
@@ -325,6 +326,7 @@ impl State {
             monitors,
             metadata: HashMap::new(),
             minimized_workspaces: HashMap::new(),
+            palette_requests: 0,
             hotkeys: hotkeys::Hotkeys::default(),
             accent: None,
         };
@@ -481,6 +483,9 @@ impl State {
                     self.config.bar.enabled = !self.config.bar.enabled;
                     self.reserve_bar();
                 }
+                if effects.toggle_palette {
+                    self.palette_requests = self.palette_requests.wrapping_add(1);
+                }
                 effects.focus
             }
             Request::Focus(id) => self.world.on_focus(id).then_some(id),
@@ -546,10 +551,18 @@ impl State {
         let update = Update {
             snapshot: self.world.snapshot(),
             windows: self.metadata.clone(),
+            palette_requests: self.palette_requests,
+            bindings: self.config.keybindings.clone(),
         };
         let mut updates = lock(&channels.updates);
         if updates.latest.as_ref() != Some(&update) {
-            updates.listeners.retain(|listener| listener.send(&update));
+            let state_changed = updates.latest.as_ref().is_none_or(|latest| {
+                latest.snapshot != update.snapshot || latest.windows != update.windows
+            });
+            // Pipe subscriptions expose state, not the local UI's palette requests or bindings.
+            updates.listeners.retain(|listener| {
+                (!state_changed && matches!(listener, Listener::Pipe(_))) || listener.send(&update)
+            });
             updates.latest = Some(update);
         }
     }

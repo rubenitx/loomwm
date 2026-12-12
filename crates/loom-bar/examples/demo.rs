@@ -52,12 +52,15 @@ fn main() {
     let (updates, receiver) = mpsc::channel();
     let (actions, input) = mpsc::channel();
     let feed = thread::spawn(move || {
+        let mut palette_requests = 0u64;
         let mut cycle = [1, 2, 3, 4, 5].into_iter().cycle().map(WindowId);
         world.on_focus(cycle.next().unwrap());
         loop {
             let model = BarModel {
                 snapshot: world.snapshot(),
                 windows: metadata.clone(),
+                palette_requests,
+                bindings: vec![],
             };
             if updates.send(model).is_err() {
                 break;
@@ -68,6 +71,15 @@ fn main() {
                 }
                 Ok(BarAction::SwitchWorkspace(name)) => {
                     world.execute(&Command::Workspace(WorkspaceTarget::Named(name)));
+                }
+                Ok(BarAction::Run(command)) => {
+                    let effects = world.execute(&command);
+                    if effects.quit {
+                        break;
+                    }
+                    if effects.toggle_palette {
+                        palette_requests = palette_requests.wrapping_add(1);
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     world.on_focus(cycle.next().unwrap());

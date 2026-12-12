@@ -90,9 +90,15 @@ to check the current user's registration and `loomwm autostart disable` to remov
 | `Ctrl+Alt+Z` | Back to the previous workspace |
 | `Ctrl+Alt+Shift+↑/↓` | Move the window to the previous / next workspace |
 | `Ctrl+Win+Tab` | Focus the next monitor |
+| `Ctrl+Alt+Space` | Toggle the command palette |
 | `Alt+Shift+Q` | Close the focused window |
 | `Alt+Shift+R` | Reload the config |
 | `Alt+Shift+E` | Quit loomwm (windows are restored) |
+
+The palette searches windows across all workspaces and lists commands with their configured
+shortcuts. Type to filter, use the arrows or Tab / Shift+Tab to select, and press Enter to
+activate the result. Esc or switching away closes the palette. If you have an existing
+`[keybindings]` table, add `"ctrl+alt+space" = "toggle-palette"` to enable the shortcut.
 
 ## Configuration
 
@@ -144,7 +150,7 @@ Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down
 `move-to-workspace <name>|next|prev`, `focus-monitor next|prev`, `move-to-monitor next|prev`,
 `cycle-width next|prev`, `set-width <0.1-1.0>`, `resize <±fraction>`, `toggle-full-width`,
 `toggle-fullscreen`, `toggle-floating`, `balance`, `center`, `close`, `reload`, `quit`,
-`exec <command line>` (keybindings only; refused over IPC).
+`toggle-palette`, `exec <command line>` (configured bindings and palette only; refused over IPC).
 
 ## Scripting with `loomc`
 
@@ -181,7 +187,8 @@ crates/
 - [x] GPUI workspace bar with application icons
 - [x] IPC and `loomc`
 - [ ] Smooth scroll animations
-- [ ] Command palette and window switcher (GPUI)
+- [x] Command palette (GPUI)
+- [ ] Window switcher (GPUI)
 - [ ] Overview of all workspaces
 - [ ] Dwindle (BSP) layout per workspace
 

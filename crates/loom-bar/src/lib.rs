@@ -1,6 +1,7 @@
 //! Workspace bar with a channel-based API independent of the window manager thread.
 
-use loom_core::{Snapshot, WindowId};
+use loom_config::Binding;
+use loom_core::{Command, Snapshot, WindowId};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -9,6 +10,8 @@ use std::{
 
 #[cfg(any(windows, test))]
 mod bmp;
+#[cfg(any(windows, test))]
+mod palette;
 #[cfg(any(windows, test))]
 mod presentation;
 #[cfg(any(windows, test))]
@@ -52,6 +55,9 @@ impl Default for BarConfig {
 pub struct BarModel {
     pub snapshot: Snapshot,
     pub windows: HashMap<WindowId, WindowMeta>,
+    /// Cumulative toggle requests; ordinary updates leave this unchanged.
+    pub palette_requests: u64,
+    pub bindings: Vec<Binding>,
 }
 
 /// Display metadata for a window. An empty path means no executable was resolved.
@@ -62,17 +68,28 @@ pub struct WindowMeta {
 }
 
 /// A request for the window manager, sent without activating the bar.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BarAction {
     SwitchWorkspace(String),
     FocusWindow(WindowId),
+    Run(Command),
 }
 
 /// Runs the Windows GPUI event loop on this thread until the update channel closes.
 /// On other platforms this returns immediately without opening any windows.
 pub fn run(config: BarConfig, updates: Receiver<BarModel>, actions: Sender<BarAction>) {
+    run_with_bar_visibility(config, true, updates, actions);
+}
+
+/// Runs the palette even when the workspace bar windows are disabled.
+pub fn run_with_bar_visibility(
+    config: BarConfig,
+    show_bar: bool,
+    updates: Receiver<BarModel>,
+    actions: Sender<BarAction>,
+) {
     #[cfg(windows)]
-    windows::run(config, updates, actions);
+    windows::run(config, show_bar, updates, actions);
     #[cfg(not(windows))]
-    let _ = (config, updates, actions);
+    let _ = (config, show_bar, updates, actions);
 }

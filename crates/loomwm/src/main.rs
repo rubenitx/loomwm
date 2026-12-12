@@ -125,17 +125,15 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
     let with_bar = config.bar.enabled && !options.no_bar;
     let bar = bar_link::bar_config(&config.bar);
     let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path), !with_bar)?;
-    if with_bar {
-        run_bar(&daemon, bar);
-        log::info!("bar closed; the window manager keeps running until it is told to quit");
-    }
+    run_bar(&daemon, bar, with_bar);
+    log::info!("UI closed; the window manager keeps running until it is told to quit");
     daemon.join()?;
     Ok(())
 }
 
 /// Runs the GPUI bar on this thread until the daemon stops publishing updates.
 #[cfg(windows)]
-fn run_bar(daemon: &loom_win32::daemon::DaemonHandle, config: loom_bar::BarConfig) {
+fn run_bar(daemon: &loom_win32::daemon::DaemonHandle, config: loom_bar::BarConfig, show_bar: bool) {
     use std::sync::mpsc;
     use std::thread;
 
@@ -153,19 +151,14 @@ fn run_bar(daemon: &loom_win32::daemon::DaemonHandle, config: loom_bar::BarConfi
     let commands = daemon.sender();
     thread::spawn(move || {
         for action in action_rx {
-            let result = match action {
-                loom_bar::BarAction::SwitchWorkspace(name) => commands.send(
-                    loom_core::Command::Workspace(loom_core::WorkspaceTarget::Named(name)),
-                ),
-                loom_bar::BarAction::FocusWindow(id) => commands.focus_window(id),
-            };
+            let result = bar_link::send_action(&commands, action);
             if let Err(error) = result {
                 log::warn!("bar action dropped: {error}");
             }
         }
     });
 
-    loom_bar::run(config, model_rx, action_tx);
+    loom_bar::run_with_bar_visibility(config, show_bar, model_rx, action_tx);
 }
 
 #[cfg(not(windows))]

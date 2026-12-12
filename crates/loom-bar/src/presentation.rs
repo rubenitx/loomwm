@@ -140,6 +140,8 @@ mod tests {
                 ],
                 focused_window: Some(WindowId(1)),
             },
+            palette_requests: 0,
+            bindings: vec![],
             windows: [(
                 WindowId(1),
                 WindowMeta {

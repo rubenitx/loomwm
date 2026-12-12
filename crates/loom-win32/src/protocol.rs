@@ -32,10 +32,13 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
             Err(error) => format!("invalid JSON: {error}"),
         })?;
     match request {
-        WireRequest::Command(text) => text
-            .parse::<Command>()
-            .map(Request::Command)
-            .map_err(|error| error.to_string()),
+        WireRequest::Command(text) => match text.parse::<Command>() {
+            // A pipe client may run at a lower integrity level than the daemon,
+            // so it must not be able to start processes with the daemon's token.
+            Ok(Command::Exec(_)) => Err("exec is only allowed from keybindings".into()),
+            Ok(command) => Ok(Request::Command(command)),
+            Err(error) => Err(error.to_string()),
+        },
         WireRequest::Query(query) if query == "state" => Ok(Request::State),
         WireRequest::Subscribe(true) => Ok(Request::Subscribe),
         _ => Err("unknown request".into()),
@@ -82,6 +85,14 @@ mod tests {
     use crate::daemon::WindowMeta;
     use loom_core::{Direction, Snapshot, WindowId};
     use serde_json::{Value, json};
+
+    #[test]
+    fn exec_is_refused_over_ipc() {
+        assert_eq!(
+            parse_request(br#"{"command":"exec calc.exe"}"#),
+            Err("exec is only allowed from keybindings".into())
+        );
+    }
 
     #[test]
     fn parses_each_request() {

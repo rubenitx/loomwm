@@ -126,7 +126,7 @@ Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down
 `move-to-workspace <name>|next|prev`, `focus-monitor next|prev`, `move-to-monitor next|prev`,
 `cycle-width next|prev`, `set-width <0.1-1.0>`, `resize <±fraction>`, `toggle-full-width`,
 `toggle-fullscreen`, `balance`, `center`, `close`, `reload`, `quit`,
-`exec <command line>`.
+`exec <command line>` (keybindings only; refused over IPC).
 
 ## Scripting with `loomc`
 

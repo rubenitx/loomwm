@@ -16,7 +16,8 @@ only runs on Windows and exits with **1**.
 Connect to the local named pipe `\\.\pipe\loomwm` as the user running the
 daemon. Send one UTF-8 JSON object per line. A command such as
 `{"command":"focus left"}` receives `{"ok":true}` after the WM thread processes
-it. This acknowledges the command, not the success of any external program or
+it. `exec` commands are refused over the pipe (they only run from keybindings).
+This acknowledges the command, not the success of any external program or
 Win32 side effect. Errors use `{"ok":false,"error":"..."}`.
 
 `{"query":"state"}` receives `{"ok":true,"state":<Snapshot>,"windows":{...}}`;

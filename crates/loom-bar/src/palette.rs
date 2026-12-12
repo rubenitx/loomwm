@@ -81,6 +81,7 @@ pub(crate) fn rows(model: &BarModel, bindings: &[Binding]) -> Vec<Row> {
         "cycle-width next",
         "cycle-width prev",
         "toggle-full-width",
+        "toggle-layout",
         "toggle-fullscreen",
         "toggle-floating",
         "balance",
@@ -249,6 +250,7 @@ mod tests {
                 scratchpads: vec![],
                 monitors: vec![],
                 workspaces: vec![WorkspaceSnapshot {
+                    layout: loom_core::LayoutKind::Niri,
                     name: "2".into(),
                     label: Some("Web".into()),
                     monitor: MonitorId(1),

@@ -1,10 +1,10 @@
-//! Workspace and monitor state built on the strip layout engine.
+//! Workspace and monitor state for the tiled layout engines.
 
 use std::collections::BTreeMap;
 
 use crate::{
-    ColumnDirection, Command, Direction, LayoutSettings, Placement, Rect, Step, Strip, WindowId,
-    WorkspaceTarget, command::SCRATCHPAD_SLOTS,
+    ColumnDirection, Command, Direction, LayoutKind, LayoutSettings, Placement, Rect, Step, Strip,
+    WindowId, WorkspaceTarget, command::SCRATCHPAD_SLOTS, dwindle::Dwindle,
 };
 
 /// Stable identifier of a backend monitor.
@@ -27,6 +27,7 @@ pub struct WorkspaceConfig {
     pub name: String,
     pub label: Option<String>,
     pub monitor: Option<usize>,
+    pub layout: Option<LayoutKind>,
 }
 
 /// Actions the backend should perform after a command.
@@ -96,6 +97,8 @@ pub struct WorkspaceSnapshot {
     pub monitor: MonitorId,
     pub active: bool,
     pub focused: bool,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub layout: LayoutKind,
     pub columns: Vec<Vec<WindowId>>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub floating: Vec<WindowId>,
@@ -114,12 +117,126 @@ enum Home {
 }
 
 #[derive(Debug)]
+enum Tiling {
+    Niri(Strip),
+    Dwindle(Dwindle),
+}
+
+impl Tiling {
+    fn new(kind: LayoutKind, settings: &LayoutSettings) -> Self {
+        match kind {
+            LayoutKind::Niri => Self::Niri(Strip::new(settings.clone())),
+            LayoutKind::Dwindle => Self::Dwindle(Dwindle::default()),
+        }
+    }
+
+    fn kind(&self) -> LayoutKind {
+        match self {
+            Self::Niri(_) => LayoutKind::Niri,
+            Self::Dwindle(_) => LayoutKind::Dwindle,
+        }
+    }
+
+    fn contains(&self, id: WindowId) -> bool {
+        match self {
+            Self::Niri(strip) => strip.contains(id),
+            Self::Dwindle(tree) => tree.contains(id),
+        }
+    }
+
+    fn windows(&self) -> Vec<WindowId> {
+        match self {
+            Self::Niri(strip) => strip.windows().collect(),
+            Self::Dwindle(tree) => tree.windows(),
+        }
+    }
+
+    fn columns(&self) -> Vec<Vec<WindowId>> {
+        match self {
+            Self::Niri(strip) => strip
+                .columns()
+                .iter()
+                .map(|column| column.windows().to_vec())
+                .collect(),
+            Self::Dwindle(tree) => tree.windows().into_iter().map(|id| vec![id]).collect(),
+        }
+    }
+
+    fn focused_window(&self) -> Option<WindowId> {
+        match self {
+            Self::Niri(strip) => strip.focused_window(),
+            Self::Dwindle(tree) => tree.focused_window(),
+        }
+    }
+
+    fn fullscreen_window(&self) -> Option<WindowId> {
+        match self {
+            Self::Niri(strip) => strip.fullscreen_window(),
+            Self::Dwindle(tree) => tree.fullscreen_window(),
+        }
+    }
+
+    fn focus_window(&mut self, id: WindowId) {
+        match self {
+            Self::Niri(strip) => {
+                strip.focus_window(id);
+            }
+            Self::Dwindle(tree) => tree.focus_window(id),
+        }
+    }
+
+    fn add_window(&mut self, id: WindowId, area: Rect, gap: i32) -> bool {
+        match self {
+            Self::Niri(strip) => strip.add_window(id),
+            Self::Dwindle(tree) => tree.add_window(id, area, gap),
+        }
+    }
+
+    fn remove_window(&mut self, id: WindowId) -> bool {
+        match self {
+            Self::Niri(strip) => strip.remove_window(id),
+            Self::Dwindle(tree) => tree.remove_window(id),
+        }
+    }
+
+    fn layout(&mut self, area: Rect, gap: i32) -> Vec<Placement> {
+        match self {
+            Self::Niri(strip) => strip.layout(area),
+            Self::Dwindle(tree) => tree.layout(area, gap),
+        }
+    }
+
+    fn toggle(&mut self, area: Rect, settings: &LayoutSettings) {
+        let kind = match self.kind() {
+            LayoutKind::Niri => LayoutKind::Dwindle,
+            LayoutKind::Dwindle => LayoutKind::Niri,
+        };
+        let mut next = Self::new(kind, settings);
+        for id in self.windows() {
+            next.add_window(id, area, settings.tiled_gap());
+        }
+        let focused = self.focused_window();
+        if let Some(fullscreen) = self.fullscreen_window() {
+            next.focus_window(fullscreen);
+            match &mut next {
+                Self::Niri(strip) => strip.toggle_fullscreen(),
+                Self::Dwindle(tree) => tree.toggle_fullscreen(),
+            }
+        }
+        if let Some(id) = focused {
+            next.focus_window(id);
+        }
+        *self = next;
+    }
+}
+
+#[derive(Debug)]
 struct Workspace {
     name: String,
     label: Option<String>,
     home: Home,
     monitor: Option<usize>,
-    strip: Strip,
+    tiling: Tiling,
     floating: Vec<WindowId>,
     focused_float: Option<WindowId>,
 }
@@ -127,18 +244,18 @@ struct Workspace {
 impl Workspace {
     fn focused_window(&self) -> Option<WindowId> {
         self.focused_float
-            .or_else(|| self.strip.focused_window())
+            .or_else(|| self.tiling.focused_window())
             .or_else(|| self.floating.last().copied())
     }
 
-    fn add_window(&mut self, id: WindowId, floating: bool) -> bool {
+    fn add_window(&mut self, id: WindowId, floating: bool, area: Rect, gap: i32) -> bool {
         if floating {
             self.floating.push(id);
             self.focused_float = Some(id);
             true
         } else {
             self.focused_float = None;
-            self.strip.add_window(id)
+            self.tiling.add_window(id, area, gap)
         }
     }
 
@@ -150,7 +267,7 @@ impl Workspace {
             }
             true
         } else {
-            self.strip.remove_window(id)
+            self.tiling.remove_window(id)
         }
     }
 
@@ -159,15 +276,15 @@ impl Workspace {
             self.focused_float = Some(id);
         } else {
             self.focused_float = None;
-            self.strip.focus_window(id);
+            self.tiling.focus_window(id);
         }
     }
 
-    fn toggle_floating(&mut self) {
+    fn toggle_floating(&mut self, area: Rect, gap: i32) {
         if let Some(id) = self.focused_window() {
             let floating = self.floating.contains(&id);
             self.remove_window(id);
-            self.add_window(id, !floating);
+            self.add_window(id, !floating, area, gap);
         }
     }
 }
@@ -210,12 +327,12 @@ impl World {
         };
         if workspaces.is_empty() {
             for i in 1..=9 {
-                world.push_workspace(i.to_string(), None, Home::RoundRobin, None);
+                world.push_workspace(i.to_string(), None, Home::RoundRobin, None, None);
             }
         } else {
             for config in workspaces {
                 let home = config.monitor.map_or(Home::RoundRobin, Home::Index);
-                world.push_workspace(config.name, config.label, home, None);
+                world.push_workspace(config.name, config.label, home, None, config.layout);
             }
         }
         world
@@ -252,7 +369,7 @@ impl World {
                 })
                 .unwrap_or_else(|| {
                     let name = self.next_workspace_name();
-                    self.push_workspace(name, None, Home::Monitor(info.id), Some(index))
+                    self.push_workspace(name, None, Home::Monitor(info.id), Some(index), None)
                 });
             current.push(Monitor { info, active });
         }
@@ -267,7 +384,9 @@ impl World {
     /// Applies new layout settings to every workspace (config reload).
     pub fn set_settings(&mut self, settings: LayoutSettings) {
         for workspace in &mut self.workspaces {
-            workspace.strip.set_settings(settings.clone());
+            if let Tiling::Niri(strip) = &mut workspace.tiling {
+                strip.set_settings(settings.clone());
+            }
         }
         self.settings = settings;
     }
@@ -352,14 +471,14 @@ impl World {
         let workspace = match workspace {
             Some(name) => self.named_workspace(name).unwrap_or_else(|| {
                 let monitor = (!self.monitors.is_empty()).then_some(0);
-                self.push_workspace(name.into(), None, Home::Index(0), monitor)
+                self.push_workspace(name.into(), None, Home::Index(0), monitor, None)
             }),
             None => match self.active_workspace() {
                 Some(index) => index,
                 None => return false,
             },
         };
-        let added = self.workspaces[workspace].add_window(id, floating);
+        let added = self.insert_window(workspace, id, floating);
         if added && self.is_active(workspace) {
             self.activate(workspace);
         }
@@ -393,7 +512,7 @@ impl World {
         let visible = self.overlay_visible(id);
         self.detach_window(id);
         if !visible {
-            self.workspaces[target].add_window(id, true);
+            self.insert_window(target, id, true);
         }
         self.focused_window()
     }
@@ -495,10 +614,17 @@ impl World {
                         .focused_window()
                         .is_some_and(|id| self.floating_mode(id) == FloatingMode::Workspace)
                 {
-                    self.workspaces[index].toggle_floating();
+                    let area = self.workspace_area(index);
+                    self.workspaces[index].toggle_floating(area, self.settings.tiled_gap());
                 }
             }
-            _ => effects.focus = self.execute_strip(command),
+            ToggleLayout => {
+                if let Some(index) = self.active_workspace() {
+                    let area = self.workspace_area(index);
+                    self.workspaces[index].tiling.toggle(area, &self.settings);
+                }
+            }
+            _ => effects.focus = self.execute_tiling(command),
         }
         effects
     }
@@ -513,15 +639,20 @@ impl World {
             });
             let visible = monitor.is_some_and(|i| self.monitors[i].active == index);
             if let Some(monitor) = monitor.filter(|_| visible) {
-                placements.extend(workspace.strip.layout(area).into_iter().map(|mut p| {
-                    p.visible &=
-                        !self.monitors.iter().enumerate().any(|(i, other)| {
-                            i != monitor && p.rect.intersects(&other.info.bounds)
-                        });
-                    p
-                }));
+                placements.extend(
+                    workspace
+                        .tiling
+                        .layout(area, self.settings.tiled_gap())
+                        .into_iter()
+                        .map(|mut p| {
+                            p.visible &= !self.monitors.iter().enumerate().any(|(i, other)| {
+                                i != monitor && p.rect.intersects(&other.info.bounds)
+                            });
+                            p
+                        }),
+                );
             } else {
-                placements.extend(workspace.strip.windows().map(|id| Placement {
+                placements.extend(workspace.tiling.windows().into_iter().map(|id| Placement {
                     id,
                     rect: Rect::default(),
                     visible: false,
@@ -585,12 +716,8 @@ impl World {
                         .map_or(MonitorId(0), |i| self.monitors[i].info.id),
                     active: self.is_active(index),
                     focused: focused == Some(index),
-                    columns: workspace
-                        .strip
-                        .columns()
-                        .iter()
-                        .map(|column| column.windows().to_vec())
-                        .collect(),
+                    layout: workspace.tiling.kind(),
+                    columns: workspace.tiling.columns(),
                     floating: workspace.floating.clone(),
                     focused_window: workspace.focused_window(),
                 })
@@ -620,16 +747,41 @@ impl World {
             .map(|index| self.workspaces[index].name.as_str())
     }
 
-    fn execute_strip(&mut self, command: &Command) -> Option<WindowId> {
+    fn execute_tiling(&mut self, command: &Command) -> Option<WindowId> {
         use Command::*;
 
-        let monitor = &self.monitors[self.focused_monitor?];
-        let workspace = &mut self.workspaces[monitor.active];
+        let index = self.active_workspace()?;
+        let area = self.workspace_area(index);
+        let workspace = &mut self.workspaces[index];
+        if let Tiling::Dwindle(tree) = &mut workspace.tiling {
+            let gap = self.settings.tiled_gap();
+            return match *command {
+                Focus(direction) => {
+                    let id = tree.navigate(direction, area, gap, false)?;
+                    workspace.focused_float = None;
+                    Some(id)
+                }
+                Move(direction) if workspace.focused_float.is_none() => {
+                    tree.navigate(direction, area, gap, true)
+                }
+                Resize(delta) if workspace.focused_float.is_none() => {
+                    tree.resize(delta);
+                    None
+                }
+                ToggleFullscreen if workspace.focused_float.is_none() => {
+                    tree.toggle_fullscreen();
+                    None
+                }
+                _ => None,
+            };
+        }
         let changes_focus = matches!(command, Focus(_) | FocusFirst | FocusLast | FocusColumn(_));
         if !changes_focus && workspace.focused_float.is_some() {
             return None;
         }
-        let strip = &mut workspace.strip;
+        let Tiling::Niri(strip) = &mut workspace.tiling else {
+            unreachable!()
+        };
         match *command {
             Focus(direction) => match direction {
                 Direction::Left => strip.focus_left(),
@@ -659,7 +811,6 @@ impl World {
             ToggleFullscreen => strip.toggle_fullscreen(),
             Balance => strip.balance(),
             Center => {
-                let area = work_area(&monitor.info, self.reserved_top);
                 strip.center_focused(area.inset(strip.settings().gap).w);
             }
             _ => unreachable!("non-strip command"),
@@ -679,6 +830,7 @@ impl World {
         label: Option<String>,
         home: Home,
         monitor: Option<usize>,
+        layout: Option<LayoutKind>,
     ) -> usize {
         let index = self.workspaces.len();
         self.workspaces.push(Workspace {
@@ -686,7 +838,10 @@ impl World {
             label,
             home,
             monitor,
-            strip: Strip::new(self.settings.clone()),
+            tiling: Tiling::new(
+                layout.unwrap_or(self.settings.default_layout),
+                &self.settings,
+            ),
             floating: Vec::new(),
             focused_float: None,
         });
@@ -707,7 +862,7 @@ impl World {
     fn window_workspace(&self, id: WindowId) -> Option<usize> {
         self.workspaces
             .iter()
-            .position(|workspace| workspace.strip.contains(id) || workspace.floating.contains(&id))
+            .position(|workspace| workspace.tiling.contains(id) || workspace.floating.contains(&id))
     }
 
     fn active_workspace(&self) -> Option<usize> {
@@ -761,6 +916,26 @@ impl World {
         Some(self.monitors[wrapped(current, self.monitors.len(), step)].active)
     }
 
+    /// Whether this window is the fullscreen tile in its workspace.
+    pub fn is_fullscreen(&self, id: WindowId) -> bool {
+        self.window_workspace(id)
+            .is_some_and(|index| self.workspaces[index].tiling.fullscreen_window() == Some(id))
+    }
+
+    fn workspace_area(&self, index: usize) -> Rect {
+        self.workspaces[index]
+            .monitor
+            .or((!self.monitors.is_empty()).then_some(0))
+            .map_or_else(Rect::default, |i| {
+                work_area(&self.monitors[i].info, self.reserved_top)
+            })
+    }
+
+    fn insert_window(&mut self, index: usize, id: WindowId, floating: bool) -> bool {
+        let area = self.workspace_area(index);
+        self.workspaces[index].add_window(id, floating, area, self.settings.tiled_gap())
+    }
+
     fn move_window(&mut self, target: usize) -> bool {
         let Some(source) = self.active_workspace().filter(|&source| source != target) else {
             return false;
@@ -770,7 +945,7 @@ impl World {
         };
         let floating = self.workspaces[source].floating.contains(&id);
         self.workspaces[source].remove_window(id);
-        self.workspaces[target].add_window(id, floating)
+        self.insert_window(target, id, floating)
     }
 }
 

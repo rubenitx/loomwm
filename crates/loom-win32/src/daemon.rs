@@ -8,6 +8,8 @@ use loom_core::{Command, Snapshot, WindowId};
 use crate::Result;
 
 #[cfg(any(windows, test))]
+mod animation;
+#[cfg(any(windows, test))]
 mod decisions;
 #[cfg(windows)]
 mod platform;

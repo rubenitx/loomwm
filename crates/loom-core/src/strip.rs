@@ -1,4 +1,4 @@
-use crate::Rect;
+use crate::{LayoutKind, Rect};
 
 /// Opaque identifier of a managed window (an `HWND` on Windows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -20,6 +20,8 @@ pub enum CenterMode {
 /// Layout tunables shared by every strip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutSettings {
+    /// Layout used when creating workspaces without an override.
+    pub default_layout: LayoutKind,
     /// Gap in pixels between columns, between stacked windows and around the edges.
     pub gap: i32,
     /// Width of a new column as a fraction of the viewport.
@@ -34,6 +36,7 @@ pub struct LayoutSettings {
 impl Default for LayoutSettings {
     fn default() -> Self {
         Self {
+            default_layout: LayoutKind::Niri,
             gap: 16,
             default_width: 0.5,
             width_presets: vec![1.0 / 3.0, 0.5, 2.0 / 3.0],
@@ -44,9 +47,13 @@ impl Default for LayoutSettings {
 }
 
 impl LayoutSettings {
+    pub(crate) fn tiled_gap(&self) -> i32 {
+        self.gap.clamp(0, 200)
+    }
+
     /// Returns a copy with every value forced into its valid range.
     pub fn sanitized(mut self) -> Self {
-        self.gap = self.gap.clamp(0, 200);
+        self.gap = self.tiled_gap();
         self.default_width = clamp_width(self.default_width);
         self.width_presets.retain(|w| w.is_finite());
         for width in &mut self.width_presets {

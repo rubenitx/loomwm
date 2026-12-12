@@ -6,7 +6,7 @@ use std::{
     process::ExitCode,
 };
 
-use loom_core::{LayoutSettings, Strip};
+use loom_core::{LayoutSettings, MonitorId, MonitorInfo, World};
 
 mod autostart;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -97,13 +97,19 @@ fn dry_run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let area = loom_win32::primary_work_area()?;
     let windows = loom_win32::tileable_windows()?;
-    let mut strip = Strip::new(settings);
+    let mut world = World::new(settings, Vec::new());
+    world.set_monitors(vec![MonitorInfo {
+        id: MonitorId(0),
+        name: "Primary".into(),
+        bounds: area,
+        work_area: area,
+    }]);
     for window in &windows {
-        strip.add_window(window.id);
+        world.add_window(window.id, None);
     }
 
     writeln!(out, "work area: {area:?}")?;
-    for placement in strip.layout(area) {
+    for placement in world.layout() {
         let title = windows
             .iter()
             .find(|w| w.id == placement.id)

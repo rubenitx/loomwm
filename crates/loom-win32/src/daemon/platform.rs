@@ -23,8 +23,8 @@ use ::windows::Win32::{
     Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM},
     System::Threading::{CreateMutexW, GetCurrentThreadId},
     UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-        TranslateMessage, WM_APP, WM_HOTKEY,
+        DispatchMessageW, GetMessageW, KillTimer, MSG, PM_NOREMOVE, PeekMessageW,
+        PostThreadMessageW, SetTimer, TranslateMessage, WM_APP, WM_HOTKEY, WM_TIMER,
     },
 };
 use ::windows::core::w;
@@ -230,9 +230,11 @@ fn run(
     let _hooks = events::Hooks::install()?;
     let _restore = windows::RestoreOnExit;
     let mut state = State::new(config, reload_path, no_bar)?;
+    let mut animation_timer = AnimationTimer::default();
     state.scan()?;
     state.sync_foreground();
     state.refresh(None, &channels);
+    animation_timer.sync();
     let _pipe = pipe::Server::start(
         Sender {
             thread_id,
@@ -289,6 +291,9 @@ fn run(
                 }
                 state.refresh(None, &channels);
             }
+            WM_TIMER if message.hwnd.is_invalid() && animation_timer.matches(message.wParam) => {
+                windows::animate_frame(Instant::now(), false);
+            }
             WM_HOTKEY if message.hwnd.is_invalid() => {
                 if let Some(command) = state.hotkeys.command(message.wParam.0 as i32)
                     && state.request(Request::Command(command), &channels)
@@ -304,9 +309,48 @@ fn run(
                 }
             }
         }
+        animation_timer.sync();
     }
     log::info!("window manager stopped");
     Ok(())
+}
+
+#[derive(Default)]
+struct AnimationTimer(Option<usize>);
+
+impl AnimationTimer {
+    fn matches(&self, id: WPARAM) -> bool {
+        self.0 == Some(id.0)
+    }
+
+    fn sync(&mut self) {
+        if events::ending_session() || !windows::animations_active() {
+            self.stop();
+        } else if self.0.is_none() {
+            // SAFETY: this WM thread owns the queue. With no callback, ticks arrive as WM_TIMER.
+            // User32 clamps the requested 8 ms interval to its 10 ms minimum.
+            let id = unsafe { SetTimer(None, 0, 8, None) };
+            if id == 0 {
+                log::warn!("could not start the animation timer; placing windows immediately");
+                windows::animate_frame(Instant::now(), true);
+            } else {
+                self.0 = Some(id);
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(id) = self.0.take() {
+            // SAFETY: id is the thread timer created by sync, and is killed on the same thread.
+            let _ = unsafe { KillTimer(None, id) };
+        }
+    }
+}
+
+impl Drop for AnimationTimer {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 struct State {
@@ -531,6 +575,7 @@ impl State {
     }
 
     fn suspend(&mut self, id: WindowId) {
+        windows::cancel_animation(id);
         if self.world.floating_mode(id) != FloatingMode::Workspace {
             if self.quake_focus == Some(id) {
                 self.quake_focus = None;
@@ -656,12 +701,24 @@ impl State {
         {
             windows::restore_minimized(id);
         }
-        let screen = monitors::screen();
+        let pass = windows::PlacementPass {
+            screen: monitors::screen(),
+            monitors: &self.monitors,
+            now: Instant::now(),
+            duration: windows::animation_duration(&self.config),
+        };
         for placement in self.world.layout() {
             if events::ending_session() {
                 return;
             }
-            windows::apply(placement, screen, self.world.floating_mode(placement.id));
+            pass.apply(
+                placement,
+                self.world.floating_mode(placement.id),
+                self.world.is_fullscreen(placement.id),
+            );
+        }
+        if pass.duration.is_zero() {
+            windows::animate_frame(pass.now, true);
         }
         if events::ending_session() {
             return;

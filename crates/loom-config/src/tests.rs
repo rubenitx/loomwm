@@ -128,6 +128,7 @@ fn documented_file_matches_defaults_and_has_every_binding() {
         ("alt+shift+e", "quit"),
         ("ctrl+alt+space", "toggle-palette"),
         ("alt+shift+o", "toggle-overview"),
+        ("alt+shift+l", "toggle-layout"),
         ("alt+backquote", "window-switcher next"),
         ("ctrl+alt+backquote", "toggle-quake"),
         ("alt+shift+backquote", "window-switcher prev"),
@@ -228,6 +229,7 @@ fn partial_sections_override_only_specified_values() {
     assert_eq!(
         parsed.layout,
         LayoutSettings {
+            default_layout: loom_core::LayoutKind::Niri,
             gap: 24,
             default_width: 0.6,
             width_presets: vec![0.2, 0.6, 0.8],
@@ -249,6 +251,7 @@ fn partial_sections_override_only_specified_values() {
     assert_eq!(
         parsed.workspaces,
         [WorkspaceConfig {
+            layout: None,
             name: "coding".into(),
             label: None,
             monitor: Some(1)

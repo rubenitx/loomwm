@@ -8,6 +8,7 @@ use crate::WindowMeta;
 fn model() -> BarModel {
     let workspace =
         |name: &str, monitor, columns: Vec<Vec<u64>>, floating: Vec<u64>| WorkspaceSnapshot {
+            layout: loom_core::LayoutKind::Niri,
             name: name.into(),
             label: (name == "Dev").then(|| "Web".to_owned()),
             monitor: MonitorId(monitor),
@@ -105,6 +106,7 @@ fn overview_distinguishes_a_missing_search_match_from_an_empty_workspace() {
     let workspaces = &mut model.snapshot.workspaces;
     workspaces[0].name = "2".into();
     workspaces[0].label = Some("Term".into());
+    workspaces[0].layout = loom_core::LayoutKind::Dwindle;
     workspaces[0].columns = vec![vec![WindowId(3)], vec![WindowId(2)]];
     workspaces[0].floating.clear();
     workspaces[1].name = "3".into();

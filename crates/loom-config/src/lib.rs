@@ -9,7 +9,7 @@ use std::{
     str::FromStr,
 };
 
-use loom_core::{CenterMode, Command, LayoutSettings, WorkspaceConfig};
+use loom_core::{CenterMode, Command, LayoutKind, LayoutSettings, WorkspaceConfig};
 use serde::Deserialize;
 
 pub use hotkey::{Hotkey, Key, Modifiers, ParseHotkeyError};
@@ -31,6 +31,7 @@ impl std::error::Error for Error {}
 pub struct Config {
     pub layout: LayoutSettings,
     pub bar: BarConfig,
+    pub animations: AnimationsConfig,
     pub border: BorderConfig,
     pub dim: DimConfig,
     pub scratchpads: ScratchpadConfig,
@@ -92,6 +93,7 @@ impl Default for Config {
         Self {
             layout: LayoutSettings::default(),
             bar: BarConfig::default(),
+            animations: AnimationsConfig::default(),
             border: BorderConfig::default(),
             dim: DimConfig::default(),
             scratchpads: ScratchpadConfig::default(),
@@ -136,6 +138,7 @@ impl FromStr for Config {
         Ok(Self {
             layout: raw.layout.into(),
             bar: raw.bar,
+            animations: raw.animations,
             border: raw.border,
             dim: raw.dim,
             scratchpads: ScratchpadConfig { labels },
@@ -149,6 +152,7 @@ impl FromStr for Config {
                             name: w.name,
                             label: w.label,
                             monitor: w.monitor,
+                            layout: w.layout,
                         })
                         .collect()
                 }),
@@ -167,6 +171,7 @@ fn default_workspaces() -> Vec<WorkspaceConfig> {
             name: name.to_string(),
             label: None,
             monitor: None,
+            layout: None,
         })
         .collect()
 }
@@ -310,11 +315,28 @@ pub struct RuleMatch<'a> {
     pub width: Option<f32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AnimationsConfig {
+    pub enabled: bool,
+    pub duration_ms: u32,
+}
+
+impl Default for AnimationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            duration_ms: 160,
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RawConfig {
     layout: Layout,
     bar: BarConfig,
+    animations: AnimationsConfig,
     border: BorderConfig,
     dim: DimConfig,
     scratchpads: RawScratchpads,
@@ -336,11 +358,13 @@ struct Workspace {
     name: String,
     label: Option<String>,
     monitor: Option<usize>,
+    layout: Option<LayoutKind>,
 }
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Layout {
+    default: LayoutKind,
     gap: i32,
     default_width: f32,
     width_presets: Vec<f32>,
@@ -366,6 +390,7 @@ impl Default for Layout {
             ..
         } = LayoutSettings::default();
         Self {
+            default: LayoutKind::Niri,
             gap,
             default_width,
             width_presets,
@@ -378,6 +403,7 @@ impl Default for Layout {
 impl From<Layout> for LayoutSettings {
     fn from(layout: Layout) -> Self {
         Self {
+            default_layout: layout.default,
             gap: layout.gap,
             default_width: layout.default_width,
             width_presets: layout.width_presets,

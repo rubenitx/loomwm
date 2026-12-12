@@ -1,6 +1,6 @@
 [package]
 name = "loom-core"
-description = "Platform-independent layout engine for loomwm: niri-style scrolling columns."
+description = "Platform-independent Niri and Dwindle layouts for loomwm."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

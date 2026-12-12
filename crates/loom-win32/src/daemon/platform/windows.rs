@@ -1,7 +1,12 @@
-use std::{cell::RefCell, collections::HashMap, mem::size_of};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    mem::size_of,
+    time::{Duration, Instant},
+};
 
 use loom_config::Config;
-use loom_core::{FloatingMode, Placement, Rect, WindowId};
+use loom_core::{FloatingMode, MonitorInfo, Placement, Rect, WindowId};
 use windows::Win32::{
     Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
     Graphics::Dwm::{
@@ -13,18 +18,21 @@ use windows::Win32::{
         QueryFullProcessImageNameW,
     },
     UI::WindowsAndMessaging::{
-        EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
-        GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible,
-        IsZoomed, PostMessageW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SetWindowPos, ShowWindow, WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_THICKFRAME,
+        BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, EnumWindows, GA_ROOT, GW_OWNER,
+        GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetWindow, GetWindowLongW,
+        GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
+        SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+        SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SetWindowPos, ShowWindow, SystemParametersInfoW, WM_CLOSE, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
     },
 };
 use windows::core::{BOOL, PWSTR};
 
 use super::super::{
     WindowMeta,
+    animation::Motion,
     decisions::{
         WindowFacts, centered_float, contains_center, fit_on_screen, manageable, parking_position,
     },
@@ -54,6 +62,7 @@ struct Tracked {
     floating: Option<Floating>,
     quake: bool,
     raised: bool,
+    motion: Motion,
 }
 
 struct Floating {
@@ -104,6 +113,7 @@ pub(super) fn remember(id: WindowId, original: Original, floating: bool) {
             floating: floating.then(|| Floating::new(original.rect)),
             quake: false,
             raised: false,
+            motion: Motion::default(),
         };
         let entry = entries.entry(id).or_insert_with(tracked);
         if entry.original.pid != original.pid {
@@ -272,85 +282,282 @@ pub(super) fn restore_minimized(id: WindowId) {
     }
 }
 
-pub(super) fn apply(placement: Placement, screen: Rect, mode: FloatingMode) {
-    let window = hwnd(placement.id);
-    if super::events::ending_session() {
-        return;
-    }
-    let result = ORIGINALS.with(|entries| {
-        let mut entries = entries.borrow_mut();
-        let Some(tracked) = entries.get_mut(&placement.id) else {
-            return Ok(());
-        };
-        let minimized = minimized(placement.id);
-        if mode == FloatingMode::Quake {
-            return apply_quake(window, tracked, placement, screen, minimized);
+pub(super) struct PlacementPass<'a> {
+    pub screen: Rect,
+    pub monitors: &'a [MonitorInfo],
+    pub now: Instant,
+    pub duration: Duration,
+}
+
+impl PlacementPass<'_> {
+    pub fn apply(&self, placement: Placement, mode: FloatingMode, fullscreen: bool) {
+        let window = hwnd(placement.id);
+        if super::events::ending_session() {
+            return;
         }
-        if minimized {
-            return Ok(());
-        }
-        if placement.floating {
-            let scratchpad = mode == FloatingMode::Scratchpad;
-            if let Some(floating) = &mut tracked.floating {
-                if !placement.visible {
-                    unmaximize(window);
-                }
-                apply_floating(window, floating, placement, screen, false, scratchpad)
+        let result = ORIGINALS.with(|entries| {
+            let mut entries = entries.borrow_mut();
+            let Some(tracked) = entries.get_mut(&placement.id) else {
+                return Ok(());
+            };
+            let minimized = minimized(placement.id);
+            let animate = tracked
+                .motion
+                .update_visibility(placement.visible && !minimized, fullscreen);
+            if mode == FloatingMode::Quake {
+                return self.apply_quake(window, tracked, placement, minimized, animate);
+            }
+            if minimized {
+                return Ok(());
+            }
+            if placement.floating {
+                self.apply_floating(
+                    window,
+                    tracked,
+                    placement,
+                    mode == FloatingMode::Scratchpad,
+                    animate,
+                )
             } else {
-                unmaximize(window);
-                let rect = window_rect(window).unwrap_or(tracked.original.rect);
-                let rect = if scratchpad {
-                    rect
+                tracked.floating = None;
+                let restored = unmaximize(window);
+                if placement.visible {
+                    self.place(
+                        window,
+                        &mut tracked.motion,
+                        from_visible_frame(window, placement.rect),
+                        animate && !restored,
+                    )
                 } else {
-                    centered_float(rect, placement.rect)
-                };
-                let mut floating = Floating::new(rect);
-                apply_floating(window, &mut floating, placement, screen, true, scratchpad)?;
-                tracked.floating = Some(floating);
-                Ok(())
+                    park(window, self.screen)
+                }
             }
-        } else {
-            tracked.floating = None;
-            unmaximize(window);
-            if placement.visible {
-                move_window(window, from_visible_frame(window, placement.rect), false)
-            } else {
-                park(window, screen)
-            }
+        });
+        if let Err(error) = result {
+            log::debug!("could not place a managed window: {error}");
         }
-    });
-    if let Err(error) = result {
-        log::debug!("could not place a managed window: {error}");
+    }
+
+    fn place(
+        &self,
+        window: HWND,
+        motion: &mut Motion,
+        target: Rect,
+        animate: bool,
+    ) -> windows::core::Result<()> {
+        let actual = if animate && !self.duration.is_zero() {
+            window_rect(window).filter(|rect| {
+                self.monitors
+                    .iter()
+                    .any(|monitor| monitor.bounds.intersects(rect))
+            })
+        } else {
+            None
+        };
+        if let Some(target) = motion.place(actual, target, self.now, self.duration) {
+            move_window(window, target, false)?;
+        }
+        Ok(())
+    }
+
+    fn apply_quake(
+        &self,
+        window: HWND,
+        tracked: &mut Tracked,
+        placement: Placement,
+        minimized: bool,
+        animate: bool,
+    ) -> windows::core::Result<()> {
+        tracked.quake = true;
+        if !placement.visible || minimized {
+            if tracked.raised {
+                set_topmost(window, false)?;
+                tracked.raised = false;
+            }
+            if !minimized {
+                unmaximize(window);
+                park(window, self.screen)?;
+            }
+            return Ok(());
+        }
+
+        let restored = unmaximize(window);
+        self.place(
+            window,
+            &mut tracked.motion,
+            from_visible_frame(window, placement.rect),
+            animate && !restored,
+        )?;
+        if !tracked.raised && !tracked.original.topmost {
+            set_topmost(window, true)?;
+            tracked.raised = true;
+        }
+        Ok(())
+    }
+
+    fn apply_floating(
+        &self,
+        window: HWND,
+        tracked: &mut Tracked,
+        placement: Placement,
+        scratchpad: bool,
+        animate: bool,
+    ) -> windows::core::Result<()> {
+        let center = tracked.floating.is_none();
+        let restored = (center || !placement.visible) && unmaximize(window);
+        let mut floating = tracked.floating.take().unwrap_or_else(|| {
+            let rect = window_rect(window).unwrap_or(tracked.original.rect);
+            Floating::new(if scratchpad {
+                rect
+            } else {
+                centered_float(rect, placement.rect)
+            })
+        });
+
+        if !floating.parked && !center && !tracked.motion.is_active() {
+            floating.rect = window_rect(window).unwrap_or(floating.rect);
+        }
+        let result = if !placement.visible {
+            park(window, self.screen).map(|()| floating.parked = true)
+        } else {
+            let area_changed = floating.last_area != Some(placement.rect);
+            let fit = area_changed && !contains_center(placement.rect, floating.rect);
+            let result = if center || floating.parked || fit {
+                let target = if scratchpad && (center || floating.parked || area_changed) {
+                    centered_float(floating.rect, placement.rect)
+                } else if fit {
+                    fit_on_screen(floating.rect, placement.rect)
+                } else {
+                    floating.rect
+                };
+                self.place(window, &mut tracked.motion, target, animate && !restored)
+                    .map(|()| {
+                        floating.rect = if tracked.motion.is_active() {
+                            target
+                        } else {
+                            window_rect(window).unwrap_or(target)
+                        };
+                    })
+            } else {
+                Ok(())
+            };
+            result.map(|()| {
+                floating.parked = false;
+                floating.last_area = Some(placement.rect);
+            })
+        };
+        if !center || result.is_ok() {
+            tracked.floating = Some(floating);
+        }
+        result
     }
 }
 
-fn apply_quake(
-    window: HWND,
-    tracked: &mut Tracked,
-    placement: Placement,
-    screen: Rect,
-    minimized: bool,
-) -> windows::core::Result<()> {
-    tracked.quake = true;
-    if !placement.visible || minimized {
-        if tracked.raised {
-            set_topmost(window, false)?;
-            tracked.raised = false;
-        }
-        if !minimized {
-            unmaximize(window);
-            park(window, screen)?;
-        }
-        return Ok(());
+pub(super) fn animation_duration(config: &Config) -> Duration {
+    if !config.animations.enabled || config.animations.duration_ms == 0 {
+        return Duration::ZERO;
     }
+    let mut enabled = BOOL(0);
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL into the supplied buffer.
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if result.is_ok() && enabled.as_bool() {
+        Duration::from_millis(u64::from(config.animations.duration_ms))
+    } else {
+        Duration::ZERO
+    }
+}
 
-    unmaximize(window);
-    move_window(window, from_visible_frame(window, placement.rect), false)?;
-    if !tracked.raised && !tracked.original.topmost {
-        set_topmost(window, true)?;
-        tracked.raised = true;
+pub(super) fn cancel_animation(id: WindowId) {
+    ORIGINALS.with(|entries| {
+        if let Some(tracked) = entries.borrow_mut().get_mut(&id) {
+            tracked.motion.update_visibility(false, false);
+        }
+    });
+}
+
+pub(super) fn animations_active() -> bool {
+    ORIGINALS.with(|entries| {
+        entries
+            .borrow()
+            .values()
+            .any(|tracked| tracked.motion.is_active())
+    })
+}
+
+pub(super) fn animate_frame(now: Instant, finish: bool) {
+    let moves = ORIGINALS.with(|entries| {
+        entries
+            .borrow_mut()
+            .iter_mut()
+            .filter_map(|(&id, tracked)| {
+                if !tracked.motion.is_active() {
+                    return None;
+                }
+                let window = hwnd(id);
+                let mut pid = 0;
+                // SAFETY: Win32 validates the handle and writes at most one PID into a live buffer.
+                let eligible = unsafe {
+                    GetWindowThreadProcessId(window, Some(&mut pid)) != 0
+                        && pid == tracked.original.pid
+                        && IsWindowVisible(window).as_bool()
+                        && !IsIconic(window).as_bool()
+                        && !IsZoomed(window).as_bool()
+                };
+                if !eligible {
+                    tracked.motion.update_visibility(false, false);
+                    return None;
+                }
+                let rect = if finish {
+                    tracked.motion.finish()
+                } else {
+                    tracked.motion.frame(now)
+                }?;
+                Some((window, rect))
+            })
+            .collect::<Vec<_>>()
+    });
+    if super::events::ending_session() || moves.is_empty() || defer_moves(&moves).is_ok() {
+        return;
     }
-    Ok(())
+    for (window, rect) in moves {
+        if super::events::ending_session() {
+            break;
+        }
+        if let Err(error) = set_window_rect(window, rect, ANIMATION_FLAGS) {
+            log::debug!("could not animate a managed window: {error}");
+        }
+    }
+}
+
+const ANIMATION_FLAGS: SET_WINDOW_POS_FLAGS =
+    SET_WINDOW_POS_FLAGS(SWP_NOACTIVATE.0 | SWP_NOZORDER.0 | SWP_NOCOPYBITS.0);
+
+fn defer_moves(moves: &[(HWND, Rect)]) -> windows::core::Result<()> {
+    // SAFETY: this thread owns the batch. Each successful DeferWindowPos returns the
+    // updated handle; a failed call discards the batch. No borrowed data crosses the calls.
+    unsafe {
+        let mut batch = BeginDeferWindowPos(moves.len().min(i32::MAX as usize) as i32)?;
+        for &(window, rect) in moves {
+            batch = DeferWindowPos(
+                batch,
+                window,
+                None,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                ANIMATION_FLAGS,
+            )?;
+        }
+        EndDeferWindowPos(batch)
+    }
 }
 
 fn set_topmost(window: HWND, topmost: bool) -> windows::core::Result<()> {
@@ -373,53 +580,20 @@ fn set_topmost(window: HWND, topmost: bool) -> windows::core::Result<()> {
     }
 }
 
-fn unmaximize(window: HWND) {
+fn unmaximize(window: HWND) -> bool {
     // SAFETY: these calls operate on a managed HWND and borrow no Windows memory.
     unsafe {
-        if IsZoomed(window).as_bool() {
+        let zoomed = IsZoomed(window).as_bool();
+        if zoomed {
             let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
         }
+        zoomed
     }
 }
 
 fn park(window: HWND, screen: Rect) -> windows::core::Result<()> {
     let (x, y) = parking_position(screen);
     move_window(window, Rect::new(x, y, 0, 0), true)
-}
-
-fn apply_floating(
-    window: HWND,
-    floating: &mut Floating,
-    placement: Placement,
-    screen: Rect,
-    center: bool,
-    recenter: bool,
-) -> windows::core::Result<()> {
-    if !floating.parked && !center {
-        floating.rect = window_rect(window).unwrap_or(floating.rect);
-    }
-    if !placement.visible {
-        park(window, screen)?;
-        floating.parked = true;
-        return Ok(());
-    }
-
-    let area_changed = floating.last_area != Some(placement.rect);
-    let fit = area_changed && !contains_center(placement.rect, floating.rect);
-    if center || floating.parked || fit {
-        let target = if recenter && (center || floating.parked || area_changed) {
-            centered_float(floating.rect, placement.rect)
-        } else if fit {
-            fit_on_screen(floating.rect, placement.rect)
-        } else {
-            floating.rect
-        };
-        move_window(window, target, false)?;
-        floating.rect = window_rect(window).unwrap_or(target);
-    }
-    floating.parked = false;
-    floating.last_area = Some(placement.rect);
-    Ok(())
 }
 
 fn from_visible_frame(window: HWND, target: Rect) -> Rect {
@@ -467,7 +641,15 @@ fn move_window(window: HWND, target: Rect, position_only: bool) -> windows::core
     }) {
         return Ok(());
     }
-    // SAFETY: SetWindowPos validates the HWND; flags avoid activation and reordering.
+    set_window_rect(window, target, flags)
+}
+
+fn set_window_rect(
+    window: HWND,
+    target: Rect,
+    flags: SET_WINDOW_POS_FLAGS,
+) -> windows::core::Result<()> {
+    // SAFETY: SetWindowPos validates the HWND; callers supply flags to avoid activation and reordering.
     unsafe { SetWindowPos(window, None, target.x, target.y, target.w, target.h, flags) }
 }
 

@@ -25,6 +25,8 @@ AutoHotkey together.
 
 - **Scrolling columns** (niri style): column width presets ⅓ · ½ · ⅔, full-width and
   fullscreen toggles, centring, stacking windows inside a column, moving columns around.
+- **Dwindle**: a binary split tree that fills the workspace instead of scrolling.
+- **Smooth layout transitions**: visible windows ease into their new positions and sizes.
 - **Workspaces per monitor**: workspaces 1–9 are distributed round-robin across connected
   monitors (primary first, then left to right). Switch back and forth, cycle over workspaces,
   or move windows between them. Hidden workspaces are parked off-screen, so taskbar and
@@ -55,7 +57,7 @@ cargo build --release          # needs Rust (MSVC) and the Windows SDK
 .\target\release\loomwm.exe
 ```
 
-Run `loomwm --dry-run` first to print the layout it would apply without moving anything.
+Run `loomwm --dry-run` to preview the default layout on the primary monitor without moving anything.
 
 | Flag | Meaning |
 | --- | --- |
@@ -79,15 +81,16 @@ to check the current user's registration and `loomwm autostart disable` to remov
 | `Alt+1…9` | Switch to workspace N |
 | `Alt+Shift+1…9` | Move the focused window to workspace N |
 | `Alt+←/→/↑/↓` | Focus left / right / up / down |
-| `Alt+Shift+←/→/↑/↓` | Move the window (into or out of neighbouring columns, or within its column) |
+| `Alt+Shift+←/→/↑/↓` | Move within or between Niri columns, or swap Dwindle tiles |
 | `Alt+Home` / `Alt+End` | Focus the first / last column |
 | `Ctrl+Alt+1…9` | Focus column N |
 | `Ctrl+Alt+Shift+←/→` | Move the column left / right |
 | `Ctrl+Alt+Home` / `Ctrl+Alt+End` | Move the column to the start / end |
 | `Alt+.` / `Alt+,` | Cycle column width through the presets |
-| `Alt+-` / `Alt+=` | Shrink / grow the column by 5 % |
+| `Alt+-` / `Alt+=` | Shrink / grow the focused column or tile by 5 percentage points |
 | `Alt+Shift+F` | Toggle full-width column |
 | `Alt+Enter` | Toggle fullscreen |
+| `Alt+Shift+L` | Toggle the focused workspace between Niri and Dwindle |
 | `Alt+Shift+Space` | Toggle the focused window between floating and tiled |
 | `Alt+Shift+B` | Balance column widths |
 | `Alt+C` | Centre the focused column |
@@ -120,6 +123,22 @@ and show its workspace, or press Esc to cancel. A quick Alt+Backquote toggles be
 most recent windows. Windows still handles Alt+Tab. For custom bindings, add
 `"alt+backquote" = "window-switcher next"` and `"alt+shift+backquote" = "window-switcher prev"`.
 
+## Workspace layouts
+
+Niri, the default, scrolls columns horizontally. Dwindle splits the focused tile in half
+for every new tiled window: a wide tile splits into left and right tiles, a tall tile into
+top and bottom tiles. Closing a window collapses its parent split. Alt+Arrow focuses a tile
+in the requested direction, and adding Shift swaps with that tile. Resize changes the
+focused tile’s share of its parent split, within 10–90 %. Column selection, column moves,
+width presets, full-width, centring, and balancing only apply to Niri.
+
+`loomc toggle-layout` changes only the focused workspace for the current session, preserving
+window order and focus. If you have a custom `[keybindings]` table, add
+`"alt+shift+l" = "toggle-layout"`. To choose startup layouts, set `[layout] default` and,
+optionally, `layout` on individual `[[workspaces]]` entries. Restart to apply these settings
+to existing workspaces. In `loomc state`, each workspace reports its `layout`; in Dwindle,
+`columns` lists one window per column in tree order.
+
 ## Configuration
 
 The first run writes a documented default file to `%APPDATA%\loomwm\config.toml`
@@ -127,11 +146,16 @@ The first run writes a documented default file to `%APPDATA%\loomwm\config.toml`
 
 ```toml
 [layout]
+default = "niri"              # "niri" or "dwindle"
 gap = 16                      # pixels around and between windows
 default_width = 0.5           # new column width, as a fraction of the screen
 width_presets = [0.3333333333, 0.5, 0.6666666667]
 single_window_fill = true     # a lone window fills the screen
 center = "never"              # "never", "always" or "on-overflow"
+
+[animations]
+enabled = true
+duration_ms = 160             # 0 also disables animations
 
 [bar]
 enabled = true
@@ -155,6 +179,7 @@ height = 0.45                # fraction of the available work area, greater than
 [[workspaces]]
 name = "1"
 label = "Web"                 # optional: display “1 Web”; commands still use "1"
+# layout = "dwindle"          # optional override for this workspace
 # monitor = 1                 # optional pin; omitted = round-robin, out of range = primary
 
 [[rules]]                     # case-insensitive substrings (process = exe file name); all must match
@@ -168,6 +193,7 @@ ignore = true                 # leave the window completely unmanaged
 
 [keybindings]
 "alt+1" = "workspace 1"
+"alt+shift+l" = "toggle-layout"
 "alt+shift+e" = "quit"
 "ctrl+alt+backquote" = "toggle-quake"
 "ctrl+shift+1" = "scratchpad 1"
@@ -181,6 +207,9 @@ previously used `float = true` to exclude a window, use `ignore = true` instead.
 `toggle-dim` changes dimming for the current session (palette, `loomc`, or a custom binding).
 Dimming is suspended when an unmanaged window has focus or while the palette, Overview, or
 switcher is open.
+
+Animations use cubic easing and follow the Windows accessibility setting for animation
+effects. Parking, returning a parked window, and entering or leaving fullscreen are instant.
 
 Run `loomc scratchpad-assign 1` with a window focused to park it. Run `loomc scratchpad 1`
 to summon or park it, and assign it to the same slot again while focused to release it as
@@ -199,7 +228,7 @@ Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down
 `move-column left|right|first|last`, `workspace <name>|next|prev|back`,
 `move-to-workspace <name>|next|prev`, `focus-monitor next|prev`, `move-to-monitor next|prev`,
 `cycle-width next|prev`, `set-width <0.1-1.0>`, `resize <±fraction>`, `toggle-full-width`,
-`toggle-fullscreen`, `toggle-floating`, `balance`, `center`, `close`, `reload`, `quit`,
+`toggle-fullscreen`, `toggle-layout`, `toggle-floating`, `balance`, `center`, `close`, `reload`, `quit`,
 `toggle-palette`, `toggle-overview`, `window-switcher next|prev`, `toggle-dim`,
 `scratchpad <1–10>`, `scratchpad-assign <1–10>`, `toggle-quake`,
 `exec <command line>` (configured bindings and palette only; refused over IPC).
@@ -219,7 +248,7 @@ documented in [crates/loomc/README.md](crates/loomc/README.md).
 
 ```
 crates/
-├── loom-core    layout engine: strip, columns, workspaces, monitors, commands. No OS code.
+├── loom-core    Niri and Dwindle layout engines, workspaces, monitors, commands. No OS code.
 ├── loom-config  TOML config, hotkey parser, window rules.
 ├── loom-win32   Win32 daemon: event hooks, hotkeys, placement, parking, IPC server.
 ├── loom-bar     workspace bar rendered with GPUI (Zed's GPU UI framework).
@@ -238,12 +267,12 @@ crates/
 - [x] TOML config with reload (hotkey) and window rules
 - [x] GPUI workspace bar with application icons
 - [x] IPC and `loomc`
-- [ ] Smooth scroll animations
+- [x] Smooth scroll animations
 - [x] Command palette (GPUI)
 - [x] Window switcher (GPUI)
 - [x] Optional inactive-window dimming
 - [x] Overview of the focused monitor’s workspaces (GPUI)
-- [ ] Dwindle (BSP) layout per workspace
+- [x] Dwindle (BSP) layout per workspace
 
 ## Contributing
 

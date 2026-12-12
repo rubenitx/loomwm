@@ -21,6 +21,7 @@ fn world(workspaces: &[(&str, Option<usize>)]) -> World {
         workspaces
             .iter()
             .map(|&(name, monitor)| WorkspaceConfig {
+                layout: None,
                 name: name.into(),
                 label: None,
                 monitor,
@@ -142,6 +143,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
             ],
             workspaces: vec![
                 WorkspaceSnapshot {
+                    layout: loom_core::LayoutKind::Niri,
                     name: "mail".into(),
                     label: None,
                     monitor: MonitorId(20),
@@ -152,6 +154,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                     focused_window: Some(WindowId(8))
                 },
                 WorkspaceSnapshot {
+                    layout: loom_core::LayoutKind::Niri,
                     name: "web".into(),
                     label: None,
                     monitor: MonitorId(10),
@@ -162,6 +165,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                     focused_window: None
                 },
                 WorkspaceSnapshot {
+                    layout: loom_core::LayoutKind::Niri,
                     name: "code".into(),
                     label: None,
                     monitor: MonitorId(20),
@@ -172,6 +176,7 @@ fn assignment_preserves_valid_active_workspace_and_carries_windows_on_unplug() {
                     focused_window: Some(WindowId(7))
                 },
                 WorkspaceSnapshot {
+                    layout: loom_core::LayoutKind::Niri,
                     name: "chat".into(),
                     label: None,
                     monitor: MonitorId(10),
@@ -734,6 +739,7 @@ fn workspaces_follow_one_two_or_three_monitors() {
         [("1", 0), ("2", 1), ("3", 2), ("4", 0)]
             .into_iter()
             .map(|(name, monitor)| WorkspaceConfig {
+                layout: None,
                 name: name.into(),
                 label: None,
                 monitor: Some(monitor),

@@ -53,6 +53,7 @@ pub enum Command {
     SetWidth(f32),
     Resize(f32),
     ToggleFullWidth,
+    ToggleLayout,
     ToggleFullscreen,
     ToggleFloating,
     Scratchpad(u8),
@@ -136,6 +137,7 @@ fn parse(input: &str) -> Option<Command> {
             Resize(delta)
         }
         ("toggle-full-width", "") => ToggleFullWidth,
+        ("toggle-layout", "") => ToggleLayout,
         ("toggle-fullscreen", "") => ToggleFullscreen,
         ("toggle-floating", "") => ToggleFloating,
         ("scratchpad", slot) => Scratchpad(parse_scratchpad(slot)?),
@@ -198,6 +200,7 @@ impl fmt::Display for Command {
             SetWidth(width) => write!(f, "set-width {width}"),
             Resize(delta) => write!(f, "resize {delta:+}"),
             ToggleFullWidth => f.write_str("toggle-full-width"),
+            ToggleLayout => f.write_str("toggle-layout"),
             ToggleFullscreen => f.write_str("toggle-fullscreen"),
             ToggleFloating => f.write_str("toggle-floating"),
             Scratchpad(slot) => write!(f, "scratchpad {slot}"),

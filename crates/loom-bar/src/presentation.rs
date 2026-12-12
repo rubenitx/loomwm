@@ -110,6 +110,7 @@ mod tests {
 
     fn workspace(name: &str, monitor: u64, focused: bool, columns: &[&[u64]]) -> WorkspaceSnapshot {
         WorkspaceSnapshot {
+            layout: loom_core::LayoutKind::Niri,
             name: name.into(),
             label: (name == "Dev").then(|| "Web".to_owned()),
             monitor: MonitorId(monitor),

@@ -124,6 +124,10 @@ mod tests {
             parse_request(br#"{"command":"toggle-dim"}"#),
             Ok(Request::Command(Command::ToggleDim))
         );
+        assert_eq!(
+            parse_request(br#"{"command":"toggle-layout"}"#),
+            Ok(Request::Command(Command::ToggleLayout))
+        );
         assert_eq!(parse_request(br#"{"query":"state"}"#), Ok(Request::State));
         assert_eq!(
             parse_request(br#"{"subscribe":true}"#),
@@ -180,7 +184,17 @@ mod tests {
             bindings: loom_config::Config::default().keybindings,
             snapshot: Snapshot {
                 monitors: vec![],
-                workspaces: vec![],
+                workspaces: vec![loom_core::WorkspaceSnapshot {
+                    name: "1".into(),
+                    label: None,
+                    monitor: loom_core::MonitorId(1),
+                    active: true,
+                    focused: true,
+                    layout: loom_core::LayoutKind::Dwindle,
+                    columns: vec![vec![WindowId(42)]],
+                    floating: vec![],
+                    focused_window: Some(WindowId(42)),
+                }],
                 focused_window: Some(WindowId(42)),
                 scratchpads: vec![loom_core::ScratchpadSnapshot {
                     slot: 1,
@@ -205,7 +219,11 @@ mod tests {
             json!({
                 "ok": true,
                 "state": {
-                    "monitors": [], "workspaces": [], "focused_window": 42,
+                    "monitors": [], "focused_window": 42,
+                    "workspaces": [{
+                        "name": "1", "monitor": 1, "active": true, "focused": true,
+                        "layout": "dwindle", "columns": [[42]], "floating": [], "focused_window": 42
+                    }],
                     "scratchpads": [{"slot": 1, "window": 7, "visible": false, "label": "Notes"}]
                 },
                 "windows": {"42": {"title": "Editor\nDocument", "process_path": r"C:\editor.exe"}}

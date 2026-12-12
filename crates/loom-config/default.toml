@@ -1,9 +1,14 @@
 [layout]
+default = "niri" # "niri" or "dwindle"
 gap = 16
 default_width = 0.5
 width_presets = [0.3333333333, 0.5, 0.6666666667]
 single_window_fill = true
 center = "never" # "never", "always", or "on-overflow"
+
+[animations]
+enabled = true
+duration_ms = 160 # 0 also disables animations
 
 [bar]
 enabled = true
@@ -33,6 +38,7 @@ strength = 0.05
 
 # Unpinned workspaces cycle through the connected monitors in order:
 # 0 = primary, then left to right. An out-of-range pin falls back to monitor 0.
+# Optional layout = "dwindle" overrides the default for this workspace.
 # Optional label = "Web" adds a caption in the bar; commands still use name.
 [[workspaces]]
 name = "1"
@@ -77,6 +83,7 @@ name = "9"
 [keybindings]
 "ctrl+alt+space" = "toggle-palette"
 "alt+shift+o" = "toggle-overview"
+"alt+shift+l" = "toggle-layout"
 "alt+backquote" = "window-switcher next"
 "alt+shift+backquote" = "window-switcher prev"
 "ctrl+alt+backquote" = "toggle-quake"

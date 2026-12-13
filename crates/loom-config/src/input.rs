@@ -172,6 +172,9 @@ impl FromStr for RemapKey {
     }
 }
 
+/// How long a dual-role key waits before acting as its hold target.
+pub const DUAL_ROLE_HOLD_MS: u32 = 180;
+
 /// Make `from` behave as `to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Remap {
@@ -225,9 +228,15 @@ impl InputConfig {
                     "input.remap {from_name:?}: key is remapped twice"
                 )));
             }
-            let (to, tap) = match target {
-                RawTarget::Key(to) => (key(&to)?, None),
-                RawTarget::TapHold(TapHold { tap, hold }) => (key(&hold)?, Some(key(&tap)?)),
+            let (to, tap) = if let toml::Value::String(to) = target {
+                (key(&to)?, None)
+            } else {
+                let TapHold { tap, hold } = target.try_into().map_err(|_| {
+                    Error(format!(
+                        "input.remap {from_name:?}: expected a string or a table with string tap and hold keys"
+                    ))
+                })?;
+                (key(&hold)?, Some(key(&tap)?))
             };
             remap.push(Remap { from, to, tap });
         }
@@ -246,14 +255,7 @@ pub(crate) struct RawInput {
     double_tap_ms: u32,
     invert_wheel: bool,
     invert_horizontal_wheel: bool,
-    remap: BTreeMap<String, RawTarget>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawTarget {
-    Key(String),
-    TapHold(TapHold),
+    remap: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Deserialize)]

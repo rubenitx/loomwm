@@ -1,6 +1,6 @@
 //! Key remap table and the bookkeeping that keeps remapped keys from sticking.
 
-use loom_config::{Remap, RemapKey};
+use loom_config::{DUAL_ROLE_HOLD_MS, Remap, RemapKey};
 
 /// The key to inject in place of a remapped one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,8 +29,6 @@ impl Target {
         }
     }
 }
-
-pub(in crate::daemon) const HOLD_MS: u32 = 180;
 
 #[derive(Debug, Clone, Copy)]
 struct Mapping {
@@ -116,7 +114,7 @@ impl Remapper {
                 result.suppressed = true;
                 if !down {
                     self.pending = None;
-                    result.pulse = if time.wrapping_sub(pending.at) < HOLD_MS {
+                    result.pulse = if time.wrapping_sub(pending.at) < DUAL_ROLE_HOLD_MS {
                         pending.mapping.tap
                     } else {
                         Some(pending.mapping.target)
@@ -164,7 +162,7 @@ impl Remapper {
     pub fn timeout(&mut self, now: u32) -> Option<Target> {
         if self
             .pending
-            .is_some_and(|p| now.wrapping_sub(p.at) >= HOLD_MS)
+            .is_some_and(|p| now.wrapping_sub(p.at) >= DUAL_ROLE_HOLD_MS)
         {
             self.commit_hold()
         } else {

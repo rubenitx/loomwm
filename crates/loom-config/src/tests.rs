@@ -502,6 +502,26 @@ fn parses_the_input_table_and_remaps() {
 }
 
 #[test]
+fn malformed_remap_values_name_the_key_and_both_expected_shapes() {
+    for value in [
+        "7",
+        "[]",
+        "{ tap = \"escape\" }",
+        "{ hold = \"ctrl\" }",
+        "{ tap = false, hold = \"ctrl\" }",
+        "{ tap = \"escape\", hold = \"ctrl\", extra = true }",
+    ] {
+        let config = format!("[input.remap]\ncapslock = {value}");
+        let error = config.parse::<Config>().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "input.remap \"capslock\": expected a string or a table with string tap and hold keys",
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn every_documented_remap_key_name_parses() {
     for name in [
         "a",

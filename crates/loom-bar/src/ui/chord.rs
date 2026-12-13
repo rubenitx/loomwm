@@ -58,15 +58,36 @@ pub(crate) fn capture(mut mods: Modifiers, key: &str) -> Result<Hotkey, ChordErr
     // GPUI reports shifted US punctuation as the symbol, with Shift cleared.
     let key = key.trim();
     let key = if key.len() == 1 {
-        let shifted = "~!@#$%^&*()_+{}|:\"<>?";
-        let base = "`1234567890-=[]\\;',./";
-        shifted
-            .find(key)
-            .map(|index| {
+        const SHIFTED: [(&str, &str); 21] = [
+            ("~", "`"),
+            ("!", "1"),
+            ("@", "2"),
+            ("#", "3"),
+            ("$", "4"),
+            ("%", "5"),
+            ("^", "6"),
+            ("&", "7"),
+            ("*", "8"),
+            ("(", "9"),
+            (")", "0"),
+            ("_", "-"),
+            ("+", "="),
+            ("{", "["),
+            ("}", "]"),
+            ("|", "\\"),
+            (":", ";"),
+            ("\"", "'"),
+            ("<", ","),
+            (">", "."),
+            ("?", "/"),
+        ];
+        SHIFTED
+            .iter()
+            .find_map(|&(symbol, base)| (key == symbol).then_some(base))
+            .map_or(key, |base| {
                 mods.shift = true;
-                &base[index..index + 1]
+                base
             })
-            .unwrap_or(key)
     } else {
         key
     };
@@ -133,6 +154,38 @@ mod tests {
             capture(mods(false, false, false, false), " a "),
             Err(ChordError::NeedsModifier)
         );
+    }
+
+    #[test]
+    fn shifted_us_symbols_record_their_base_key_with_shift() {
+        for (symbol, name) in [
+            ("~", "backquote"),
+            ("!", "1"),
+            ("@", "2"),
+            ("#", "3"),
+            ("$", "4"),
+            ("%", "5"),
+            ("^", "6"),
+            ("&", "7"),
+            ("*", "8"),
+            ("(", "9"),
+            (")", "0"),
+            ("_", "minus"),
+            ("+", "equal"),
+            ("{", "bracketleft"),
+            ("}", "bracketright"),
+            ("|", "backslash"),
+            (":", "semicolon"),
+            ("\"", "quote"),
+            ("<", "comma"),
+            (">", "period"),
+            ("?", "slash"),
+        ] {
+            assert_eq!(
+                capture(Modifiers::default(), symbol),
+                Ok(format!("shift+{name}").parse().unwrap())
+            );
+        }
     }
 
     #[test]

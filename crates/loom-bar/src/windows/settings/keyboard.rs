@@ -529,8 +529,11 @@ impl SettingsView {
                 )
                 .when(slot != Slot::Key, |el| {
                     el.child(
-                        muted("Choose both keys to save. Hold for 180 ms or use with another key.")
-                            .text_size(px(12.0)),
+                        muted(format!(
+                            "Choose both keys to save. Hold for {} ms or use with another key.",
+                            loom_config::DUAL_ROLE_HOLD_MS
+                        ))
+                        .text_size(px(12.0)),
                     )
                 })
                 .child(

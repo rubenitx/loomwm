@@ -8,10 +8,6 @@ pub(crate) fn duration(enabled: bool, system: bool, speed: f32, ms: u64) -> Dura
     }
 }
 
-pub(crate) fn quit_duration(enabled: bool, system: bool, speed: f32) -> Duration {
-    duration(enabled, system, speed, 120).min(Duration::from_millis(160))
-}
-
 pub(crate) fn ease(progress: f32) -> f32 {
     1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3)
 }
@@ -38,15 +34,6 @@ fn motion_obeys_both_preferences_and_speed() {
     assert_eq!(splash_opacity(0.0), 0.0);
     assert_eq!(splash_opacity(0.5), 1.0);
     assert_eq!(splash_opacity(1.0), 0.0);
-}
-
-#[test]
-fn quit_animation_is_short_even_at_the_slowest_speed() {
-    assert_eq!(quit_duration(true, true, 1.0), Duration::from_millis(120));
-    assert_eq!(quit_duration(true, true, 0.5), Duration::from_millis(160));
-    assert_eq!(quit_duration(true, true, 2.0), Duration::from_millis(60));
-    assert!(quit_duration(false, true, 1.0).is_zero());
-    assert!(quit_duration(true, false, 1.0).is_zero());
 }
 
 #[test]

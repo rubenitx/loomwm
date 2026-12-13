@@ -62,6 +62,14 @@ impl DaemonHandle {
         std::sync::mpsc::channel().1
     }
 
+    /// Receive one notification when restoration begins, even if shutdown already began.
+    pub fn quit_started(&self) -> Receiver<()> {
+        #[cfg(windows)]
+        return self.inner.quit_started();
+        #[cfg(not(windows))]
+        std::sync::mpsc::channel().1
+    }
+
     /// Receive one notification after managed windows are restored, even if shutdown already began.
     pub fn restoration(&self) -> Receiver<()> {
         #[cfg(windows)]

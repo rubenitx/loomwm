@@ -14,7 +14,7 @@ use windows::{
 
 use crate::ui::motion::{duration, ease, splash_opacity};
 
-use super::kit;
+use super::{farewell, kit};
 
 pub(super) fn system_allows_motion() -> bool {
     let mut enabled = BOOL(0);
@@ -36,9 +36,30 @@ pub(super) fn timing(config: &AnimationsConfig, ms: u64) -> Duration {
     duration(enabled, enabled && system_allows_motion(), config.speed, ms)
 }
 
-pub(super) fn quit_timing(config: &AnimationsConfig) -> Duration {
-    let enabled = config.enabled && config.duration_ms != 0;
-    crate::ui::motion::quit_duration(enabled, enabled && system_allows_motion(), config.speed)
+#[derive(Clone, Copy)]
+pub(super) struct QuitFlight {
+    pub flight: Flight,
+    pub style: farewell::Style,
+}
+
+impl QuitFlight {
+    pub fn new(start: Instant, config: &AnimationsConfig) -> Self {
+        let enabled = config.enabled && config.duration_ms != 0;
+        let (style, duration) =
+            farewell::timing(enabled, enabled && system_allows_motion(), config.speed);
+        Self {
+            flight: Flight { start, duration },
+            style,
+        }
+    }
+
+    pub fn frame(self, window: &mut Window) -> farewell::Frame {
+        let p = self.flight.progress();
+        if p < 1.0 {
+            window.request_animation_frame();
+        }
+        self.style.sample(p)
+    }
 }
 
 /// How long the exit of a panel lasts, at most, before its window is removed regardless of frames.
@@ -85,11 +106,39 @@ impl Flight {
 #[derive(Default)]
 pub(super) struct UiMotion {
     pub config: AnimationsConfig,
-    pub quit: Option<Flight>,
+    pub quit: Option<QuitFlight>,
     pub launch: Option<Flight>,
 }
 
 impl Global for UiMotion {}
+
+#[derive(Clone, Copy)]
+pub(super) struct PanelSample {
+    opacity: f32,
+    quit_style: Option<farewell::Style>,
+}
+
+impl PanelSample {
+    fn local(opacity: f32) -> Self {
+        Self {
+            opacity,
+            quit_style: None,
+        }
+    }
+}
+
+// Native thumbnails and page transitions gate their work on the panel's opacity.
+impl PartialEq<f32> for PanelSample {
+    fn eq(&self, opacity: &f32) -> bool {
+        self.opacity == *opacity
+    }
+}
+
+impl PartialOrd<f32> for PanelSample {
+    fn partial_cmp(&self, opacity: &f32) -> Option<std::cmp::Ordering> {
+        self.opacity.partial_cmp(opacity)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -116,11 +165,17 @@ impl Panel {
         }
     }
 
-    pub fn sample(&mut self, window: &mut Window, cx: &App) -> f32 {
+    pub fn sample(&mut self, window: &mut Window, cx: &App) -> PanelSample {
         if self.removal_queued {
-            return 0.0;
+            return PanelSample::local(0.0);
         }
         let global = cx.global::<UiMotion>();
+        if let Some(quit) = global.quit {
+            return PanelSample {
+                opacity: quit.frame(window).bar_opacity,
+                quit_style: Some(quit.style),
+            };
+        }
         if !self.rendered {
             let motion = timing(&global.config, 160);
             self.exit = motion;
@@ -133,48 +188,53 @@ impl Panel {
         if self.close.is_none() && self.enter.is_none() {
             self.exit = timing(&global.config, 160);
         }
-        if let Some(close) = global.quit.or(self.close) {
+        if let Some(close) = self.close {
             let p = close.progress();
             if p < 1.0 {
                 window.request_animation_frame();
-            } else if global.quit.is_none() {
+            } else {
                 self.removal_queued = true;
                 remove_after_frame(window, cx);
             }
-            return 1.0 - ease(p);
+            return PanelSample::local(1.0 - ease(p));
         }
         if let Some(flight) = self.enter {
             let p = flight.progress();
             if p < 1.0 {
                 window.request_animation_frame();
-                return ease(p);
+                return PanelSample::local(ease(p));
             }
             self.enter = None;
         }
-        1.0
+        PanelSample::local(1.0)
     }
 }
 
-pub(super) fn panel(window: &Window, visibility: f32, content: impl IntoElement) -> Div {
-    let size = window.viewport_size();
-    let inset = 0.02 * (1.0 - visibility);
-    let x = f32::from(size.width) * inset;
-    let y = f32::from(size.height) * inset;
-    let rise = 3.0 * (1.0 - visibility);
+pub(super) fn panel(window: &Window, sample: PanelSample, content: impl IntoElement) -> Div {
     div()
         .size_full()
-        .opacity(visibility)
-        .px(px(x))
-        .pt(px((y - rise).max(0.0)))
-        .pb(px(y + rise))
+        .opacity(sample.opacity)
+        .when(sample.quit_style != Some(farewell::Style::Fade), |el| {
+            let size = window.viewport_size();
+            let retreat = 1.0 - sample.opacity;
+            let x = f32::from(size.width) * 0.02 * retreat;
+            let y = f32::from(size.height) * 0.02 * retreat;
+            let rise = 3.0 * retreat;
+            el.px(px(x)).pt(px((y - rise).max(0.0))).pb(px(y + rise))
+        })
         .child(content)
 }
 
-pub(super) fn window_panel(visibility: f32, content: impl IntoElement) -> Div {
+pub(super) fn window_panel(sample: PanelSample, content: impl IntoElement) -> Div {
+    let glass = kit::hsla(kit::GLASS);
     div()
         .size_full()
-        .bg(kit::hsla(kit::GLASS))
-        .child(div().size_full().opacity(visibility).child(content))
+        .bg(if sample.quit_style.is_some() {
+            glass.opacity(sample.opacity)
+        } else {
+            glass
+        })
+        .child(div().size_full().opacity(sample.opacity).child(content))
 }
 
 pub(super) fn splash(accent: Hsla, progress: f32) -> Div {

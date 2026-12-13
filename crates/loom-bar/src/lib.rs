@@ -15,6 +15,9 @@ use std::{
 mod appbar_position;
 #[cfg(any(windows, test))]
 mod bmp;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/farewell.rs"]
+mod farewell;
 #[cfg(any(windows, test))]
 mod overview;
 #[cfg(any(windows, test))]
@@ -158,6 +161,8 @@ pub struct UiOptions {
     pub config_path: Option<PathBuf>,
     /// Answers to [`BarAction::EditConfig`].
     pub edit_results: Option<Receiver<EditOutcome>>,
+    /// Start the exit animation as soon as the host begins restoration.
+    pub quit_started: Option<Receiver<()>>,
     /// Notify the host before GPUI tears down, including on Windows session end.
     pub on_quit: Option<Box<dyn FnOnce()>>,
     /// The activity statistics the Insights page shows; `None` hides their data.
@@ -174,6 +179,7 @@ impl Default for UiOptions {
             activate_window: None,
             config_path: None,
             edit_results: None,
+            quit_started: None,
             on_quit: None,
             insights: None,
             state_path: None,

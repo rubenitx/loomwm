@@ -80,6 +80,7 @@ struct Updates {
     latest: Option<Update>,
     listeners: Vec<Listener>,
     closed: bool,
+    quit_started: Completion,
     restoration: Completion,
     finished: Completion,
 }
@@ -114,6 +115,10 @@ impl Handle {
         let (send, receive) = mpsc::channel();
         lock(&self.updates).subscribe(Listener::Local(send));
         receive
+    }
+
+    pub fn quit_started(&self) -> Receiver<()> {
+        lock(&self.updates).quit_started.subscribe()
     }
 
     pub fn restoration(&self) -> Receiver<()> {
@@ -212,6 +217,7 @@ impl Drop for RestoreOnExit<'_> {
     fn drop(&mut self) {
         pipe::stop(&self.0.ipc_stopping);
         lock(&self.0.inbox).take();
+        lock(&self.0.updates).quit_started.complete();
         shutdown_phase("managed window restoration", windows::restore_all);
         shutdown_phase("update stream close", || self.0.close_updates(true));
     }
@@ -470,7 +476,7 @@ fn run(
     shutdown_phase("input stop request", || state.input.request_stop());
     animation_timer.stop();
     if command_quit {
-        // Let the UI fade and close while Insights flushes. Explicit quit still joins the daemon.
+        // Start the UI farewell before restoring windows. Explicit quit still joins the daemon.
         drop(restore);
         shutdown_phase("Insights final flush", || drop(flusher));
     } else {

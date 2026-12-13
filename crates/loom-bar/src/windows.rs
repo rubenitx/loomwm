@@ -2,6 +2,7 @@ pub(crate) mod appbar;
 mod charts;
 mod clock;
 mod edit;
+mod farewell;
 mod icons;
 mod kit;
 mod motion;
@@ -49,7 +50,7 @@ use crate::{
 use clock::local_time;
 use edit::{EditSink, Target};
 use icons::Icons;
-use motion::{Flight, UiMotion};
+use motion::{QuitFlight, UiMotion};
 use native::{PerMonitorDpi, logical_window_bounds, monitor_dpi, nonactivating_window};
 use stats::{Sampler, Stats};
 use windows::Win32::Graphics::Gdi::HMONITOR;
@@ -432,12 +433,9 @@ impl Render for Bar {
         let modules = self.config.modules();
         let mut logo = Some(logo);
         let motion = cx.global::<UiMotion>();
-        let (visibility, y) = if let Some(quit) = motion.quit {
-            let progress = quit.progress();
-            if progress < 1.0 {
-                window.request_animation_frame();
-            }
-            (1.0 - crate::ui::motion::ease(progress), -3.0 * progress)
+        let farewell = motion.quit.map(|quit| quit.frame(window));
+        let (visibility, y) = if let Some(frame) = &farewell {
+            (frame.bar_opacity, -0.36 * height * frame.retract)
         } else if let Some(launch) = motion.launch {
             let progress = launch.progress();
             if progress < 1.0 {
@@ -468,11 +466,24 @@ impl Render for Bar {
                 BarZone::Center => wrapper.max_w(gpui::relative(0.70)),
                 BarZone::Right => wrapper.flex_1().justify_end(),
             };
-            wrapper.when(!content.is_empty(), |el| {
-                el.child(self.island().overflow_hidden().children(content))
-            })
+            wrapper
+                .when_some(
+                    farewell.as_ref().filter(|frame| frame.retract > 0.0),
+                    |el, frame| {
+                        let pull = height * frame.retract * 1.8;
+                        let (x, y) = match zone {
+                            BarZone::Left => (pull, 0.0),
+                            BarZone::Center => (0.0, -pull * 0.14),
+                            BarZone::Right => (-pull, 0.0),
+                        };
+                        el.relative().left(px(x)).top(px(y))
+                    },
+                )
+                .when(!content.is_empty(), |el| {
+                    el.child(self.island().overflow_hidden().children(content))
+                })
         });
-        div()
+        let bar = div()
             .size_full()
             .flex()
             .items_center()
@@ -486,7 +497,13 @@ impl Render for Bar {
             .relative()
             .top(px(y))
             .opacity(visibility)
-            .children(zones)
+            .children(zones);
+        div().size_full().relative().child(bar).children(
+            farewell
+                .as_ref()
+                .filter(|frame| frame.card_opacity > 0.0 || frame.threads > 0.0)
+                .map(|frame| farewell::card(frame, height, accent)),
+        )
     }
 }
 
@@ -672,6 +689,7 @@ pub(super) fn run(
         activate_window,
         config_path,
         edit_results,
+        quit_started,
         mut on_quit,
         insights,
         state_path,
@@ -687,6 +705,17 @@ pub(super) fn run(
             feed.set(Err(Disconnected));
         }
     });
+    let quitting = Arc::new(Latest::<()>::default());
+    if let Some(quit_started) = quit_started {
+        let wake = Arc::downgrade(&quitting);
+        std::thread::spawn(move || {
+            if quit_started.recv().is_ok()
+                && let Some(wake) = wake.upgrade()
+            {
+                wake.set(Err(Disconnected));
+            }
+        });
+    }
     let follow_config = config_path.is_some();
     let _dpi = PerMonitorDpi::enter();
     let shutdown_started = Rc::new(Cell::new(None::<Instant>));
@@ -898,6 +927,9 @@ pub(super) fn run(
                             .map(|deadline| timer.timer(deadline.saturating_duration_since(now)))
                     );
                     let update = poll_fn(|cx| {
+                        if quitting.poll(cx).is_ready() {
+                            return Poll::Ready(Err(Disconnected));
+                        }
                         if let Poll::Ready(value) = pending.poll(cx) {
                             return Poll::Ready(value);
                         }
@@ -927,20 +959,23 @@ pub(super) fn run(
                     if windows.is_empty() {
                         return (false, Duration::ZERO);
                     }
-                    let duration = motion::quit_timing(&cx.global::<UiMotion>().config);
-                    if !duration.is_zero() {
-                        cx.global_mut::<UiMotion>().quit = Some(Flight { start, duration });
-                        for handle in windows {
-                            let _ = handle.update(cx, |_, window, _| window.refresh());
-                        }
+                    let quit = QuitFlight::new(start, &cx.global::<UiMotion>().config);
+                    cx.global_mut::<UiMotion>().quit = Some(quit);
+                    for handle in windows {
+                        let _ = handle.update(cx, |_, window, _| {
+                            // Do not leave an opaque or blurred native backdrop behind the fade.
+                            window
+                                .set_background_appearance(WindowBackgroundAppearance::Transparent);
+                            window.refresh();
+                        });
                     }
-                    (true, duration)
+                    (true, quit.flight.duration)
                 });
                 let remaining = exit.saturating_sub(start.elapsed());
                 if !remaining.is_zero() {
                     timer.timer(remaining).await;
                 }
-                log::info!("shutdown: UI fade {} ms", start.elapsed().as_millis());
+                log::info!("shutdown: UI farewell {} ms", start.elapsed().as_millis());
 
                 let phase = Instant::now();
                 bars.close(cx);
@@ -963,6 +998,9 @@ pub(super) fn run(
                         phase.elapsed().as_millis()
                     );
                 }
+                // A quit-started signal can get here before the WM has restored every window.
+                // The update stream still closes only after restoration is complete.
+                while poll_fn(|cx| pending.poll(cx)).await.is_ok() {}
                 cx.update(|cx| cx.quit());
             })
             .detach();

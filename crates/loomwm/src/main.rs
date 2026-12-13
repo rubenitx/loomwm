@@ -323,6 +323,7 @@ fn run_bar(
         edit_results: Some(edit_rx),
         insights: Some(insights),
         state_path: loom_insights::store::state_path(),
+        quit_started: Some(daemon.quit_started()),
         on_quit: Some(Box::new(move || {
             // GPUI can exit the process from its WM_ENDSESSION handler. Request restoration
             // ourselves rather than relying on Windows delivering the broadcast to the WM first.

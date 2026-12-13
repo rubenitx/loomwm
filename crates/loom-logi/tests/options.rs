@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use loom_logi::{Action, Agent, ControlKind, DeviceKind, Error, Settings, SystemAction};
+use loom_logi::{Action, Agent, ControlId, ControlKind, DeviceKind, Error, Settings, SystemAction};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -11,7 +11,11 @@ const SAMPLE: &str = include_str!("fixtures/schema26.json");
 const MOUSE: &str = "mx-master-3s-2b034";
 const KEYPAD: &str = "cc-keys-8c354";
 
+type AgentHook = Box<dyn FnOnce() -> Result<(), Error>>;
+
 struct FakeAgent {
+    on_stop: RefCell<Option<AgentHook>>,
+    on_start: RefCell<Option<AgentHook>>,
     version: Cell<&'static str>,
     running: Cell<bool>,
     events: RefCell<Vec<&'static str>>,
@@ -25,12 +29,14 @@ impl Agent for FakeAgent {
     fn stop(&self) -> Result<(), Error> {
         assert!(self.running.replace(false));
         self.events.borrow_mut().push("stop");
-        Ok(())
+        self.on_stop.take().map_or(Ok(()), |hook| hook())
     }
 
     fn start(&self) -> Result<(), Error> {
-        assert!(!self.running.replace(true));
+        assert!(!self.running.get());
         self.events.borrow_mut().push("start");
+        self.on_start.take().map_or(Ok(()), |hook| hook())?;
+        self.running.set(true);
         Ok(())
     }
 }
@@ -55,6 +61,8 @@ impl Fixture {
         Self {
             directory,
             agent: FakeAgent {
+                on_stop: RefCell::new(None),
+                on_start: RefCell::new(None),
                 version: Cell::new(APP),
                 running: Cell::new(true),
                 events: RefCell::new(Vec::new()),
@@ -369,4 +377,163 @@ fn a_wal_backup_restores_the_latest_committed_assignment_and_rotates() {
         *fixture.agent.events.borrow(),
         ["stop", "start", "stop", "start"]
     );
+}
+
+fn back_control(settings: &Settings<'_>) -> ControlId {
+    settings
+        .devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == MOUSE)
+        .unwrap()
+        .controls
+        .into_iter()
+        .find(|c| c.id.slot.ends_with("_c83"))
+        .unwrap()
+        .id
+}
+
+#[test]
+fn post_write_failures_preserve_a_recovery_backup() {
+    for fail_restart in [false, true] {
+        let fixture = Fixture::new(|_| {});
+        let settings = fixture.settings();
+        let db = fixture.db();
+        let original = settings.devices().unwrap();
+        let plan = settings
+            .plan_change(
+                MOUSE,
+                &back_control(&settings),
+                Action::System(SystemAction::Copy),
+            )
+            .unwrap();
+        *fixture.agent.on_start.borrow_mut() = Some(Box::new(move || {
+            if fail_restart {
+                return Err(Error::Process("simulated start failure".into()));
+            }
+            // Simulate the agent rewriting its cached document when it restarts.
+            Connection::open(db)
+                .unwrap()
+                .execute("UPDATE data SET file = ?1", [SAMPLE.as_bytes()])
+                .unwrap();
+            Ok(())
+        }));
+        let Error::AfterWrite { backup, cause } = settings.apply(&plan).unwrap_err() else {
+            panic!("post-write failure must report a recovery backup");
+        };
+        assert_eq!(*fixture.agent.events.borrow(), ["stop", "start"]);
+        assert_eq!(fixture.agent.running.get(), !fail_restart);
+        assert!(backup.is_file());
+        assert_eq!(
+            std::fs::read_dir(backup.parent().unwrap()).unwrap().count(),
+            1
+        );
+        if fail_restart {
+            assert!(
+                matches!(*cause, Error::Process(ref error) if error == "simulated start failure")
+            );
+            assert_ne!(settings.devices().unwrap(), original);
+            fixture.agent.start().unwrap();
+        } else {
+            assert!(matches!(*cause, Error::Verification));
+            assert_eq!(settings.devices().unwrap(), original);
+        }
+        settings.undo(&backup).unwrap();
+        assert_eq!(settings.devices().unwrap(), original);
+    }
+}
+
+#[test]
+fn a_mid_write_error_rolls_back_and_restarts_the_agent() {
+    let fixture = Fixture::new(|_| {});
+    let settings = fixture.settings();
+    let db = fixture.db();
+    let plan = settings
+        .plan_change(
+            MOUSE,
+            &back_control(&settings),
+            Action::System(SystemAction::Copy),
+        )
+        .unwrap();
+    let original = settings.devices().unwrap();
+    *fixture.agent.on_stop.borrow_mut() = Some(Box::new(move || {
+        Connection::open(db).unwrap().execute_batch(
+            "CREATE TRIGGER reject_update BEFORE UPDATE ON data BEGIN SELECT RAISE(ABORT, 'simulated update failure'); END;"
+        ).unwrap();
+        Ok(())
+    }));
+    assert_eq!(
+        settings.apply(&plan).unwrap_err().to_string(),
+        "SQLite operation failed: simulated update failure"
+    );
+    assert_eq!(settings.devices().unwrap(), original);
+    assert_eq!(*fixture.agent.events.borrow(), ["stop", "start"]);
+    assert!(fixture.agent.running.get());
+}
+
+#[test]
+fn undo_rejects_wrong_directory_bad_name_and_non_backup_contents() {
+    let fixture = Fixture::new(|_| {});
+    let settings = fixture.settings();
+    let plan = settings
+        .plan_change(
+            MOUSE,
+            &back_control(&settings),
+            Action::System(SystemAction::Copy),
+        )
+        .unwrap();
+    let backup = settings.apply(&plan).unwrap();
+    let name = backup.file_name().unwrap();
+    let backup_dir = backup.parent().unwrap();
+    let wrong_dir = fixture.directory.path().join(name);
+    let bad_name = backup_dir.join("settings-invalid.db");
+    let not_backup = backup_dir.join(format!("settings-{:039}.db", 0));
+    std::fs::copy(&backup, &wrong_dir).unwrap();
+    std::fs::copy(&backup, &bad_name).unwrap();
+    std::fs::write(&not_backup, "not a database").unwrap();
+    let current = std::fs::read(fixture.db()).unwrap();
+    for invalid in [wrong_dir, bad_name] {
+        assert!(matches!(settings.undo(&invalid), Err(Error::InvalidBackup)));
+    }
+    assert!(matches!(settings.undo(&not_backup), Err(Error::Sql(_))));
+    assert_eq!(std::fs::read(fixture.db()).unwrap(), current);
+    assert_eq!(std::fs::read_dir(backup_dir).unwrap().count(), 3);
+    assert_eq!(*fixture.agent.events.borrow(), ["stop", "start"]);
+}
+
+#[test]
+fn invalid_keystrokes_and_unchanged_actions_do_not_write_or_stop_the_agent() {
+    let fixture = Fixture::new(|_| {});
+    let settings = fixture.settings();
+    let control = back_control(&settings);
+    let current = std::fs::read(fixture.db()).unwrap();
+    for (hid, modifiers) in [
+        (0, vec![]),
+        (4, vec![223]),
+        (4, vec![232]),
+        (4, vec![224, 224]),
+    ] {
+        let error = settings
+            .plan_change(MOUSE, &control, Action::Keystroke { hid, modifiers })
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidKeystroke));
+        assert_eq!(
+            error.to_string(),
+            "unsupported keyboard usage or modifier combination"
+        );
+    }
+    let error = settings
+        .plan_change(MOUSE, &control, Action::System(SystemAction::Back))
+        .unwrap_err();
+    assert!(matches!(error, Error::Unchanged));
+    assert_eq!(
+        error.to_string(),
+        "the assignment is already set to this action"
+    );
+    assert_eq!(std::fs::read(fixture.db()).unwrap(), current);
+    assert_eq!(
+        std::fs::read_dir(fixture.directory.path()).unwrap().count(),
+        1
+    );
+    assert!(fixture.agent.events.borrow().is_empty());
 }

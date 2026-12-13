@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, HANDLE, HWND, LPARAM, WAIT_OBJECT_0,
+    WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
@@ -14,13 +15,16 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_FORMAT,
+    GetCurrentProcessId, GetProcessId, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_FORMAT,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+};
+use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
-use crate::{Agent, Error, Settings};
+use crate::{Agent, Error, Settings, shutdown::stop_agent};
 
 const APP: &str = "logioptionsplus.exe";
 const AGENT: &str = "logioptionsplus_agent.exe";
@@ -154,14 +158,12 @@ impl Agent for WindowsAgent {
 
     fn stop(&self) -> Result<(), Error> {
         if let Some(process) = self.running_agent(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)? {
-            // SAFETY: this handle was opened with termination/synchronization rights and verified above.
-            unsafe { TerminateProcess(process.0, 0) }.map_err(process_error)?;
-            // SAFETY: the process handle remains open until the wait finishes.
-            if unsafe { WaitForSingleObject(process.0, 5_000) } != WAIT_OBJECT_0 {
-                return Err(Error::Process(
-                    "agent did not exit within five seconds".into(),
-                ));
-            }
+            stop_agent(
+                || request_close(process.0),
+                |timeout| agent_exited(process.0, timeout),
+                // SAFETY: the verified agent handle has termination rights.
+                || unsafe { TerminateProcess(process.0, 0) }.map_err(process_error),
+            )?;
         }
         if self.running_agent(PROCESS_ACCESS_RIGHTS(0))?.is_some() {
             return Err(Error::Process(
@@ -194,6 +196,53 @@ impl Agent for WindowsAgent {
         }
         Ok(())
     }
+}
+
+fn agent_exited(process: HANDLE, timeout: u32) -> Result<bool, Error> {
+    // SAFETY: the calling WindowsAgent retains the synchronized process handle.
+    match unsafe { WaitForSingleObject(process, timeout) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(process_error(windows::core::Error::from_thread())),
+    }
+}
+
+fn request_close(process: HANDLE) -> bool {
+    struct Target {
+        process: HANDLE,
+        pid: u32,
+        posted: bool,
+    }
+
+    unsafe extern "system" fn close(window: HWND, context: LPARAM) -> BOOL {
+        // SAFETY: EnumWindows runs synchronously with a pointer to a live Target.
+        let target = unsafe { &mut *(context.0 as *mut Target) };
+        let mut pid = 0;
+        // SAFETY: Win32 writes a single process ID into the initialized out parameter.
+        if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } != 0
+            && pid == target.pid
+            && matches!(agent_exited(target.process, 0), Ok(false))
+        {
+            // SAFETY: WM_CLOSE carries no pointers and targets a window of the verified agent.
+            target.posted |=
+                unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok();
+        }
+        BOOL::from(true)
+    }
+
+    // SAFETY: the handle identifies the verified agent and has query rights.
+    let pid = unsafe { GetProcessId(process) };
+    if pid == 0 {
+        return false;
+    }
+    let mut target = Target {
+        process,
+        pid,
+        posted: false,
+    };
+    // SAFETY: the callback borrows the target only during this synchronous call.
+    let _ = unsafe { EnumWindows(Some(close), LPARAM(&raw mut target as isize)) };
+    target.posted
 }
 
 struct OwnedHandle(HANDLE);

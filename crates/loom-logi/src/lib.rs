@@ -1,6 +1,8 @@
 //! Version-gated access to Logi Options+ settings.
 
 mod document;
+#[cfg(any(windows, test))]
+mod shutdown;
 mod store;
 #[cfg(windows)]
 mod win;
@@ -124,6 +126,21 @@ pub enum Action {
     },
     System(SystemAction),
     DoNothing,
+}
+
+impl Action {
+    /// Whether this keyboard usage can be encoded as an Options+ shortcut.
+    pub fn supports_hid(hid: u8) -> bool {
+        document::key(hid).is_some()
+    }
+
+    /// The left/right Ctrl, Shift, Alt and GUI keys, with no repeated modifier.
+    pub fn valid_modifiers(modifiers: &[u8]) -> bool {
+        let mut used = std::collections::BTreeSet::new();
+        modifiers
+            .iter()
+            .all(|m| (224..=231).contains(m) && used.insert(*m))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

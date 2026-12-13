@@ -233,11 +233,7 @@ fn action_card(document: &Value, action: Action, nested: bool) -> Result<Value, 
         }
         Action::Keystroke { hid, modifiers } => {
             let (display, vk) = key(hid).ok_or(Error::InvalidKeystroke)?;
-            let mut used = BTreeSet::new();
-            if !modifiers
-                .iter()
-                .all(|m| (224..=231).contains(m) && used.insert(*m))
-            {
+            if !Action::valid_modifiers(&modifiers) {
                 return Err(Error::InvalidKeystroke);
             }
             Ok(json!({
@@ -269,7 +265,7 @@ fn find_noop(card: &Value, nested: bool) -> Option<&Value> {
     }
 }
 
-fn key(code: u8) -> Option<(String, String)> {
+pub(super) fn key(code: u8) -> Option<(String, String)> {
     let (display, vk) = match code {
         4..=29 => {
             let letter = char::from(b'A' + code - 4);

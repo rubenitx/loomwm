@@ -7,6 +7,7 @@ mod native;
 mod overview;
 mod palette;
 mod settings;
+mod settings_preview;
 mod stats;
 mod switcher;
 mod thumbnails;
@@ -30,6 +31,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div, img, prelude::*, px,
     rems, rgb,
 };
+use loom_config::{BarModule, BarZone};
 use loom_core::{Command, MonitorId, bar::top_bar_rect};
 use windows::Win32::Foundation::HWND;
 
@@ -53,6 +55,7 @@ fn dp(value: f32) -> Rems {
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Readouts {
     clock: Rc<str>,
+    date: Rc<str>,
     stats: Stats,
 }
 
@@ -74,22 +77,24 @@ impl Bar {
             .gap(dp(6.0))
             .px(dp(8.0))
             .h_full()
-            .rounded(dp(10.0))
+            .min_w_0()
+            .rounded(dp(self.config.style.radius as f32))
             .border_1()
             .border_color(Hsla::from(rgb(0xffffff)).opacity(0.08))
             .bg(Hsla::from(rgb(0x0f1117)).opacity(self.config.background_opacity.clamp(0.0, 1.0)))
     }
 
     fn image(&self, icon: &Icon<'_>, cx: &mut App) -> AnyElement {
+        let size = dp(self.config.style.icon_size as f32);
         let image = icon
             .meta
             .and_then(|meta| self.icons.borrow_mut().get(&meta.process_path, cx));
         if let Some(image) = image {
-            img(image).size(dp(18.0)).flex_none().into_any_element()
+            img(image).size(size).flex_none().into_any_element()
         } else {
             div()
                 .flex()
-                .size(dp(18.0))
+                .size(size)
                 .flex_none()
                 .items_center()
                 .justify_center()
@@ -151,15 +156,18 @@ impl Bar {
                 };
                 div().text_color(rgb(color)).child(label.to_owned())
             }))
-            .when(!name_text.is_empty() && !chip.icons.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .w(px(1.0))
-                        .h(dp(12.0))
-                        .bg(Hsla::from(rgb(0xffffff)).opacity(0.12)),
-                )
-            })
+            .when(
+                (!name_text.is_empty() || chip.label.is_some()) && !chip.icons.is_empty(),
+                |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .w(px(1.0))
+                            .h(dp(12.0))
+                            .bg(Hsla::from(rgb(0xffffff)).opacity(0.12)),
+                    )
+                },
+            )
             .children(chip.icons.iter().map(|icon| {
                 let action = BarAction::FocusWindow(icon.id);
                 let actions = self.actions.clone();
@@ -169,7 +177,8 @@ impl Bar {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .size(dp(24.0))
+                    .w(dp((self.config.style.icon_size as f32 + 6.0).max(24.0)))
+                    .h_full()
                     .justify_center()
                     .rounded(dp(4.0))
                     .cursor_pointer()
@@ -194,58 +203,86 @@ impl Bar {
             }))
     }
 
-    fn stats_section(&self, accent: Hsla) -> Div {
+    fn module(&self, module: BarModule, accent: Hsla, cx: &mut App) -> Option<AnyElement> {
+        use BarModule::*;
         let stats = self.readouts.stats;
         let muted = Hsla::from(rgb(0x8996ad));
         let label = |text| div().flex_none().text_color(muted).child(text);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(dp(8.0))
-            .child(stat_readout(label("CPU"), stats.cpu))
-            .child(stat_readout(label("RAM"), stats.ram))
-            .children(stats.battery.map(|battery| {
-                let color = if battery.charging { accent } else { muted };
-                stat_readout(battery_glyph(battery, color), Some(battery.percent))
-            }))
-    }
-
-    fn right_island(&self, accent: Hsla) -> Div {
-        self.island()
-            .min_w_0()
-            .when(self.config.show_stats, |el| {
-                el.child(self.stats_section(accent))
-            })
-            .when(self.config.show_stats && self.config.show_clock, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .w(px(1.0))
-                        .h(dp(12.0))
-                        .bg(Hsla::from(rgb(0xffffff)).opacity(0.12)),
+        Some(match module {
+            FocusedTitle => {
+                let app = focused_app(&self.model, self.monitor)?;
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap(dp(6.0))
+                    .child(self.image(&app, cx))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(app.meta.map_or("", |meta| &meta.title).to_owned()),
+                    )
+                    .into_any_element()
+            }
+            Workspaces => {
+                let chips = chips(&self.model, self.monitor, &self.config);
+                if chips.is_empty() {
+                    return None;
+                }
+                div()
+                    .id("workspaces")
+                    .flex()
+                    .min_w_0()
+                    .h_full()
+                    .gap(dp(2.0))
+                    .py(dp(1.0))
+                    .overflow_x_scroll()
+                    .children(
+                        chips
+                            .into_iter()
+                            .map(|chip| self.workspace_chip(chip, accent, cx)),
+                    )
+                    .into_any_element()
+            }
+            Cpu => stat_readout(label("CPU"), stats.cpu).into_any_element(),
+            Ram => stat_readout(label("RAM"), stats.ram).into_any_element(),
+            Battery => {
+                let battery = stats.battery?;
+                stat_readout(
+                    battery_glyph(battery, if battery.charging { accent } else { muted }),
+                    Some(battery.percent),
                 )
-            })
-            .when(self.config.show_clock, |el| {
-                el.child(
-                    div()
-                        .truncate()
-                        .child(self.readouts.clock.as_ref().to_owned()),
-                )
-            })
+                .into_any_element()
+            }
+            Clock => div()
+                .flex_none()
+                .child(self.readouts.clock.to_string())
+                .into_any_element(),
+            Date => div()
+                .flex_none()
+                .child(self.readouts.date.to_string())
+                .into_any_element(),
+        })
     }
 
     fn update(
         &mut self,
         model: Rc<BarModel>,
         readouts: &Readouts,
-        config: BarConfig,
+        config: &BarConfig,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !Rc::ptr_eq(&self.model, &model) || self.readouts != *readouts || self.config != config {
+        if !Rc::ptr_eq(&self.model, &model) || self.readouts != *readouts || self.config != *config
+        {
+            if self.config.style.blur != config.style.blur {
+                window.set_background_appearance(bar_background(config.style.blur));
+            }
             self.model = model;
             self.readouts = readouts.clone();
-            self.config = config;
+            if self.config != *config {
+                self.config = config.clone();
+            }
             cx.notify();
         }
     }
@@ -303,12 +340,47 @@ impl Render for Bar {
         window.set_rem_size(px((16.0 * height / 32.0).min(16.0)));
         let [r, g, b] = rgb24(self.config.accent);
         let accent = Hsla::from(rgb(u32::from_be_bytes([0, r, g, b])));
-        let chips = chips(&self.model, self.monitor, self.config);
-        let focused = self
-            .config
-            .show_focused_title
-            .then(|| focused_app(&self.model, self.monitor))
-            .flatten();
+        let actions = self.actions.clone();
+        let logo = div()
+            .id("logo")
+            .flex()
+            .flex_none()
+            .items_center()
+            .p(dp(2.0))
+            .rounded(dp(4.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(Hsla::from(rgb(0xffffff)).opacity(0.13)))
+            .on_click(move |_, _, _| {
+                let _ = actions.send(BarAction::Run(Command::Settings));
+            })
+            .child(kit::logo((16.0 * height / 32.0).min(16.0)))
+            .into_any_element();
+        let modules = self.config.modules();
+        let mut logo = Some(logo);
+        let zones = BarZone::ALL.map(|zone| {
+            let content: Vec<_> = (if zone == BarZone::Left {
+                logo.take()
+            } else {
+                None
+            })
+            .into_iter()
+            .chain(
+                modules
+                    .zone(zone)
+                    .iter()
+                    .filter_map(|&module| self.module(module, accent, cx)),
+            )
+            .collect();
+            let wrapper = div().flex().min_w_0().h_full();
+            let wrapper = match zone {
+                BarZone::Left => wrapper.flex_1(),
+                BarZone::Center => wrapper.max_w(gpui::relative(0.70)),
+                BarZone::Right => wrapper.flex_1().justify_end(),
+            };
+            wrapper.when(!content.is_empty(), |el| {
+                el.child(self.island().overflow_hidden().children(content))
+            })
+        });
         div()
             .size_full()
             .flex()
@@ -317,65 +389,18 @@ impl Render for Bar {
             .px(dp(8.0))
             .py(dp(2.0))
             .font_family("Segoe UI")
-            .text_size(dp(12.0))
-            .line_height(dp(16.0))
+            .text_size(dp(self.config.style.font_size as f32))
+            .line_height(dp(self.config.style.font_size as f32 + 4.0))
             .text_color(rgb(0xe5eaf4))
-            .child(div().flex().flex_1().min_w_0().h_full().child({
-                let actions = self.actions.clone();
-                // The logo opens the settings window.
-                let island = self.island().min_w_0().child(
-                    div()
-                        .id("logo")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .p(dp(2.0))
-                        .rounded(dp(4.0))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(Hsla::from(rgb(0xffffff)).opacity(0.13)))
-                        .on_click(move |_, _, _| {
-                            let _ = actions.send(BarAction::Run(Command::Settings));
-                        })
-                        .child(kit::logo(16.0)),
-                );
-                match focused {
-                    Some(app) => island.child(self.image(&app, cx)).child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(app.meta.map_or("", |meta| &meta.title).to_owned()),
-                    ),
-                    None => island,
-                }
-            }))
-            .when(!chips.is_empty(), |el| {
-                el.child(
-                    self.island()
-                        .id("workspaces")
-                        .min_w_0()
-                        .max_w(gpui::relative(0.75))
-                        .gap(dp(2.0))
-                        .px(dp(3.0))
-                        .py(dp(1.0))
-                        .overflow_x_scroll()
-                        .children(
-                            chips
-                                .into_iter()
-                                .map(|chip| self.workspace_chip(chip, accent, cx)),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .when(!self.config.show_stats, |el| el.min_w_0())
-                    .justify_end()
-                    .h_full()
-                    .when(self.config.show_stats || self.config.show_clock, |el| {
-                        el.child(self.right_island(accent))
-                    }),
-            )
+            .children(zones)
+    }
+}
+
+fn bar_background(blur: bool) -> WindowBackgroundAppearance {
+    if blur {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Transparent
     }
 }
 
@@ -411,7 +436,7 @@ impl Bars {
         cx: &mut AsyncApp,
         model: &Rc<BarModel>,
         readouts: &Readouts,
-        config: BarConfig,
+        config: &BarConfig,
     ) {
         let stale: Vec<_> = self
             .windows
@@ -422,7 +447,12 @@ impl Bars {
                         .snapshot
                         .monitors
                         .iter()
-                        .any(|monitor| monitor.id == id && monitor.bounds.w > 0))
+                        .enumerate()
+                        .any(|(index, monitor)| {
+                            monitor.id == id
+                                && monitor.bounds.w > 0
+                                && config.style.monitor_enabled(index)
+                        }))
                 .then_some(id)
             })
             .collect();
@@ -432,8 +462,8 @@ impl Bars {
                 let _ = self.actions.send(BarAction::AppBarPosition(id, None));
             }
         }
-        for monitor in &model.snapshot.monitors {
-            if monitor.bounds.w <= 0 {
+        for (index, monitor) in model.snapshot.monitors.iter().enumerate() {
+            if monitor.bounds.w <= 0 || !config.style.monitor_enabled(index) {
                 continue;
             }
             let id = monitor.id;
@@ -450,6 +480,7 @@ impl Bars {
                         self.actions.clone(),
                         self.icons.clone(),
                     );
+                    let config = config.clone();
                     let task = cx.update(|cx| {
                         cx.open_window(
                             WindowOptions {
@@ -459,7 +490,7 @@ impl Bars {
                                 focus: false,
                                 show: false,
                                 kind: WindowKind::PopUp,
-                                window_background: WindowBackgroundAppearance::Transparent,
+                                window_background: bar_background(config.style.blur),
                                 is_movable: false,
                                 is_resizable: false,
                                 is_minimizable: false,
@@ -497,8 +528,8 @@ impl Bars {
                     entry.insert(HostedBar { native, view })
                 }
             };
-            let updated = bar.view.update(cx, |bar, _, cx| {
-                bar.update(model.clone(), readouts, config, cx)
+            let updated = bar.view.update(cx, |bar, window, cx| {
+                bar.update(model.clone(), readouts, config, window, cx)
             });
             // Native placement can synchronously re-enter GPUI.
             let result = updated
@@ -591,6 +622,8 @@ pub(super) fn run(
                 let mut capturing = false;
                 let mut overlay_visible = false;
                 let mut next_model = None;
+                let mut config = config;
+                let mut modules = config.modules();
                 loop {
                     let mut bar_changed = next_model.as_ref().is_some_and(|update: &BarModel| {
                         model.as_deref().is_none_or(|current: &BarModel| {
@@ -606,7 +639,9 @@ pub(super) fn run(
                         while let Ok(outcome) = results.try_recv() {
                             match sink.next_target() {
                                 Some(Target::Welcome) => welcome.deliver(cx, outcome),
-                                Some(Target::Settings) => settings.deliver(cx, outcome),
+                                Some(Target::Settings(generation)) => {
+                                    settings.deliver(cx, generation, outcome)
+                                }
                                 None => {}
                             }
                         }
@@ -642,21 +677,49 @@ pub(super) fn run(
                                 .map_or(0, |model| model.snapshot.monitors.len())
                         );
                     }
-                    let config = model
-                        .as_ref()
-                        .filter(|_| follow_config)
-                        .map_or(config, |model| BarConfig::from(&model.config.bar));
-                    let now = Instant::now();
-                    if bar_enabled && config.show_clock && now >= next_clock_update {
-                        let (clock, delay) = local_time();
-                        next_clock_update = now + delay;
-                        bar_changed |= clock != readouts.clock;
-                        readouts.clock = clock;
+                    if follow_config
+                        && let Some(model) = &model
+                        && config.style != model.config.bar
+                    {
+                        config = BarConfig::from(&model.config.bar);
+                        modules = config.modules();
+                        next_clock_update = Instant::now();
+                        next_stats_update = next_clock_update;
                     }
-                    if bar_enabled && config.show_stats && now >= next_stats_update {
+                    let has_visible_bar = bar_enabled
+                        && model.as_ref().is_some_and(|model| {
+                            model
+                                .snapshot
+                                .monitors
+                                .iter()
+                                .enumerate()
+                                .any(|(i, m)| m.bounds.w > 0 && config.style.monitor_enabled(i))
+                        });
+                    let clock_visible = modules.contains(BarModule::Clock);
+                    let date_visible = modules.contains(BarModule::Date);
+                    let clock_needed = has_visible_bar && (clock_visible || date_visible);
+                    let stats_needed = has_visible_bar
+                        && [BarModule::Cpu, BarModule::Ram, BarModule::Battery]
+                            .into_iter()
+                            .any(|module| modules.contains(module));
+                    let now = Instant::now();
+                    if clock_needed && now >= next_clock_update {
+                        let (clock, date, delay) = local_time(&config.style, clock_visible);
+                        next_clock_update = now + delay;
+                        bar_changed |= (clock_visible && clock != readouts.clock)
+                            || (date_visible && date != readouts.date);
+                        readouts.clock = clock;
+                        readouts.date = date;
+                    }
+                    if stats_needed && now >= next_stats_update {
                         next_stats_update = now + Duration::from_secs(2);
                         let stats = sampler.sample();
-                        bar_changed |= stats != readouts.stats;
+                        bar_changed |= (modules.contains(BarModule::Cpu)
+                            && stats.cpu != readouts.stats.cpu)
+                            || (modules.contains(BarModule::Ram)
+                                && stats.ram != readouts.stats.ram)
+                            || (modules.contains(BarModule::Battery)
+                                && stats.battery != readouts.stats.battery);
                         readouts.stats = stats;
                     }
                     if !bar_enabled {
@@ -664,13 +727,13 @@ pub(super) fn run(
                     } else if (bar_changed || native_changed)
                         && let Some(model) = &model
                     {
-                        bars.sync(cx, model, &readouts, config).await;
+                        bars.sync(cx, model, &readouts, &config).await;
                     }
                     native_changed = false;
                     let now = Instant::now();
                     let deadline = [
-                        (bar_enabled && config.show_clock).then_some(next_clock_update),
-                        (bar_enabled && config.show_stats).then_some(next_stats_update),
+                        clock_needed.then_some(next_clock_update),
+                        stats_needed.then_some(next_stats_update),
                         (overlay_visible || switcher.needs_tick()).then(|| {
                             now + Duration::from_millis(if switcher.needs_tick() {
                                 16

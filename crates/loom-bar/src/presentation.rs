@@ -26,7 +26,12 @@ pub(crate) struct Chip<'a> {
     pub icons: Vec<Icon<'a>>,
 }
 
-pub(crate) fn chips(model: &BarModel, monitor: MonitorId, config: BarConfig) -> Vec<Chip<'_>> {
+pub(crate) fn chips<'a>(
+    model: &'a BarModel,
+    monitor: MonitorId,
+    config: &BarConfig,
+) -> Vec<Chip<'a>> {
+    use loom_config::WorkspaceLabel;
     model
         .snapshot
         .workspaces
@@ -39,17 +44,21 @@ pub(crate) fn chips(model: &BarModel, monitor: MonitorId, config: BarConfig) -> 
             }
             Some(Chip {
                 name: &ws.name,
-                name_text: if config.show_labels {
-                    &ws.name
-                } else if empty {
-                    "·"
+                name_text: if !config.show_labels {
+                    if empty { "·" } else { "" }
+                } else if config.style.workspace_label == WorkspaceLabel::Name {
+                    ws.label
+                        .as_deref()
+                        .filter(|label| !label.is_empty())
+                        .unwrap_or(&ws.name)
                 } else {
-                    ""
+                    &ws.name
                 },
-                label: ws
-                    .label
-                    .as_deref()
-                    .filter(|label| config.show_labels && !label.is_empty()),
+                label: ws.label.as_deref().filter(|label| {
+                    config.show_labels
+                        && config.style.workspace_label == WorkspaceLabel::Both
+                        && !label.is_empty()
+                }),
                 focused: ws.focused,
                 empty,
                 icons: ws
@@ -57,6 +66,11 @@ pub(crate) fn chips(model: &BarModel, monitor: MonitorId, config: BarConfig) -> 
                     .iter()
                     .flatten()
                     .chain(&ws.floating)
+                    .take(if config.style.show_app_icons {
+                        config.style.max_icons.unwrap_or(usize::MAX)
+                    } else {
+                        0
+                    })
                     .map(|&id| icon(model, id))
                     .collect(),
             })
@@ -81,21 +95,58 @@ fn icon(model: &BarModel, id: WindowId) -> Icon<'_> {
     }
 }
 
-pub(crate) fn clock(hour: u16, minute: u16, weekday: u16, month: u16, day: u16) -> String {
-    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let weekday = WEEKDAYS[usize::from(weekday % 7)];
-    let month = MONTHS[usize::from(month.clamp(1, 12) - 1)];
-    clock_line(
-        &format!("{hour:02}:{minute:02}"),
-        &format!("{weekday} {day} {month}"),
-    )
+pub(crate) fn time_text(
+    hour: u16,
+    minute: u16,
+    second: Option<u16>,
+    format: loom_config::ClockFormat,
+) -> String {
+    use loom_config::ClockFormat;
+    let seconds = second.map_or_else(String::new, |n| format!(":{n:02}"));
+    if format == ClockFormat::Hour12 {
+        let marker = if hour < 12 { "AM" } else { "PM" };
+        let hour = (hour + 11) % 12 + 1;
+        format!("{hour}:{minute:02}{seconds} {marker}")
+    } else {
+        format!("{hour:02}:{minute:02}{seconds}")
+    }
 }
 
-pub(crate) fn clock_line(time: &str, date: &str) -> String {
-    format!("{time} · {date}")
+pub(crate) fn date_text(
+    [year, month, day, weekday]: [u16; 4],
+    format: loom_config::DateFormat,
+) -> String {
+    use loom_config::DateFormat;
+    const WEEKDAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let weekday = WEEKDAYS[usize::from(weekday % 7)];
+    let month_name = MONTHS[usize::from(month.clamp(1, 12) - 1)];
+    match format {
+        DateFormat::Iso => format!("{year:04}-{month:02}-{day:02}"),
+        DateFormat::Short => format!("{} {day} {}", &weekday[..3], &month_name[..3]),
+        DateFormat::Long => format!("{weekday}, {day} {month_name} {year}"),
+    }
 }
 
 pub(crate) fn rgb24(value: u32) -> [u8; 3] {
@@ -165,7 +216,7 @@ mod tests {
     #[test]
     fn chips_follow_workspace_then_column_order_and_mark_only_actual_focus() {
         let model = model();
-        let chips = chips(&model, MonitorId(1), BarConfig::default());
+        let chips = chips(&model, MonitorId(1), &BarConfig::default());
         assert_eq!(
             chips,
             [
@@ -215,19 +266,19 @@ mod tests {
                 },
             ]
         );
-        assert!(!super::chips(&model, MonitorId(2), BarConfig::default())[0].focused);
+        assert!(!super::chips(&model, MonitorId(2), &BarConfig::default())[0].focused);
     }
 
     #[test]
     fn floating_icons_follow_tiled_ones_and_keep_a_workspace_non_empty() {
         let mut model = model();
         model.snapshot.workspaces[0].floating = vec![WindowId(9)];
-        let chips = chips(&model, MonitorId(1), BarConfig::default());
+        let chips = chips(&model, MonitorId(1), &BarConfig::default());
         let ids: Vec<u64> = chips[0].icons.iter().map(|icon| icon.id.0).collect();
         assert_eq!(ids, [3, 1, 2, 9]);
 
         model.snapshot.workspaces[0].columns.clear();
-        let chips = super::chips(&model, MonitorId(1), BarConfig::default());
+        let chips = super::chips(&model, MonitorId(1), &BarConfig::default());
         assert!(!chips[0].empty);
     }
 
@@ -241,12 +292,40 @@ mod tests {
             show_labels: false,
             ..BarConfig::default()
         };
-        let chips = chips(&model, MonitorId(1), config);
+        let chips = chips(&model, MonitorId(1), &config);
         assert_eq!(chips.len(), 1);
         assert_eq!(
             (chips[0].name, chips[0].name_text, chips[0].label),
             ("Mail", "", None)
         );
+    }
+
+    #[test]
+    fn label_modes_and_icon_limits_preserve_workspace_action_and_window_order() {
+        let model = model();
+        let mut config = BarConfig::default();
+        config.style.workspace_label = loom_config::WorkspaceLabel::Name;
+        config.style.max_icons = Some(2);
+        let rows = chips(&model, MonitorId(1), &config);
+        assert_eq!(
+            (rows[0].name, rows[0].name_text, rows[0].label),
+            ("Dev", "Web", None)
+        );
+        assert_eq!(rows[1].name_text, "Free");
+        assert_eq!(
+            rows[0]
+                .icons
+                .iter()
+                .map(|icon| icon.id.0)
+                .collect::<Vec<_>>(),
+            [3, 1]
+        );
+        config.style.workspace_label = loom_config::WorkspaceLabel::Number;
+        config.style.show_app_icons = false;
+        let rows = chips(&model, MonitorId(1), &config);
+        assert_eq!((rows[0].name_text, rows[0].label), ("Dev", None));
+        assert!(rows.iter().all(|row| row.icons.is_empty()));
+        assert!(!rows[0].empty);
     }
 
     #[test]
@@ -272,10 +351,42 @@ mod tests {
     }
 
     #[test]
+    fn bar_api_legacy_defaults_are_used_only_when_the_zone_has_no_explicit_modules() {
+        let config = BarConfig {
+            show_clock: false,
+            show_stats: false,
+            show_focused_title: false,
+            ..BarConfig::default()
+        };
+        assert_eq!(
+            config.modules().0,
+            [vec![], vec![loom_config::BarModule::Workspaces], vec![]]
+        );
+        let config = BarConfig {
+            style: loom_config::BarConfig {
+                right: Some(vec![loom_config::BarModule::Date]),
+                ..config.style
+            },
+            ..config
+        };
+        assert_eq!(
+            config.modules().zone(loom_config::BarZone::Right),
+            &[loom_config::BarModule::Date]
+        );
+    }
+
+    #[test]
     fn clock_formats_local_time_and_date() {
-        assert_eq!(clock(0, 5, 0, 1, 1), "00:05 · Sun 1 Jan");
-        assert_eq!(clock(23, 59, 6, 12, 31), "23:59 · Sat 31 Dec");
-        assert_eq!(clock_line("17:03", "sáb 12 dic"), "17:03 · sáb 12 dic");
+        use loom_config::{ClockFormat::*, DateFormat::*};
+        assert_eq!(time_text(0, 5, None, Hour24), "00:05");
+        assert_eq!(time_text(0, 5, Some(3), Hour12), "12:05:03 AM");
+        assert_eq!(time_text(12, 59, None, Hour12), "12:59 PM");
+        assert_eq!(date_text([2026, 12, 31, 4], Iso), "2026-12-31");
+        assert_eq!(date_text([2026, 12, 31, 4], Short), "Thu 31 Dec");
+        assert_eq!(
+            date_text([2026, 12, 31, 4], Long),
+            "Thursday, 31 December 2026"
+        );
     }
 
     #[test]

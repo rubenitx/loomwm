@@ -1,5 +1,7 @@
 //! The settings window (S17): every change is written to `config.toml` at once.
 
+mod customization;
+
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, sync::mpsc::Sender};
 
 use gpui::{
@@ -7,16 +9,17 @@ use gpui::{
     KeyDownEvent, SharedString, Stateful, Window, WindowControlArea, WindowHandle, div, prelude::*,
     px, svg,
 };
-use loom_config::{BarToggle, Config, ConfigEdit, Hotkey, Modifiers, TaskbarStyle};
+use loom_config::{Config, ConfigEdit, Hotkey, Modifiers, TaskbarStyle};
 use loom_core::{Command, LayoutKind};
 
 use super::{
     edit::{EditSink, Target, Toast, fit_to_display},
     kit::{
-        self, Accent, ButtonKind, Mock, button, choice, chord, eyebrow, field, heading, muted,
-        swatch, toggle_row,
+        self, Accent, ButtonKind, button, choice, chord, eyebrow, field, heading, muted, swatch,
+        toggle_row,
     },
     native::{ActivateWindow, interactive_desktop, open_file, raise},
+    settings_preview,
     welcome::window_options,
 };
 use crate::{
@@ -25,16 +28,15 @@ use crate::{
         chord as chords, color,
         icons::section_icon_path,
         settings::{
-            self, Section, ShortcutRow, filter_shortcuts, remap_edit, remap_rows, rule_summary,
-            shortcut_rows, step_double_tap, step_gap, taskbar_tint,
+            self, Draft, Section, ShortcutRow, filter_shortcuts, remap_edit, remap_rows,
+            rule_summary, shortcut_rows, step_double_tap, step_gap, taskbar_tint,
         },
         text::TextInput,
-        welcome::{App as MockApp, Practice},
         window_request::WindowRequest,
     },
 };
 
-const WIDTH: f32 = 1060.0;
+const WIDTH: f32 = 1180.0;
 const HEIGHT: f32 = 700.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,8 @@ pub(super) struct SettingsView {
     /// The configuration as the user sees it: the daemon's copy plus edits not yet reloaded.
     config: Config,
     published: Arc<Config>,
+    draft: Draft,
+    generation: usize,
     sink: Rc<EditSink>,
     actions: Sender<BarAction>,
     config_path: Option<PathBuf>,
@@ -68,6 +72,9 @@ pub(super) struct SettingsView {
     record_error: Option<String>,
     capture: Rc<Cell<bool>>,
     version: &'static str,
+    monitors: Vec<String>,
+    monitor: usize,
+    replay: usize,
 }
 
 impl SettingsView {
@@ -87,6 +94,8 @@ impl SettingsView {
             section: Section::Appearance,
             config: (*published).clone(),
             published,
+            draft: Draft::default(),
+            generation: 0,
             sink,
             actions,
             config_path,
@@ -102,6 +111,9 @@ impl SettingsView {
             record_error: None,
             capture,
             version: env!("CARGO_PKG_VERSION"),
+            monitors: Vec::new(),
+            monitor: 0,
+            replay: 0,
         };
         view.refresh_texts();
         view
@@ -130,16 +142,57 @@ impl SettingsView {
         let changed = !Arc::ptr_eq(&self.published, published);
         if changed {
             self.published = Arc::clone(published);
-            self.config = (**published).clone();
+            self.config = self.draft.preview(published);
             self.refresh_texts();
         }
         changed
     }
 
+    fn set_monitors(&mut self, model: &BarModel) -> bool {
+        let monitors = &model.snapshot.monitors;
+        if self.monitors.len() == monitors.len()
+            && self
+                .monitors
+                .iter()
+                .zip(monitors)
+                .all(|(name, monitor)| name == &monitor.name)
+        {
+            return false;
+        }
+        if self.monitors.is_empty() {
+            self.monitor = monitors
+                .iter()
+                .position(|monitor| monitor.focused)
+                .unwrap_or(0);
+        }
+        self.monitors = monitors
+            .iter()
+            .map(|monitor| monitor.name.clone())
+            .collect();
+        self.monitor = self.monitor.min(self.monitors.len().saturating_sub(1));
+        true
+    }
+
     /// Previews the edit at once and hands it to the window manager to write.
     fn edit(&mut self, edit: ConfigEdit) {
+        if matches!(
+            edit,
+            ConfigEdit::AnimationSpeed(_)
+                | ConfigEdit::AnimationsEnabled(_)
+                | ConfigEdit::LayoutDefault(_)
+        ) {
+            self.replay = self.replay.wrapping_add(1);
+        }
         self.config.apply_edit(&edit);
-        self.sink.send(Target::Settings, edit);
+        if self
+            .sink
+            .send(Target::Settings(self.generation), edit.clone())
+        {
+            self.draft.push(edit);
+        } else {
+            self.config = self.draft.preview(&self.published);
+            self.reject("Could not reach the configuration editor.");
+        }
         self.refresh_texts();
     }
 
@@ -148,15 +201,13 @@ impl SettingsView {
     }
 
     pub fn on_outcome(&mut self, outcome: EditOutcome, cx: &mut Context<Self>) {
-        match outcome {
-            Ok(()) => self.toast = Some(Toast::saved()),
-            Err(error) => {
-                // The file was not changed: show what is really saved.
-                self.config = (*self.published).clone();
-                self.refresh_texts();
-                self.toast = Some(Toast::error(error));
-            }
-        }
+        self.draft.finish_write(outcome.is_ok());
+        self.config = self.draft.preview(&self.published);
+        self.refresh_texts();
+        self.toast = Some(match outcome {
+            Ok(()) => Toast::saved(),
+            Err(error) => Toast::error(error),
+        });
         cx.notify();
     }
 
@@ -300,36 +351,32 @@ impl SettingsView {
         }
     }
 
-    fn mock(&self) -> Mock<'static> {
-        const WINDOWS: [MockApp; 3] = [MockApp::Web, MockApp::Editor, MockApp::Term];
-        let accent = color::rgb(&self.config.bar.accent);
-        Mock {
-            layout: self.config.layout.default_layout,
-            accent,
-            border: if self.config.border.enabled {
-                color::rgb(&self.config.border.color)
-            } else {
-                0x3a3d52
-            },
-            title: self.config.bar.show_focused_title,
-            stats: self.config.bar.show_stats,
-            clock: self.config.bar.show_clock,
-            dim: self.config.dim.enabled,
-            workspace: 1,
-            windows: &WINDOWS,
-            focused: Practice::default().focused(),
-            overlay: false,
-        }
-    }
-
-    fn preview(&self, tag: &str, note: &str) -> Stateful<gpui::Div> {
+    fn preview(&self, cx: &Context<Self>) -> Stateful<gpui::Div> {
+        let accent = self.accent();
+        let draft_accent = (self.field == Some(Field::Accent))
+            .then(|| loom_config::normalize_hex_rgb(&self.accent_text.text))
+            .flatten();
+        let preview_accent = draft_accent
+            .as_deref()
+            .map_or(accent, |hex| Accent::new(color::rgb(hex)));
+        let follows_accent = loom_config::normalize_hex_rgb(&self.config.border.color)
+            == loom_config::normalize_hex_rgb(&self.config.bar.accent);
+        let draft_border = if self.field == Some(Field::Border) {
+            Some(self.border_text.text.as_str())
+        } else if follows_accent {
+            draft_accent.as_deref()
+        } else {
+            None
+        };
+        let border = settings_preview::preview_border(&self.config, draft_border);
         div()
             .id("preview")
             .flex()
+            .flex_none()
             .flex_col()
-            .gap(px(12.0))
-            .p(px(18.0))
-            .rounded(px(14.0))
+            .gap(px(8.0))
+            .p(px(12.0))
+            .rounded(px(11.0))
             .border_1()
             .border_color(kit::white(0.08))
             .bg(kit::hsla(kit::GLASS).opacity(0.85))
@@ -337,16 +384,69 @@ impl SettingsView {
                 div()
                     .flex()
                     .justify_between()
+                    .items_center()
                     .text_size(px(12.0))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Live preview"),
                     )
-                    .child(muted(tag.to_owned())),
+                    .child(muted("Sample desktop")),
             )
-            .child(kit::mock_desktop(&self.mock()))
-            .child(muted(note.to_owned()).text_size(px(12.0)))
+            .when(self.monitors.len() > 1, |el| {
+                el.child(div().flex().flex_wrap().gap(px(5.0)).children(
+                    self.monitors.iter().enumerate().map(|(index, _)| {
+                        button(
+                            ("preview-monitor", index),
+                            format!("Display {}", index + 1),
+                            if self.monitor == index {
+                                ButtonKind::Primary
+                            } else {
+                                ButtonKind::Outline
+                            },
+                            accent,
+                            true,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.monitor = index;
+                            cx.notify();
+                        }))
+                    }),
+                ))
+            })
+            .child(settings_preview::desktop(
+                &self.config,
+                self.monitor,
+                preview_accent,
+                border,
+                self.replay,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(11.0))
+                    .child(muted(if self.config.animations.enabled {
+                        format!("Motion · {:.2}×", self.config.animations.speed)
+                    } else {
+                        "Motion off".to_owned()
+                    }))
+                    .child(
+                        button(
+                            "replay",
+                            "Replay motion",
+                            ButtonKind::Ghost,
+                            accent,
+                            self.config.animations.enabled,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.replay = this.replay.wrapping_add(1);
+                            cx.notify();
+                        })),
+                    ),
+            )
     }
 
     fn group(legend: &str, body: impl IntoElement) -> gpui::Div {
@@ -576,13 +676,13 @@ impl SettingsView {
                 .flex()
                 .flex_col()
                 .gap(px(22.0))
-                .child(self.preview("Bar and border", "Focused window"))
                 .child(
                     div()
                         .flex()
-                        .gap(px(40.0))
-                        .child(div().flex_1().child(self.colors(cx, Field::Accent)))
-                        .child(div().flex_1().child(self.colors(cx, Field::Border))),
+                        .flex_col()
+                        .gap(px(16.0))
+                        .child(self.colors(cx, Field::Accent))
+                        .child(self.colors(cx, Field::Border)),
                 )
                 .child(
                     div()
@@ -600,7 +700,7 @@ impl SettingsView {
                             cx,
                             "dim",
                             "Dim inactive windows",
-                            "Strength 5%. Off by default.",
+                            "Darken the desktop around the focused window.",
                             self.config.dim.enabled,
                             ConfigEdit::DimEnabled,
                         ))
@@ -611,6 +711,41 @@ impl SettingsView {
                             "Smooth scrolling and layout changes.",
                             self.config.animations.enabled,
                             ConfigEdit::AnimationsEnabled,
+                        ))
+                        .child(self.number(
+                            cx,
+                            "border-width",
+                            "Border width",
+                            format!("{} px", self.config.border.width),
+                            |this, d| {
+                                this.edit(ConfigEdit::BorderWidth(
+                                    (this.config.border.width + d).clamp(1, 8),
+                                ));
+                            },
+                        ))
+                        .child(self.number(
+                            cx,
+                            "dim-strength",
+                            "Dim strength",
+                            format!("{:.0}%", self.config.dim.strength * 100.0),
+                            |this, d| {
+                                let percent = ((this.config.dim.strength * 100.0).round() as i32
+                                    + d * 5)
+                                    .clamp(0, 100);
+                                this.edit(ConfigEdit::DimStrength(percent as f32 / 100.0));
+                            },
+                        ))
+                        .child(self.number(
+                            cx,
+                            "motion-speed",
+                            "Animation speed",
+                            format!("{:.2}×", self.config.animations.speed),
+                            |this, d| {
+                                let quarter = ((this.config.animations.speed * 4.0).round() as i32
+                                    + d)
+                                    .clamp(2, 8);
+                                this.edit(ConfigEdit::AnimationSpeed(quarter as f32 / 4.0));
+                            },
                         )),
                 )
                 .into_any_element(),
@@ -642,85 +777,34 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(22.0))
-                    .child(self.preview(
-                        "Default layout",
-                        "Workspaces can override it in config.toml",
-                    ))
                     .child(Self::group("Default layout", layouts))
-                    .child(Self::group(
-                        "Gap between windows",
-                        self.stepper(
-                            cx,
-                            "gap",
-                            format!("{} px", self.config.layout.gap),
-                            |this, direction| {
-                                let gap = step_gap(this.config.layout.gap, direction);
-                                this.edit(ConfigEdit::LayoutGap(gap));
-                            },
-                        ),
+                    .child(self.number(
+                        cx,
+                        "inner-gap",
+                        "Inner gap",
+                        format!("{} px", self.config.layout.gap),
+                        |this, direction| {
+                            this.edit(ConfigEdit::LayoutGap(step_gap(
+                                this.config.layout.gap,
+                                direction,
+                            )));
+                        },
+                    ))
+                    .child(self.number(
+                        cx,
+                        "outer-gap",
+                        "Outer gap",
+                        format!("{} px", self.config.layout.perimeter_gap()),
+                        |this, direction| {
+                            this.edit(ConfigEdit::LayoutOuterGap(step_gap(
+                                this.config.layout.perimeter_gap(),
+                                direction,
+                            )));
+                        },
                     ))
                     .into_any_element()
             }
-            Section::Bar => {
-                let bar = &self.config.bar;
-                let toggles = [
-                    (
-                        "bar-on",
-                        "Show the bar",
-                        "One bar on top of every monitor.",
-                        bar.enabled,
-                        BarToggle::Enabled,
-                    ),
-                    (
-                        "bar-title",
-                        "Focused window title",
-                        "Left island: app icon and title.",
-                        bar.show_focused_title,
-                        BarToggle::ShowFocusedTitle,
-                    ),
-                    (
-                        "bar-stats",
-                        "System stats",
-                        "CPU, RAM and battery, every 2 seconds.",
-                        bar.show_stats,
-                        BarToggle::ShowStats,
-                    ),
-                    (
-                        "bar-clock",
-                        "Clock and date",
-                        "Follows your Windows language.",
-                        bar.show_clock,
-                        BarToggle::ShowClock,
-                    ),
-                    (
-                        "bar-labels",
-                        "Workspace labels",
-                        "Names beside the workspace numbers.",
-                        bar.show_labels,
-                        BarToggle::ShowLabels,
-                    ),
-                    (
-                        "bar-hide",
-                        "Hide empty workspaces",
-                        "Only show workspaces that have windows.",
-                        bar.hide_empty_workspaces,
-                        BarToggle::HideEmptyWorkspaces,
-                    ),
-                ];
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(22.0))
-                    .child(self.preview("Top of every monitor", "Bar islands"))
-                    .child(div().flex().flex_col().children(toggles.into_iter().map(
-                        |(id, title, detail, on, which)| {
-                            self.toggle(cx, id, title, detail, on, move |value| {
-                                ConfigEdit::Bar(which, value)
-                            })
-                        },
-                    )))
-                    .into_any_element()
-            }
+            Section::Bar => self.bar_page(cx).into_any_element(),
             Section::Input => self.input_page(cx).into_any_element(),
             Section::Taskbar => {
                 let current = self.config.taskbar.style;
@@ -1210,7 +1294,8 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = f32::from(window.viewport_size().width) < 1000.0;
         let accent = self.accent();
         let (title, lead) = self.section.heading();
         let header = div()
@@ -1265,14 +1350,21 @@ impl Render for SettingsView {
                     .child(muted(lead)),
             )
             .child(self.page(cx));
+        let preview = self.preview(cx);
+        let panel = div().flex().flex_1().min_w_0().min_h_0().gap(px(16.0));
+        let panel = if compact {
+            panel.flex_col().child(preview).child(main)
+        } else {
+            panel.child(main).child(preview.w(px(365.0)).self_start())
+        };
         let body = div()
             .flex()
             .flex_1()
             .min_h_0()
-            .gap(px(36.0))
-            .p(px(28.0))
+            .gap(px(16.0))
+            .p(px(18.0))
             .child(self.rail(cx))
-            .child(main);
+            .child(panel);
         div()
             .size_full()
             .id("settings")
@@ -1298,6 +1390,7 @@ impl Render for SettingsView {
 
 pub(super) struct SettingsHost {
     handle: Option<WindowHandle<SettingsView>>,
+    generation: usize,
     requests: WindowRequest,
     sink: Rc<EditSink>,
     actions: Sender<BarAction>,
@@ -1314,6 +1407,7 @@ impl SettingsHost {
     ) -> Self {
         Self {
             handle: None,
+            generation: 0,
             requests: WindowRequest::default(),
             sink,
             actions,
@@ -1322,8 +1416,9 @@ impl SettingsHost {
         }
     }
 
-    pub fn deliver(&mut self, cx: &mut AsyncApp, outcome: EditOutcome) {
-        if let Some(handle) = self.handle
+    pub fn deliver(&mut self, cx: &mut AsyncApp, generation: usize, outcome: EditOutcome) {
+        if self.generation == generation
+            && let Some(handle) = self.handle
             && handle
                 .update(cx, |view, _, cx| view.on_outcome(outcome, cx))
                 .is_err()
@@ -1356,7 +1451,7 @@ impl SettingsHost {
             .take(model.settings_requests, interactive_desktop);
         if let Some(handle) = self.handle {
             let alive = handle.update(cx, |view, _, cx| {
-                if view.set_published(&model.config) {
+                if view.set_published(&model.config) | view.set_monitors(model) {
                     cx.notify();
                 }
                 view.tick(cx);
@@ -1386,6 +1481,9 @@ impl SettingsHost {
             self.config_path.clone(),
             Rc::clone(&self.capture),
         );
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let preview_model = Rc::clone(model);
         let result = cx
             .update(move |cx: &mut App| {
                 let dimensions = fit_to_display(cx, display, WIDTH, HEIGHT);
@@ -1393,7 +1491,11 @@ impl SettingsHost {
                     window_options(display, dimensions, cx),
                     move |window, cx| {
                         cx.new(|cx| {
-                            SettingsView::new(config, sink, actions, path, capture, window, cx)
+                            let mut view =
+                                SettingsView::new(config, sink, actions, path, capture, window, cx);
+                            view.generation = generation;
+                            view.set_monitors(&preview_model);
+                            view
                         })
                     },
                 )

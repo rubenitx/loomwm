@@ -56,9 +56,10 @@ impl<T> Latest<T> {
     }
 }
 
-pub(super) fn until_next_minute(second: u16, millisecond: u16) -> Duration {
-    let elapsed = u64::from(second) * 1000 + u64::from(millisecond);
-    Duration::from_millis(60_000 - elapsed % 60_000)
+pub(super) fn until_clock_tick(second: u16, millisecond: u16, tick_seconds: bool) -> Duration {
+    let period = if tick_seconds { 1_000 } else { 60_000 };
+    let elapsed = u64::from(second) * 1_000 + u64::from(millisecond);
+    Duration::from_millis(period - elapsed % period)
 }
 
 pub(super) fn replace_changed<T: PartialEq>(current: &mut Option<Rc<T>>, update: T) -> bool {
@@ -75,9 +76,14 @@ mod tests {
 
     #[test]
     fn schedules_the_next_minute_from_the_sampled_wall_clock() {
-        assert_eq!(until_next_minute(0, 0), Duration::from_secs(60));
-        assert_eq!(until_next_minute(20, 250), Duration::from_millis(39_750));
-        assert_eq!(until_next_minute(59, 999), Duration::from_millis(1));
+        assert_eq!(until_clock_tick(0, 0, false), Duration::from_secs(60));
+        assert_eq!(
+            until_clock_tick(20, 250, false),
+            Duration::from_millis(39_750)
+        );
+        assert_eq!(until_clock_tick(59, 999, false), Duration::from_millis(1));
+        assert_eq!(until_clock_tick(20, 250, true), Duration::from_millis(750));
+        assert_eq!(until_clock_tick(20, 0, true), Duration::from_secs(1));
     }
 
     #[test]

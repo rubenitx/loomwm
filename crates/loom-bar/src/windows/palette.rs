@@ -293,9 +293,6 @@ impl Render for Palette {
             .font_family("Segoe UI")
             .text_size(px(14.0))
             .text_color(rgb(0xe5eaf4))
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(white.opacity(0.08))
             .bg(hsla(GLASS).opacity(GLASS_OPACITY))
             .child(
                 div()
@@ -496,7 +493,7 @@ impl PaletteHost {
                 if let Ok(Some(hwnd)) =
                     open.update(cx, |_, window, _| window_handle(window, "palette", 0))
                 {
-                    glass_frame(hwnd);
+                    glass_frame(hwnd, true);
                 }
                 let _ = open.update(cx, |palette, window, _| {
                     // The window can have been shown before GPUI registered activation observers.

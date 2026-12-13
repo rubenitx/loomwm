@@ -33,7 +33,7 @@ mod updates;
 mod windows;
 
 /// Appearance and visibility settings for the workspace bar.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BarConfig {
     /// Height at 96 DPI, scaled to physical pixels on each monitor.
     pub height: i32,
@@ -46,6 +46,7 @@ pub struct BarConfig {
     pub show_stats: bool,
     pub show_clock: bool,
     pub show_focused_title: bool,
+    pub style: loom_config::BarConfig,
 }
 
 impl From<&loom_config::BarConfig> for BarConfig {
@@ -62,23 +63,34 @@ impl From<&loom_config::BarConfig> for BarConfig {
                 .unwrap_or(0x17fff9),
             show_clock: config.show_clock,
             show_focused_title: config.show_focused_title,
+            style: config.clone(),
             show_stats: config.show_stats,
         }
     }
 }
 
+#[cfg(any(windows, test))]
+impl BarConfig {
+    fn modules(&self) -> loom_config::BarModules {
+        if self.style.show_focused_title == self.show_focused_title
+            && self.style.show_stats == self.show_stats
+            && self.style.show_clock == self.show_clock
+        {
+            return self.style.modules();
+        }
+        loom_config::BarConfig {
+            show_focused_title: self.show_focused_title,
+            show_stats: self.show_stats,
+            show_clock: self.show_clock,
+            ..self.style.clone()
+        }
+        .modules()
+    }
+}
+
 impl Default for BarConfig {
     fn default() -> Self {
-        Self {
-            height: 32,
-            show_labels: true,
-            hide_empty_workspaces: false,
-            background_opacity: 0.91,
-            accent: 0x17fff9,
-            show_stats: true,
-            show_clock: true,
-            show_focused_title: true,
-        }
+        Self::from(&loom_config::BarConfig::default())
     }
 }
 

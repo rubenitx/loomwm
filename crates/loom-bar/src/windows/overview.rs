@@ -686,7 +686,7 @@ impl OverviewHost {
                 // Place outside the app borrow: SetWindowPos synchronously re-enters GPUI.
                 let hwnd = open.update(cx, |view, _, _| view.hwnd).ok().flatten();
                 let positioned = hwnd.is_some_and(|hwnd| {
-                    glass_frame(hwnd);
+                    glass_frame(hwnd, false);
                     place(hwnd, rect)
                         .map_err(|error| {
                             eprintln!("loom-bar: cannot position Overview: {error}");

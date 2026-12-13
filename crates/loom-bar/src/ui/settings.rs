@@ -1,5 +1,10 @@
 //! Settings window rules: sections, the shortcut list, rebinding and stepper limits.
 
+mod draft;
+
+#[cfg(windows)]
+pub(crate) use draft::Draft;
+
 use loom_config::{Binding, Config, ConfigEdit, Hotkey, bound_command};
 use loom_core::Command;
 

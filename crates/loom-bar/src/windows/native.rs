@@ -1,16 +1,18 @@
+use std::cell::Cell;
+
 use gpui::{AsyncApp, Bounds, Render, WindowBounds, WindowHandle, point, px, size};
 use loom_core::{MonitorSnapshot, Rect, WindowId};
 
 use crate::presentation::logical_bar_bounds;
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::{
             Dwm::{
-                DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-                DwmSetWindowAttribute,
+                DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
             },
-            Gdi::HMONITOR,
+            Gdi::{CreateRoundRectRgn, DeleteObject, HMONITOR, SetWindowRgn},
         },
         System::{
             StationsAndDesktops::{
@@ -22,14 +24,15 @@ use windows::{
         UI::{
             HiDpi::{
                 DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-                GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
+                GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
             },
             Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW},
             WindowsAndMessaging::{
-                FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
+                FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
                 GetWindowThreadProcessId, MA_NOACTIVATE, PA_NOACTIVATE, SW_SHOWNORMAL,
                 SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
-                WM_MOUSEACTIVATE, WM_POINTERACTIVATE, WS_EX_NOACTIVATE,
+                WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_MOUSEACTIVATE, WM_POINTERACTIVATE,
+                WM_SIZE, WM_THEMECHANGED, WS_EX_NOACTIVATE,
             },
         },
     },
@@ -93,9 +96,19 @@ pub(super) fn window_handle(window: &mut gpui::Window, kind: &str, monitor: u64)
     }
 }
 
-pub(super) fn glass_frame(hwnd: HWND) {
+pub(super) fn glass_frame(hwnd: HWND, rounded: bool) {
+    suppress_native_frame(hwnd);
+    // SAFETY: This runs on the owning UI thread; subclass state is just a boolean.
+    let _ = unsafe { SetWindowSubclass(hwnd, Some(glass_events), 2, usize::from(rounded)) };
+    if rounded {
+        round_region(hwnd);
+    }
+}
+
+fn suppress_native_frame(hwnd: HWND) {
     let border = DWMWA_COLOR_NONE;
-    let corners = DWMWCP_ROUND;
+    let corners = DWMWCP_DONOTROUND;
+    let policy = DWMNCRP_DISABLED;
     // SAFETY: Each DWM attribute reads one matching value from a live pointer.
     // Older versions of Windows can reject these attributes.
     unsafe {
@@ -111,7 +124,63 @@ pub(super) fn glass_frame(hwnd: HWND) {
             (&raw const corners).cast(),
             size_of_val(&corners) as u32,
         );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            (&raw const policy).cast(),
+            size_of_val(&policy) as u32,
+        );
     }
+}
+
+thread_local! {
+    static CLIPPING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn round_region(hwnd: HWND) {
+    // SetWindowRgn can dispatch geometry messages synchronously.
+    if CLIPPING.replace(true) {
+        return;
+    }
+    update_region(hwnd);
+    CLIPPING.set(false);
+}
+
+fn update_region(hwnd: HWND) {
+    // SAFETY: The HWND belongs to the calling thread. On success Win32 owns the region.
+    unsafe {
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return;
+        }
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let diameter = (28.0 * GetDpiForWindow(hwnd).max(96) as f32 / 96.0).round() as i32;
+        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+        if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
+    }
+}
+
+unsafe extern "system" fn glass_events(
+    hwnd: HWND,
+    message: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    rounded: usize,
+) -> LRESULT {
+    // SAFETY: Preserve GPUI's handling, then reapply only on changes to composition/geometry.
+    let result = unsafe { DefSubclassProc(hwnd, message, wp, lp) };
+    match message {
+        WM_DWMCOMPOSITIONCHANGED | WM_THEMECHANGED => suppress_native_frame(hwnd),
+        WM_SIZE | WM_DPICHANGED if rounded != 0 => round_region(hwnd),
+        _ => {}
+    }
+    result
 }
 
 pub(super) type ActivateWindow = Option<fn(WindowId) -> bool>;
@@ -130,7 +199,7 @@ pub(super) fn raise<T: Render + 'static>(
     // Native activation can dispatch GPUI window messages synchronously.
     if let Some(hwnd) = hwnd {
         if new {
-            glass_frame(hwnd);
+            glass_frame(hwnd, true);
         }
         if activate.is_some_and(|activate| activate(WindowId(hwnd.0 as usize as u64))) {
             return;

@@ -233,7 +233,8 @@ starts with the last configuration that worked (or the defaults) and shows a mes
 ```toml
 [layout]
 default = "niri"              # "niri" or "dwindle"
-gap = 16                      # pixels around and between windows
+gap = 16                      # inner gap, 0–200 px
+# outer_gap = 16              # perimeter gap, 0–200 px; omitted follows gap
 default_width = 0.5           # new column width, as a fraction of the screen
 width_presets = [0.3333333333, 0.5, 0.6666666667]
 single_window_fill = true     # a lone window fills the screen
@@ -242,14 +243,37 @@ center = "never"              # "never", "always" or "on-overflow"
 [animations]
 enabled = true
 duration_ms = 160             # 0 also disables animations
+speed = 1.0                   # 0.5×–2×
 
 [bar]
 enabled = true
-height = 32
-background_opacity = 0.91
+height = 32                   # 16–96 logical px
+radius = 10                   # 0–32 logical px
+background_opacity = 0.91     # 0.0–1.0
+blur = false                  # frost the bar's backdrop
+font_size = 12                # 8–24 logical px
+icon_size = 18                # 8–24 logical px
 accent = "#17fff9"
-show_clock = true
-show_focused_title = true
+hidden_monitors = []          # example: [1] hides the second display's bar
+show_labels = true
+workspace_label = "both"      # "number" (workspace ID), "name" (label, or ID), "both"
+hide_empty_workspaces = false
+show_app_icons = true
+# max_icons = 6               # 0–16 per chip; omitted means no limit
+clock_format = "locale"       # "locale", "24h", or "12h"
+clock_seconds = false
+date_format = "short"         # "short", "long", or "iso" (YYYY-MM-DD)
+show_clock = true             # default zone only; toggles clock and date together
+show_focused_title = true     # default zone only
+show_stats = true             # default zone only
+# left = ["focused-title"]
+# center = ["workspaces"]
+# right = ["cpu", "ram", "battery", "clock", "date"]
+
+[border]
+enabled = true
+width = 1                     # 1–8 logical px
+color = "#17fff9"
 
 [dim]
 enabled = false
@@ -293,6 +317,18 @@ ignore = true                 # leave the window completely unmanaged
 "ctrl+shift+1" = "scratchpad 1"
 "ctrl+alt+shift+1" = "scratchpad-assign 1"
 ```
+
+Open **Settings** with `loomc settings`, the command palette, or the bar logo. The sample
+desktop stays visible while you scroll. Changes appear in the preview first, then Settings
+saves to `config.toml` and reloads the daemon. A custom colour previews while you type a
+valid hex value; press Enter to save it or Esc to cancel typing.
+
+Bar module lists are ordered. An explicit `left`, `center`, or `right` overrides that
+zone's defaults. Modules can move across zones, but each may appear at most once.
+Use an empty list to clear a zone; the Settings logo stays available on the left.
+Monitor indexes are zero-based: primary first, then left to right. Hiding a monitor's
+bar also releases its reserved work area for maximized windows. The clock updates once
+per minute by default; only a visible clock with seconds enabled ticks every second.
 
 A new window normally joins the active workspace on the monitor containing its centre;
 `workspace` rules override that choice. `float = true` keeps the window managed. If you

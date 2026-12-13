@@ -1,3 +1,4 @@
+mod border;
 mod dim;
 mod events;
 pub(crate) mod focus;
@@ -378,6 +379,7 @@ fn run(
             }
             WM_TIMER if message.hwnd.is_invalid() && animation_timer.matches(message.wParam) => {
                 windows::animate_frame(Instant::now(), false);
+                state.sync_border();
             }
             WM_TIMER if message.hwnd.is_invalid() && state.quake_timer_matches(message.wParam) => {
                 if state.poll_quake() {
@@ -491,6 +493,7 @@ struct State {
     input: input::InputLayer,
     taskbar: taskbar::Taskbars,
     accent: Option<u32>,
+    border: border::Border,
 }
 
 impl State {
@@ -529,6 +532,7 @@ impl State {
             input,
             taskbar: taskbar::Taskbars::new(),
             accent: None,
+            border: border::Border::default(),
         };
         state.configure();
         Ok(state)
@@ -585,10 +589,9 @@ impl State {
             .border
             .enabled
             .then(|| {
-                border_color(&self.config.border.color).or_else(|| {
-                    log::warn!("invalid border color {:?}", self.config.border.color);
-                    None
-                })
+                loom_config::normalize_hex_rgb(&self.config.border.color)
+                    .as_deref()
+                    .and_then(border_color)
             })
             .flatten();
         self.hotkeys.replace(&self.bindings, self.capturing_keys);
@@ -597,7 +600,10 @@ impl State {
     fn reserve_bar(&mut self) {
         let mut layout_monitors = self.monitors.clone();
         if self.config.bar.enabled && !self.no_bar {
-            for monitor in &mut layout_monitors {
+            for (index, monitor) in layout_monitors.iter_mut().enumerate() {
+                if !self.config.bar.monitor_enabled(index) {
+                    continue;
+                }
                 let height = top_bar_rect(
                     monitor.bounds,
                     self.config.bar.height,
@@ -608,7 +614,12 @@ impl State {
                     monitor.work_area,
                     height,
                     self.appbar_bottoms.get(&monitor.id).copied(),
-                    self.config.layout.gap.clamp(0, 200),
+                    // Preserve the extra spacing below the bar for legacy gap-only files.
+                    if self.config.layout.outer_gap.is_none() {
+                        self.config.layout.perimeter_gap()
+                    } else {
+                        0
+                    },
                 );
             }
         }
@@ -951,6 +962,19 @@ impl State {
         }
     }
 
+    fn sync_border(&mut self) {
+        if self.config.border.width == 1 {
+            self.border.sync(None);
+            return;
+        }
+        let id = windows::id(focus::foreground());
+        let target = self
+            .accent
+            .filter(|_| self.metadata.contains_key(&id) && !self.overlay_visible)
+            .map(|color| (id, color, self.config.border.width));
+        self.border.sync(target);
+    }
+
     fn refresh(&mut self, target: Option<WindowId>, channels: &Channels) {
         let adopted = self
             .quake_focus
@@ -1007,10 +1031,13 @@ impl State {
             if events::ending_session() {
                 return;
             }
-            let color = if id == foreground { self.accent } else { None };
+            let color = self
+                .accent
+                .filter(|_| id == foreground && self.config.border.width == 1);
             windows::border(id, color.unwrap_or(windows::DEFAULT_BORDER));
         }
 
+        self.sync_border();
         if *self.shared_config != self.config {
             self.shared_config = Arc::new(self.config.clone());
         }

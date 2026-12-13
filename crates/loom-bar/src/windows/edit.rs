@@ -16,7 +16,7 @@ use crate::BarAction;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
     Welcome,
-    Settings,
+    Settings(usize),
 }
 
 /// Sends configuration edits and remembers who is waiting for each answer; the window manager
@@ -34,10 +34,12 @@ impl EditSink {
         }
     }
 
-    pub fn send(&self, target: Target, edit: ConfigEdit) {
-        if self.actions.send(BarAction::EditConfig(edit)).is_ok() {
-            self.pending.borrow_mut().push_back(target);
+    pub fn send(&self, target: Target, edit: ConfigEdit) -> bool {
+        if self.actions.send(BarAction::EditConfig(edit)).is_err() {
+            return false;
         }
+        self.pending.borrow_mut().push_back(target);
+        true
     }
 
     pub fn next_target(&self) -> Option<Target> {

@@ -474,7 +474,10 @@ pub(super) fn animation_duration(config: &Config) -> Duration {
         )
     };
     if result.is_ok() && enabled.as_bool() {
-        Duration::from_millis(u64::from(config.animations.duration_ms))
+        Duration::from_secs_f64(
+            f64::from(config.animations.duration_ms)
+                / (1000.0 * f64::from(config.animations.speed)),
+        )
     } else {
         Duration::ZERO
     }

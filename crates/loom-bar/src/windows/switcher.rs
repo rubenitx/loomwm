@@ -287,9 +287,6 @@ impl Render for Switcher {
             .font_family("Segoe UI")
             .text_size(px(13.0))
             .text_color(rgb(0xe5eaf4))
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(Hsla::from(rgb(0xffffff)).opacity(0.08))
             .bg(hsla(GLASS).opacity(GLASS_OPACITY))
             .children(
                 cards
@@ -475,7 +472,7 @@ impl SwitcherHost {
                 let positioned = if hwnd.is_invalid() {
                     false
                 } else {
-                    glass_frame(hwnd);
+                    glass_frame(hwnd, true);
                     place(hwnd, rect)
                         .map_err(|error| {
                             eprintln!("loom-bar: cannot position window switcher: {error}");

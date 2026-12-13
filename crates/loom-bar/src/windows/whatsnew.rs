@@ -249,7 +249,7 @@ impl Render for WhatsNewView {
                     .child(list)
                     .child(footer),
             ));
-        super::motion::panel(window, visibility, content)
+        super::motion::window_panel(visibility, content)
     }
 }
 

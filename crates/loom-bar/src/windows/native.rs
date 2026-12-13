@@ -30,8 +30,9 @@ use windows::{
             WindowsAndMessaging::{
                 FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
                 GetWindowThreadProcessId, MA_NOACTIVATE, PA_NOACTIVATE, SW_SHOWNORMAL,
-                SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
-                WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_MOUSEACTIVATE, WM_POINTERACTIVATE,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, WM_DPICHANGED,
+                WM_DWMCOMPOSITIONCHANGED, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_POINTERACTIVATE,
                 WM_SIZE, WM_THEMECHANGED, WS_EX_NOACTIVATE,
             },
         },
@@ -96,11 +97,32 @@ pub(super) fn window_handle(window: &mut gpui::Window, kind: &str, monitor: u64)
     }
 }
 
+const ROUNDED: usize = 1;
+const FULL_CLIENT: usize = 2;
+
 pub(super) fn glass_frame(hwnd: HWND, rounded: bool) {
+    install_frame(hwnd, if rounded { ROUNDED } else { 0 });
+}
+
+fn install_frame(hwnd: HWND, flags: usize) {
     suppress_native_frame(hwnd);
-    // SAFETY: This runs on the owning UI thread; subclass state is just a boolean.
-    let _ = unsafe { SetWindowSubclass(hwnd, Some(glass_events), 2, usize::from(rounded)) };
-    if rounded {
+    // SAFETY: This runs on the owning UI thread, outside any GPUI update borrow.
+    unsafe {
+        if SetWindowSubclass(hwnd, Some(glass_events), 2, flags).as_bool()
+            && flags & FULL_CLIENT != 0
+        {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+    if flags & ROUNDED != 0 {
         round_region(hwnd);
     }
 }
@@ -171,13 +193,18 @@ unsafe extern "system" fn glass_events(
     wp: WPARAM,
     lp: LPARAM,
     _id: usize,
-    rounded: usize,
+    flags: usize,
 ) -> LRESULT {
+    // GPUI's transparent title bar reclaims only the top inset. These non-resizable
+    // panels draw their entire frame; leave the proposed client rect unchanged.
+    if message == WM_NCCALCSIZE && flags & FULL_CLIENT != 0 {
+        return LRESULT(0);
+    }
     // SAFETY: Preserve GPUI's handling, then reapply only on changes to composition/geometry.
     let result = unsafe { DefSubclassProc(hwnd, message, wp, lp) };
     match message {
         WM_DWMCOMPOSITIONCHANGED | WM_THEMECHANGED => suppress_native_frame(hwnd),
-        WM_SIZE | WM_DPICHANGED if rounded != 0 => round_region(hwnd),
+        WM_SIZE | WM_DPICHANGED if flags & ROUNDED != 0 => round_region(hwnd),
         _ => {}
     }
     result
@@ -199,7 +226,7 @@ pub(super) fn raise<T: Render + 'static>(
     // Native activation can dispatch GPUI window messages synchronously.
     if let Some(hwnd) = hwnd {
         if new {
-            glass_frame(hwnd, true);
+            install_frame(hwnd, ROUNDED | FULL_CLIENT);
         }
         if activate.is_some_and(|activate| activate(WindowId(hwnd.0 as usize as u64))) {
             return;

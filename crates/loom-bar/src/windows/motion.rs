@@ -170,6 +170,13 @@ pub(super) fn panel(window: &Window, visibility: f32, content: impl IntoElement)
         .child(content)
 }
 
+pub(super) fn window_panel(visibility: f32, content: impl IntoElement) -> Div {
+    div()
+        .size_full()
+        .bg(kit::hsla(kit::GLASS))
+        .child(div().size_full().opacity(visibility).child(content))
+}
+
 pub(super) fn splash(accent: Hsla, progress: f32) -> Div {
     let size = 56.0;
     div()

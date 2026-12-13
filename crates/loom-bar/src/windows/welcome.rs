@@ -902,7 +902,7 @@ impl Render for WelcomeView {
                             .map(|toast| kit::toast(&toast.text, toast.error)),
                     ),
             ));
-        super::motion::panel(window, visibility, content)
+        super::motion::window_panel(visibility, content)
     }
 }
 
@@ -1020,7 +1020,7 @@ pub(super) fn window_options(
         }),
         focus: false,
         kind: WindowKind::Normal,
-        window_background: WindowBackgroundAppearance::Blurred,
+        window_background: WindowBackgroundAppearance::Opaque,
         is_movable: true,
         is_resizable: false,
         is_minimizable: true,

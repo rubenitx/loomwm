@@ -1,6 +1,7 @@
 //! The settings window (S17): every change is written to `config.toml` at once.
 
 mod customization;
+mod picker;
 
 use std::{
     cell::Cell,
@@ -12,8 +13,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Context, DisplayId, FocusHandle, FontWeight,
-    KeyDownEvent, SharedString, Stateful, Window, WindowControlArea, WindowHandle, div, prelude::*,
-    px, svg,
+    KeyDownEvent, Stateful, Window, WindowControlArea, WindowHandle, div, prelude::*, px, svg,
 };
 use loom_config::{Config, ConfigEdit, Hotkey, Modifiers, TaskbarStyle};
 use loom_core::{Command, LayoutKind};
@@ -23,8 +23,7 @@ use super::{
     charts,
     edit::{EditSink, Target, Toast, fit_to_display},
     kit::{
-        self, Accent, ButtonKind, button, choice, chord, eyebrow, field, heading, muted, swatch,
-        toggle_row,
+        self, Accent, ButtonKind, button, choice, chord, eyebrow, field, heading, muted, toggle_row,
     },
     native::{ActivateWindow, documents_dir, interactive_desktop, open_file, raise},
     settings_preview,
@@ -85,6 +84,7 @@ pub(super) struct SettingsView {
     search: TextInput,
     accent_text: TextInput,
     border_text: TextInput,
+    picker: picker::Picker,
     tint_text: TextInput,
     remap_from: TextInput,
     remap_to: TextInput,
@@ -131,6 +131,7 @@ impl SettingsView {
             search: TextInput::default(),
             accent_text: TextInput::default(),
             border_text: TextInput::default(),
+            picker: picker::Picker::new(cx),
             tint_text: TextInput::default(),
             remap_from: TextInput::default(),
             remap_to: TextInput::default(),
@@ -152,11 +153,13 @@ impl SettingsView {
     }
 
     /// Switches page with the slide transition; does nothing on the current page.
-    fn goto(&mut self, section: Section) {
+    fn goto(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         if self.section == section {
             return;
         }
         self.set_field(None);
+        self.picker.reset();
+        window.focus(&self.focus, cx);
         self.set_recording(None);
         self.confirm_clear = false;
         let duration = super::motion::timing(&self.config.animations, 160);
@@ -239,10 +242,10 @@ impl SettingsView {
     fn refresh_texts(&mut self) {
         let unfocused = |field| self.field != Some(field);
         if unfocused(Field::Accent) {
-            self.accent_text = TextInput::new(self.config.bar.accent.clone());
+            self.accent_text = TextInput::new(color::hex(self.color_rgb(Field::Accent)));
         }
         if unfocused(Field::Border) {
-            self.border_text = TextInput::new(self.config.border.color.clone());
+            self.border_text = TextInput::new(color::hex(self.color_rgb(Field::Border)));
         }
         if unfocused(Field::TaskbarColor) {
             self.tint_text = TextInput::new(self.config.taskbar.color.clone());
@@ -354,14 +357,11 @@ impl SettingsView {
     /// Writes a colour field when its text is valid; otherwise says why and restores it.
     fn commit(&mut self, field: Field) {
         match field {
-            Field::Accent => match color::validate(&self.accent_text.text) {
-                Ok(hex) => self.set_accent(&hex),
-                Err(error) => self.reject(error),
-            },
-            Field::Border => match color::validate(&self.border_text.text) {
-                Ok(hex) => self.edit(ConfigEdit::BorderColor(hex)),
-                Err(error) => self.reject(error),
-            },
+            Field::Accent | Field::Border => {
+                if let Some(rgb) = self.typed_rgb(field) {
+                    self.choose_color(field, rgb);
+                }
+            }
             Field::TaskbarColor => match taskbar_tint(&self.tint_text.text) {
                 Ok(hex) => self.edit(ConfigEdit::TaskbarColor(hex)),
                 Err(error) => self.reject(error),
@@ -402,6 +402,19 @@ impl SettingsView {
                 };
                 self.record(old, mods, key);
             }
+        } else if self.section == Section::Appearance && key == "tab" {
+            if held.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            self.picker.reveal_tab_stop();
+            let next = self.picker.focused_hex(window);
+            if self.field != next {
+                self.set_field(next);
+            }
+        } else if self.picker.open.is_some() && key == "escape" {
+            self.dismiss_picker(window, cx);
         } else if let Some(field) = self.field {
             if key == "escape" {
                 if let Some(input) = self.input_mut(field) {
@@ -410,7 +423,14 @@ impl SettingsView {
                 self.field = None;
                 self.refresh_texts();
             } else if key == "enter" {
-                self.set_field(None);
+                if !matches!(field, Field::Accent | Field::Border)
+                    || self.typed_rgb(field).is_some()
+                {
+                    self.set_field(None);
+                    if matches!(field, Field::Accent | Field::Border) {
+                        self.set_field(Some(field));
+                    }
+                }
             } else {
                 let pasted = held
                     .control
@@ -457,22 +477,15 @@ impl SettingsView {
 
     fn preview(&self, splash: Option<f32>, cx: &Context<Self>) -> Stateful<gpui::Div> {
         let accent = self.accent();
-        let draft_accent = (self.field == Some(Field::Accent))
-            .then(|| loom_config::normalize_hex_rgb(&self.accent_text.text))
-            .flatten();
-        let preview_accent = draft_accent
-            .as_deref()
-            .map_or(accent, |hex| Accent::new(color::rgb(hex)));
+        let draft_accent = self.picker_preview(Field::Accent);
+        let preview_accent = draft_accent.map_or(accent, Accent::new);
         let follows_accent = loom_config::normalize_hex_rgb(&self.config.border.color)
             == loom_config::normalize_hex_rgb(&self.config.bar.accent);
-        let draft_border = if self.field == Some(Field::Border) {
-            Some(self.border_text.text.as_str())
-        } else if follows_accent {
-            draft_accent.as_deref()
-        } else {
-            None
-        };
-        let border = settings_preview::preview_border(&self.config, draft_border);
+        let draft_border = self
+            .picker_preview(Field::Border)
+            .or(if follows_accent { draft_accent } else { None })
+            .map(color::hex);
+        let border = settings_preview::preview_border(&self.config, draft_border.as_deref());
         div()
             .id("preview")
             .flex()
@@ -585,83 +598,6 @@ impl SettingsView {
                 cx.notify();
             },
         ))
-    }
-
-    fn colors(&self, cx: &Context<Self>, which: Field) -> gpui::Div {
-        let accent = self.accent();
-        let (title, current, input, prefix) = match which {
-            Field::Border => (
-                "Focused border",
-                &self.config.border.color,
-                &self.border_text,
-                "border",
-            ),
-            _ => (
-                "Accent colour",
-                &self.config.bar.accent,
-                &self.accent_text,
-                "accent",
-            ),
-        };
-        let current = loom_config::normalize_hex_rgb(current).unwrap_or_default();
-        let invalid = color::validate(&input.text).is_err();
-        let swatches = div().flex().flex_wrap().gap(px(8.0)).children(
-            color::SWATCHES
-                .into_iter()
-                .enumerate()
-                .map(|(index, (_, hex, _))| {
-                    swatch(
-                        (SharedString::from(prefix), index),
-                        hex,
-                        current == hex,
-                        accent,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            match which {
-                                Field::Border => this.edit(ConfigEdit::BorderColor(hex.to_owned())),
-                                _ => this.set_accent(hex),
-                            }
-                            cx.notify();
-                        },
-                    ))
-                }),
-        );
-        let custom = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(muted("Custom"))
-            .child(
-                field(
-                    SharedString::from(format!("{prefix}-hex")),
-                    input,
-                    "#F43888",
-                    self.field == Some(which),
-                    invalid,
-                    accent,
-                )
-                .w(px(150.0))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_field(Some(which));
-                    cx.notify();
-                })),
-            )
-            .child(
-                muted(
-                    color::swatch_name(&current).map_or("Custom colour".to_owned(), str::to_owned),
-                )
-                .text_size(px(12.0)),
-            );
-        Self::group(
-            title,
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(swatches)
-                .child(custom),
-        )
     }
 
     fn stepper(
@@ -1533,8 +1469,8 @@ impl SettingsView {
                             .when(current, |el| el.bg(kit::white(0.06)))
                             .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .hover(|style| style.bg(kit::white(0.05)))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.goto(section);
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.goto(section, window, cx);
                                 cx.notify();
                             }))
                             .child(
@@ -1652,6 +1588,9 @@ impl Render for SettingsView {
                     .left(px(8.0 * (1.0 - progress)))
                     .opacity(progress)
                     .overflow_y_scroll()
+                    .when(self.section == Section::Appearance, |el| {
+                        el.track_scroll(&self.picker.scroll)
+                    })
                     .pr(px(6.0))
                     .child(page_contents(self.section)),
             );
@@ -1699,7 +1638,7 @@ impl Render for SettingsView {
                             .map(|toast| kit::toast(&toast.text, toast.error)),
                     ),
             ));
-        super::motion::panel(window, visibility, content)
+        super::motion::window_panel(visibility, content)
     }
 }
 
@@ -1773,9 +1712,9 @@ impl SettingsHost {
             .take(model.settings_requests, interactive_desktop);
         if let Some(handle) = self.handle {
             let landing = requested.then(|| self.landing.take()).flatten();
-            let alive = handle.update(cx, |view, _, cx| {
+            let alive = handle.update(cx, |view, window, cx| {
                 if let Some(section) = landing {
-                    view.goto(section);
+                    view.goto(section, window, cx);
                     cx.notify();
                 }
                 if view.set_published(&model.config) | view.set_monitors(model) {

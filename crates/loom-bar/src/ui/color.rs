@@ -21,9 +21,7 @@ pub(crate) fn validate(text: &str) -> Result<String, &'static str> {
 
 /// `0xRRGGBB` of a `#rrggbb` string; invalid input falls back to the loomwm cyan.
 pub(crate) fn rgb(hex: &str) -> u32 {
-    normalize_hex_rgb(hex)
-        .and_then(|hex| u32::from_str_radix(&hex[1..], 16).ok())
-        .unwrap_or(0x17fff9)
+    parse_rgb(hex).unwrap_or(0x17fff9)
 }
 
 /// The swatch name for `hex`, if it is one of the offered colours.
@@ -33,6 +31,87 @@ pub(crate) fn swatch_name(hex: &str) -> Option<&'static str> {
         .iter()
         .find(|(_, swatch, _)| *swatch == hex)
         .map(|(name, ..)| *name)
+}
+
+pub(crate) const PICKER_PRESETS: [(&str, u32); 6] = [
+    ("Punch pink", 0xf43888),
+    ("Loom cyan", 0x17fff9),
+    ("Iris", 0x905cff),
+    ("Apricot", 0xff923d),
+    ("Mint", 0x2ad994),
+    ("Sky", 0x389bff),
+];
+
+pub(crate) fn parse_rgb(text: &str) -> Result<u32, &'static str> {
+    validate(text).and_then(|hex| u32::from_str_radix(&hex[1..], 16).map_err(|_| INVALID_HEX))
+}
+
+pub(crate) fn hex(rgb: u32) -> String {
+    format!("#{rgb:06x}")
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Hsv {
+    pub hue: f32,
+    pub saturation: f32,
+    pub value: f32,
+}
+
+impl Hsv {
+    pub fn from_rgb(rgb: u32) -> Self {
+        let [_, r, g, b] = rgb.to_be_bytes();
+        let [r, g, b] = [r, g, b].map(|channel| f32::from(channel) / 255.0);
+        let value = r.max(g).max(b);
+        let delta = value - r.min(g).min(b);
+        let sector = if delta == 0.0 {
+            0.0
+        } else if value == r {
+            (g - b) / delta
+        } else if value == g {
+            2.0 + (b - r) / delta
+        } else {
+            4.0 + (r - g) / delta
+        };
+        Self {
+            hue: (sector / 6.0).rem_euclid(1.0),
+            saturation: if value == 0.0 { 0.0 } else { delta / value },
+            value,
+        }
+    }
+
+    pub fn to_rgb(self) -> u32 {
+        let sector = self.hue.rem_euclid(1.0) * 6.0;
+        let value = self.value.clamp(0.0, 1.0);
+        let chroma = value * self.saturation.clamp(0.0, 1.0);
+        let middle = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
+        let channels = match sector as u8 {
+            0 => [chroma, middle, 0.0],
+            1 => [middle, chroma, 0.0],
+            2 => [0.0, chroma, middle],
+            3 => [0.0, middle, chroma],
+            4 => [middle, 0.0, chroma],
+            _ => [chroma, 0.0, middle],
+        };
+        let [r, g, b] = channels.map(|channel| ((channel + value - chroma) * 255.0).round() as u8);
+        u32::from_be_bytes([0, r, g, b])
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RecentColors(Vec<u32>);
+
+impl RecentColors {
+    pub const LIMIT: usize = 6;
+
+    pub fn record(&mut self, rgb: u32) {
+        self.0.retain(|&color| color != rgb);
+        self.0.insert(0, rgb);
+        self.0.truncate(Self::LIMIT);
+    }
+
+    pub fn colors(&self) -> &[u32] {
+        &self.0
+    }
 }
 
 /// Dark or light text for a surface painted with `accent`, whichever reads better.
@@ -79,6 +158,71 @@ mod tests {
         assert_eq!(rgb("#f43888"), 0xf43888);
         assert_eq!(rgb("teal"), 0x17fff9);
         assert_eq!(rgb("bad"), 0xbbaadd, "three digits are shorthand");
+    }
+
+    #[test]
+    fn picker_round_trips_rgb_and_hex_and_wraps_hue() {
+        for rgb in [
+            0, 0xffffff, 0x808080, 0xff0000, 0x00ff00, 0x0000ff, 0xf43888, 0x123456,
+        ] {
+            assert_eq!(parse_rgb(&hex(Hsv::from_rgb(rgb).to_rgb())), Ok(rgb));
+        }
+        assert_eq!(
+            Hsv {
+                hue: 1.0,
+                saturation: 1.0,
+                value: 1.0
+            }
+            .to_rgb(),
+            0xff0000
+        );
+        assert_eq!(
+            Hsv {
+                hue: 0.5,
+                saturation: 0.0,
+                value: 0.5
+            }
+            .to_rgb(),
+            0x808080
+        );
+    }
+
+    #[test]
+    fn picker_parses_shorthand_without_accepting_partial_or_alpha_hex() {
+        assert_eq!(hex(0x0123fe), "#0123fe");
+        assert_eq!(parse_rgb(" #AbC "), Ok(0xaabbcc));
+        assert_eq!(parse_rgb("0123FE"), Ok(0x0123fe));
+        for invalid in ["", "#1", "#1234", "#12345", "#12345678", "#abczef"] {
+            assert_eq!(parse_rgb(invalid), Err(INVALID_HEX));
+        }
+    }
+
+    #[test]
+    fn picker_presets_use_exact_rgb_values() {
+        assert_eq!(
+            PICKER_PRESETS,
+            [
+                ("Punch pink", 0xf43888),
+                ("Loom cyan", 0x17fff9),
+                ("Iris", 0x905cff),
+                ("Apricot", 0xff923d),
+                ("Mint", 0x2ad994),
+                ("Sky", 0x389bff),
+            ]
+        );
+    }
+
+    #[test]
+    fn recent_colours_are_unique_newest_first_and_bounded() {
+        let mut recent = RecentColors::default();
+        assert!(recent.colors().is_empty());
+        for rgb in 1..=7 {
+            recent.record(rgb);
+        }
+        assert_eq!(recent.colors(), &[7, 6, 5, 4, 3, 2]);
+        recent.record(4);
+        recent.record(4);
+        assert_eq!(recent.colors(), &[4, 7, 6, 5, 3, 2]);
     }
 
     #[test]

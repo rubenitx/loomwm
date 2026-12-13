@@ -54,21 +54,17 @@ pub(super) fn shell(accent: Accent, content: impl IntoElement) -> Div {
         .flex()
         .flex_col()
         .overflow_hidden()
-        .bg(hsla(GLASS).opacity(GLASS_OPACITY))
+        .bg(hsla(GLASS))
         .font_family("Segoe UI")
         .text_size(px(14.0))
         .text_color(text_color(TEXT))
         .child(
             // Use the entire inset panel so no edge of a smaller glow can show through.
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(13.0))
-                .bg(linear_gradient(
-                    225.0,
-                    linear_color_stop(accent.color.opacity(0.16), 0.0),
-                    linear_color_stop(accent.color.opacity(0.0), 0.48),
-                )),
+            div().absolute().inset_0().bg(linear_gradient(
+                225.0,
+                linear_color_stop(accent.color.opacity(0.16), 0.0),
+                linear_color_stop(accent.color.opacity(0.0), 0.48),
+            )),
         )
         .child(content)
 }

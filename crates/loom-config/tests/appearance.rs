@@ -81,6 +81,29 @@ fn modules_move_in_each_direction_change_zones_and_can_be_disabled_then_restored
 }
 
 #[test]
+fn legacy_gap_and_border_color_load_without_rewriting_the_file() {
+    let input = "[layout]\ngap = 410\n[border]\ncolor = 'purple'\nwidth = 4";
+    let directory = std::env::temp_dir().join(format!("loomwm-legacy-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("config.toml");
+    std::fs::write(&path, input).unwrap();
+    let parsed = Config::load(&path);
+    let stored = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+    assert_eq!(stored, input);
+    let config = parsed.unwrap();
+    assert_eq!(config.layout.gap, 200);
+    assert_eq!(config.border.color, Config::default().border.color);
+    assert_eq!(config.border.width, 4);
+    let negative: Config = "[layout]\ngap = -1".parse().unwrap();
+    assert_eq!(negative.layout.gap, 0);
+    assert!("[layout]\ngap = 'many'".parse::<Config>().is_err());
+    assert!("[border]\ncolor = 123".parse::<Config>().is_err());
+    assert!("[layout".parse::<Config>().is_err());
+}
+
+#[test]
 fn invalid_customization_names_the_offending_key() {
     for (input, field) in [
         ("[bar]\nleft = ['clock']", "bar.right"),
@@ -95,10 +118,8 @@ fn invalid_customization_names_the_offending_key() {
         ("[bar]\nclock_format = '13h'", "clock_format"),
         ("[bar]\ndate_format = 'year'", "date_format"),
         ("[bar]\nworkspace_label = 'caption'", "workspace_label"),
-        ("[layout]\ngap = -1", "layout.gap"),
         ("[layout]\nouter_gap = 201", "layout.outer_gap"),
         ("[border]\nwidth = 0", "border.width"),
-        ("[border]\ncolor = 'purple'", "border.color"),
         ("[dim]\nstrength = -0.5", "dim.strength"),
         ("[animations]\nspeed = 2.01", "animations.speed"),
     ] {

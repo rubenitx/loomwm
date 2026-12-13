@@ -126,7 +126,7 @@ impl FromStr for Config {
     type Err = Error;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let raw: RawConfig = toml::from_str(input).map_err(|error| Error(error.to_string()))?;
+        let mut raw: RawConfig = toml::from_str(input).map_err(|error| Error(error.to_string()))?;
         let labels = raw
             .scratchpads
             .labels
@@ -153,16 +153,24 @@ impl FromStr for Config {
             )));
         }
         raw.bar.validate()?;
-        appearance::range("layout.gap", raw.layout.gap, 0, 200)?;
+        let gap = raw.layout.gap.clamp(0, 200);
+        if raw.layout.gap != gap {
+            log::warn!(
+                "layout.gap {} is outside 0..=200; clamping to {gap}",
+                raw.layout.gap
+            );
+            raw.layout.gap = gap;
+        }
         if let Some(gap) = raw.layout.outer_gap {
             appearance::range("layout.outer_gap", gap, 0, 200)?;
         }
         appearance::range("border.width", raw.border.width, 1, 8)?;
         if normalize_hex_rgb(&raw.border.color).is_none() {
-            return Err(Error(format!(
-                "invalid border.color: {:?} (expected hexadecimal RGB)",
+            log::warn!(
+                "invalid border.color {:?}; using the default",
                 raw.border.color
-            )));
+            );
+            raw.border.color = BorderConfig::default().color;
         }
         appearance::range("dim.strength", raw.dim.strength, 0.0, 1.0)?;
         appearance::range("animations.speed", raw.animations.speed, 0.5, 2.0)?;

@@ -2520,6 +2520,7 @@ dependencies = [
 name = "loom-config"
 version = "0.0.1"
 dependencies = [
+ "log",
  "loom-core",
  "serde",
  "toml 0.8.23",

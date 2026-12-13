@@ -5,6 +5,7 @@
 - `loomc focus left` sends a command and prints nothing on success.
 - `loomc state` prints a pretty-printed JSON state response.
 - `loomc subscribe` prints the current state and then one JSON line per change.
+- `loomc mcp` serves the loomwm configuration tools over MCP stdio.
 - `loomc --help` prints usage; `loomc --version` prints the client version.
 
 Exit codes: **0** success, **1** daemon or I/O error, **2** incorrect usage,
@@ -24,4 +25,35 @@ Win32 side effect. Errors use `{"ok":false,"error":"..."}`.
 `windows` maps window IDs to `title` and `process_path`.
 `{"subscribe":true}` uses the same response shape for the current snapshot and
 each subsequent change, including changes to window metadata. A subscriber
-that cannot keep up can be disconnected.
+that cannot keep up can be disconnected. The MCP client also queries
+`{"query":"config-path"}` to verify that the daemon is running against the config
+it is about to edit.
+
+## MCP stdio server
+
+Configure your MCP client to launch the installed `loomc.exe` with argument `mcp`.
+The server exchanges one UTF-8 JSON-RPC message per line; it writes only protocol
+responses to stdout. No authentication or extra service is required for this
+local stdio transport. The server exposes settings, not general file or shell access.
+
+- `get_config`, `get_state`, `list_input_devices`: read TOML sections, the running
+  window manager's state, or Raw Input mouse/keyboard device names.
+- `list_shortcuts`, `set_shortcut`, `remove_shortcut`: inspect or edit chords.
+  A conflicting shortcut is refused unless you explicitly pass `replace: true`.
+- `list_key_remaps`, `set_key_remap`, `remove_key_remap`: inspect or edit physical
+  key mappings. Example: `{"from":"capslock","tap":"escape","hold":"ctrl"}`.
+- `set_appearance`, `set_bar_modules`, `set_layout`: change colors, borders,
+  ordered bar zones, or layout defaults and gaps.
+- `list_mouse_buttons`, `set_mouse_button`: inspect or remap side buttons, middle
+  click and horizontal tilt on any mouse. Example: `{"button":"x1","key":"ctrl+tab"}`.
+- `undo_last_change`: preview or undo the latest write using its `undo_token`.
+
+Writes default to `dry_run: true`. Show the returned diff to the user before
+repeating the request with `dry_run: false`. Real writes require the daemon to be
+using the standard `%APPDATA%\loomwm\config.toml`, keep the five most recent
+backups alongside it, and request a live reload. If a reload fails after saving,
+the response still provides the diff and undo token, with a `reload_error`. Undo
+also makes a backup, and refuses to overwrite subsequent edits. Avoid editing the
+same configuration concurrently in Settings or a text editor. If a crashed MCP
+process leaves behind `config.toml.loomc.lock`, close all MCP sessions before
+removing that lock file.

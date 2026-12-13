@@ -3,7 +3,10 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use loom_win32::protocol::WireRequest;
 use serde_json::Value;
 
-const USAGE: &str = "Usage: loomc <command words...> | state | subscribe | --help | --version";
+pub mod mcp;
+
+const USAGE: &str =
+    "Usage: loomc <command words...> | state | subscribe | mcp | --help | --version";
 const NOT_RUNNING: &str = "loomwm is not running";
 
 /// Run the CLI with an injectable transport and output streams.

@@ -42,7 +42,7 @@ AutoHotkey together.
   drop-down on the focused monitor.
 - **Focus border** in the accent colour on the active window (Windows 11). Optional
   **inactive-window dimming** keeps the foreground window undimmed.
-- **Keyboard and mouse layer**: double-tap modifier triggers, key remapping and wheel inversion.
+- **Keyboard and mouse layer**: double-tap modifier triggers, key and mouse button remapping, and wheel inversion.
 - **Insights and What's new**: private, local activity charts with a Markdown report export,
   and the changelog shown once after every update.
 - **Welcome tour and settings window**: a skippable first-run tour (practice the shortcuts, pick
@@ -167,7 +167,7 @@ Open **settings** by clicking the logo at the left of the bar, with the `setting
 from the palette. Sections: General, Appearance (live preview of the bar and the focus
 border, accent and border colours, dimming, animations), Shortcuts (searchable, click a key
 and press the new one), Layout (default layout and gap), Bar, Input (double-tap speed, key
-remaps, wheel inversion), Taskbar (style, tint, auto-hide), Rules (read-only, with "Open
+remaps, mouse bindings, wheel inversion), Taskbar (style, tint, auto-hide), Rules (read-only, with "Open
 config file") and About. Every change is validated, written to `config.toml` straight away
 with your comments and formatting preserved, and the daemon reloads it; a "Saved" toast
 confirms it, and an invalid value is shown as an error and never written.
@@ -419,10 +419,27 @@ Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down
 loomc workspace 3        # run any command
 loomc state              # current monitors, workspaces, columns and windows as JSON
 loomc subscribe          # one JSON line per change, until you stop it
+loomc mcp                # expose configuration tools to a local MCP client
 ```
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 loomwm not running. The named-pipe protocol is
-documented in [crates/loomc/README.md](crates/loomc/README.md).
+documented in [crates/loomc/README.md](crates/loomc/README.md), along with the MCP tools.
+
+To map generic mouse inputs without vendor software, use Settings → Input to see
+current mappings, then edit `[input.mouse_buttons]` in `config.toml` or use the
+MCP `set_mouse_button` tool. A mapped press emits one key/chord or loomwm command:
+
+```toml
+[input.mouse_buttons]
+x1 = { key = "ctrl+tab" }
+x2 = { command = "workspace back" }
+middle = { key = "escape" }
+tilt-left = { command = "focus left" }
+tilt-right = { command = "focus right" }
+```
+
+Unmapped buttons keep their Windows behavior. A mapped tilt takes precedence over
+horizontal wheel inversion. These mappings apply globally, not per device.
 
 ## Architecture
 

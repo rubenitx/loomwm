@@ -1,6 +1,9 @@
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "mcp") {
+        return mcp(&args[1..]);
+    }
     let code = loomc::run(
         &args,
         connect,
@@ -8,6 +11,83 @@ fn main() -> std::process::ExitCode {
         &mut std::io::stderr().lock(),
     );
     std::process::ExitCode::from(code as u8)
+}
+
+#[cfg(windows)]
+fn mcp(args: &[String]) -> std::process::ExitCode {
+    use loom_win32::protocol::config::Config;
+    use loomc::mcp::ReloadPhase;
+    use std::{io, process::ExitCode};
+
+    match args {
+        [flag] if flag == "--help" => {
+            println!(
+                "Usage: loomc mcp\nServe loomwm settings on MCP stdio (JSON-RPC, one message per line)."
+            );
+            return ExitCode::SUCCESS;
+        }
+        [] => {}
+        _ => {
+            eprintln!("Usage: loomc mcp");
+            return ExitCode::from(2);
+        }
+    }
+
+    let path = Config::default_path();
+    let result = loomc::mcp::serve(
+        io::stdin().lock(),
+        &mut io::stdout().lock(),
+        path.as_deref(),
+        || serde_json::from_slice(&daemon_command("state")?).map_err(|error| error.to_string()),
+        |path, phase| match phase {
+            ReloadPhase::Check => check_config_path(path),
+            ReloadPhase::Reload => {
+                check_config_path(path)?;
+                daemon_command("reload").map(drop)
+            }
+        },
+    );
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("loomc mcp: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(windows)]
+fn daemon_command(command: &str) -> Result<Vec<u8>, String> {
+    let (mut output, mut errors) = (Vec::new(), Vec::new());
+    match loomc::run(&[command.into()], connect, &mut output, &mut errors) {
+        0 => Ok(output),
+        _ => Err(String::from_utf8_lossy(&errors).trim_end().into()),
+    }
+}
+
+#[cfg(windows)]
+fn check_config_path(path: &std::path::Path) -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Write};
+
+    let check = || -> std::io::Result<bool> {
+        let path = path.canonicalize()?;
+        let mut pipe = connect()?;
+        pipe.write_all(b"{\"query\":\"config-path\"}\n")?;
+        pipe.flush()?;
+        let mut reply = String::new();
+        BufReader::new(pipe).read_line(&mut reply)?;
+        let reply: serde_json::Value = serde_json::from_str(&reply)?;
+        Ok(reply["ok"] == true
+            && reply["path"]
+                .as_str()
+                .is_some_and(|loaded| path == std::path::Path::new(loaded)))
+    };
+    match check().map_err(|error| format!("could not check running loomwm config: {error}"))? {
+        true => Ok(()),
+        false => {
+            Err("the running loomwm is not using the default config; refusing to edit it".into())
+        }
+    }
 }
 
 #[cfg(windows)]

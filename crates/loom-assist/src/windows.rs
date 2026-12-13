@@ -324,10 +324,12 @@ impl WindowsCli {
                 "Provider stopped sending output (60 seconds).",
             )? {
                 let line = line?;
-                if line.trim().is_empty() {
+                deadline = Instant::now() + IDLE;
+                // Some provider versions print human startup notices on stdout; only JSON
+                // objects are stream events, so a malformed one is the only warning case.
+                if !line.trim_start().starts_with('{') {
                     continue;
                 }
-                deadline = Instant::now() + IDLE;
                 for event in stream.line(&line)? {
                     match event {
                         Event::Done => done = true,

@@ -97,6 +97,18 @@ fn cap<V: Ord + Copy>(map: &mut BTreeMap<String, V>, limit: usize) {
     }
 }
 
+/// Name under which time of a window without a known executable is recorded.
+pub const UNKNOWN_APP: &str = "unknown";
+
+fn app_key(app: &str) -> String {
+    let app = app.trim();
+    if app.is_empty() {
+        UNKNOWN_APP.to_owned()
+    } else {
+        app.to_owned()
+    }
+}
+
 /// The window that has the focus, as the daemon knows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Focus {
@@ -232,7 +244,7 @@ impl Recorder {
             let secs = (chunk - start) as u64;
             let stats = self.data.day_mut(day);
             stats.focus_secs += secs;
-            *stats.apps.entry(focus.app.clone()).or_default() += secs;
+            *stats.apps.entry(app_key(&focus.app)).or_default() += secs;
             *stats.workspaces.entry(focus.workspace.clone()).or_default() += secs;
             self.dirty = true;
             start = chunk;
@@ -251,6 +263,16 @@ mod tests {
             unix,
             utc_offset: 0,
         }
+    }
+
+    #[test]
+    fn a_window_without_an_app_name_is_recorded_as_unknown() {
+        let mut r = recorder();
+        r.observe(at(0), 0, focus(1, "", "1"));
+        r.observe(at(10), 0, None);
+        let apps = today(&r, 0).apps;
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[UNKNOWN_APP], 10);
     }
 
     fn focus(window: u64, app: &str, workspace: &str) -> Option<Focus> {

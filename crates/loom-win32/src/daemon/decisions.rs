@@ -35,7 +35,7 @@ impl RingMotion {
         !self.pending && self.target == Some(id)
     }
 
-    pub fn location(&mut self, id: WindowId) -> bool {
+    pub fn claim_wake(&mut self, id: WindowId) -> bool {
         if !self.accepts(id) {
             return false;
         }
@@ -56,22 +56,22 @@ impl RingMotion {
 fn ring_motion_only_wakes_once_per_frame_and_discards_old_targets() {
     let (a, b) = (WindowId(1), WindowId(2));
     let mut motion = RingMotion::default();
-    assert!(!motion.location(a));
+    assert!(!motion.claim_wake(a));
     motion.track(Some(a));
-    assert!(!motion.location(b));
-    assert!(motion.location(a));
-    assert!(!motion.location(a));
+    assert!(!motion.claim_wake(b));
+    assert!(motion.claim_wake(a));
+    assert!(!motion.claim_wake(a));
     assert!(motion.pending());
     motion.frame();
     assert!(!motion.pending());
-    assert!(motion.location(a));
+    assert!(motion.claim_wake(a));
     motion.track(Some(b));
     assert!(!motion.pending());
-    assert!(!motion.location(a));
-    assert!(motion.location(b));
+    assert!(!motion.claim_wake(a));
+    assert!(motion.claim_wake(b));
     motion.track(None);
     assert!(!motion.pending());
-    assert!(!motion.location(b));
+    assert!(!motion.claim_wake(b));
 }
 
 #[derive(Default)]

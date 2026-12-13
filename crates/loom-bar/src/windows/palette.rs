@@ -449,6 +449,9 @@ impl PaletteHost {
                 }
                 false
             });
+            if toggle && result.is_ok() {
+                super::motion::remove_after_deadline(cx, open);
+            }
             match result {
                 Ok(false) => return,
                 Ok(true) => {

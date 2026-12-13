@@ -75,17 +75,20 @@ fn enqueue(event: Event) {
 }
 
 #[derive(Default)]
-pub(super) struct RingHook(Option<HWINEVENTHOOK>);
+pub(super) struct RingHook {
+    hook: Option<HWINEVENTHOOK>,
+    failed: bool,
+}
 
 impl RingHook {
     pub fn track(&mut self, target: Option<WindowId>) {
         RING_MOTION.with_borrow_mut(|motion| motion.track(target));
         if target.is_none() {
-            if let Some(hook) = self.0.take() {
+            if let Some(hook) = self.hook.take() {
                 // SAFETY: this thread installed the hook.
                 let _ = unsafe { UnhookWinEvent(hook) };
             }
-        } else if self.0.is_none() {
+        } else if self.hook.is_none() {
             // SAFETY: out-of-context events are dispatched on this thread.
             let hook = unsafe {
                 SetWinEventHook(
@@ -99,7 +102,11 @@ impl RingHook {
                 )
             };
             if !hook.is_invalid() {
-                self.0 = Some(hook);
+                self.hook = Some(hook);
+                self.failed = false;
+            } else if !self.failed {
+                self.failed = true;
+                log::warn!("could not hook window moves; the focus ring will not follow drags");
             }
         }
     }
@@ -138,7 +145,7 @@ unsafe extern "system" fn on_ring_location(
     // SAFETY: these functions read the current foreground HWND and wake this thread's queue.
     unsafe {
         if hwnd == GetForegroundWindow()
-            && RING_MOTION.with_borrow_mut(|motion| motion.location(id))
+            && RING_MOTION.with_borrow_mut(|motion| motion.claim_wake(id))
         {
             let _ = PostThreadMessageW(
                 ::windows::Win32::System::Threading::GetCurrentThreadId(),

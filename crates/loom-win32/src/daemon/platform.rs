@@ -1008,10 +1008,11 @@ impl State {
         insights.observe(foreground.map(|id| {
             Focus {
                 window: id.0,
-                app: self
-                    .metadata
-                    .get(&id)
-                    .map_or_else(String::new, |meta| app_name(&meta.process_path)),
+                app: app_name(
+                    self.metadata
+                        .get(&id)
+                        .map_or("", |meta| meta.process_path.as_str()),
+                ),
                 workspace: workspace.unwrap_or("?").to_owned(),
             }
         }));

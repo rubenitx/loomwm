@@ -587,6 +587,9 @@ impl OverviewHost {
                 true
             });
             if let Ok(consume) = result {
+                if toggle {
+                    super::motion::remove_after_deadline(cx, open);
+                }
                 if consume {
                     self.requests = model.overview_requests;
                 }

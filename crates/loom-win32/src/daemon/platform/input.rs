@@ -9,7 +9,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
     sync::{
         Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -64,6 +64,8 @@ struct Shared {
 /// The hook callbacks have no context pointer, so the one input layer lives in a static.
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 static STOPPING: AtomicBool = AtomicBool::new(false);
+/// Incremented per started layer, so a late-exiting old hook thread cannot touch a newer layer.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     // Routing and the engines are swapped on the hook thread, between callbacks.
@@ -86,7 +88,8 @@ pub(super) struct InputLayer {
 impl InputLayer {
     pub fn start(config: &Config, post: impl Fn(Command) + Send + Sync + 'static) -> Result<Self> {
         install_panic_release();
-        STOPPING.store(false, Ordering::Relaxed);
+        let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        STOPPING.store(false, Ordering::Release);
         *shared() = Some(Shared {
             engine: Engine::new(config),
             pending: None,
@@ -95,7 +98,7 @@ impl InputLayer {
         let (ready, started) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("loomwm-input".into())
-            .spawn(move || run(&ready))
+            .spawn(move || run(&ready, generation))
             .map_err(|error| os_error(error.to_string()))?;
         match started.recv() {
             Ok(thread_id) => Ok(Self {
@@ -160,7 +163,7 @@ impl Drop for InputLayer {
     }
 }
 
-fn run(ready: &mpsc::Sender<u32>) {
+fn run(ready: &mpsc::Sender<u32>, generation: u64) {
     let mut message = MSG::default();
     // SAFETY: PeekMessageW creates this thread's queue and writes at most one message.
     let thread_id = unsafe {
@@ -191,8 +194,10 @@ fn run(ready: &mpsc::Sender<u32>) {
     }
 
     // Sending key-ups from another thread can wait for this thread to pump messages.
-    STOPPING.store(true, Ordering::Release);
-    release_held(shared());
+    if GENERATION.load(Ordering::Acquire) == generation {
+        STOPPING.store(true, Ordering::Release);
+        release_held(shared());
+    }
     drop(hooks);
 }
 
@@ -488,4 +493,5 @@ fn quit_wakes_and_stops_the_input_thread() {
     assert_eq!(result, WAIT_OBJECT_0);
     layer.thread.take().unwrap().join().unwrap();
     assert!(!guarded(|| true), "a stopped hook must not process input");
+    STOPPING.store(false, Ordering::Release);
 }

@@ -240,7 +240,7 @@ impl Drop for RestoreOnExit<'_> {
         pipe::stop(&self.0.ipc_stopping);
         lock(&self.0.inbox).take();
         lock(&self.0.updates).quit_started.complete();
-        shutdown_phase("managed window restoration", windows::restore_all);
+        windows::restore_all();
         shutdown_phase("update stream close", || self.0.close_updates(true));
     }
 }
@@ -402,8 +402,11 @@ fn run(
         if status == 0 || events::ending_session() {
             break false;
         }
-        // Check before dispatch as well as on timer wakes: WM_TIMER has low priority.
-        state.check_capture(true);
+        // WM_TIMER has low priority. Check active leases before dispatch too, but
+        // do not read the clock on the idle path when nothing is being recorded.
+        if state.capture_deadline.is_some() {
+            state.check_capture(true);
+        }
         match message.message {
             WAKE_REQUESTS if message.hwnd.is_invalid() => {
                 let requests = lock(&channels.inbox)
@@ -450,6 +453,10 @@ fn run(
                                 .focus_requests
                                 .superseded(id, tick, unsafe { GetTickCount() })
                             {
+                                log::debug!(
+                                    "discarded superseded foreground event: HWND {} at tick {tick}",
+                                    id.0
+                                );
                                 continue;
                             }
                             state.focus_history.focus(id);
@@ -973,16 +980,18 @@ impl State {
     }
 
     fn start_capture(&mut self) {
-        if self.capture_deadline.is_none() {
-            let Some(timer) = ThreadTimer::start(250) else {
-                log::warn!("could not start the key capture timer; capture not started");
-                return;
-            };
-            self.capture_timer = Some(timer);
+        let deadline = Instant::now() + CAPTURE_TIMEOUT;
+        let Some(timer) = ThreadTimer::start(CAPTURE_TIMEOUT.as_millis() as u32) else {
+            log::warn!("could not arm the key capture lease; keeping its previous state");
+            return;
+        };
+        // Renew the timer with the lease, rather than waking every 250 ms to poll.
+        // If arming fails on renewal, the previous lease and its timer stay intact.
+        self.capture_timer = Some(timer);
+        if self.capture_deadline.replace(deadline).is_none() {
             self.hotkeys.replace(&self.bindings, true);
             self.input.set_capture(true);
         }
-        self.capture_deadline = Some(Instant::now() + CAPTURE_TIMEOUT);
     }
 
     fn stop_capture(&mut self) {
@@ -1216,7 +1225,7 @@ impl State {
         if let Some(id) = target
             && !focus::activate(windows::hwnd(id))
         {
-            log::debug!("Windows denied activating a managed window");
+            log::debug!("Windows denied activating managed HWND {}", id.0);
         }
         let foreground = windows::id(focus::foreground());
         let managed_foreground = (self.metadata.contains_key(&foreground)

@@ -442,6 +442,7 @@ impl Bars {
             let bar = match self.windows.entry(id) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
+                    log::debug!("appbar opening bar on {id:?}: desired={desired:?}");
                     let bounds = logical_window_bounds(native_monitor, desired);
                     let (model, readouts, actions, icons) = (
                         model.clone(),
@@ -485,11 +486,9 @@ impl Bars {
                             continue;
                         }
                     };
-                    let native = view
-                        .update(cx, |bar, _, _| bar.hwnd)
-                        .ok()
-                        .flatten()
-                        .and_then(|hwnd| appbar::AppBar::new(hwnd, self.wake.clone()));
+                    let hwnd = view.update(cx, |bar, _, _| bar.hwnd).ok().flatten();
+                    log::debug!("appbar initialized GPUI HWND for {id:?}: {hwnd:?}");
+                    let native = hwnd.and_then(|hwnd| appbar::AppBar::new(hwnd, self.wake.clone()));
                     let Some(native) = native else {
                         log::warn!("cannot initialize the bar on monitor {id:?}");
                         let _ = view.update(cx, |_, window, _| window.remove_window());
@@ -635,6 +634,14 @@ pub(super) fn run(
                     }
                     let bar_enabled =
                         show_bar && model.as_ref().is_some_and(|model| model.config.bar.enabled);
+                    if changed && bar_changed {
+                        log::debug!(
+                            "appbar model: enabled={bar_enabled} show_bar={show_bar} monitors={}",
+                            model
+                                .as_ref()
+                                .map_or(0, |model| model.snapshot.monitors.len())
+                        );
+                    }
                     let config = model
                         .as_ref()
                         .filter(|_| follow_config)

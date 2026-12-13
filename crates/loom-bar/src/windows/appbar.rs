@@ -27,7 +27,11 @@ use windows::{
     core::w,
 };
 
-use crate::{BarModel, updates::Latest};
+use crate::{
+    BarModel,
+    appbar_position::{WorkChanges, needs_setpos},
+    updates::Latest,
+};
 
 use super::native::foreground;
 
@@ -71,8 +75,25 @@ fn data(hwnd: HWND) -> APPBARDATA {
 }
 
 fn shell(message: u32, data: &mut APPBARDATA) -> bool {
+    let name = match message {
+        ABM_NEW => "ABM_NEW",
+        ABM_QUERYPOS => "ABM_QUERYPOS",
+        ABM_SETPOS => "ABM_SETPOS",
+        ABM_REMOVE => "ABM_REMOVE",
+        ABM_WINDOWPOSCHANGED => "ABM_WINDOWPOSCHANGED",
+        _ => "unknown",
+    };
+    let hwnd = data.hWnd;
+    let requested = data.rc;
+    let callback = data.uCallbackMessage;
+    log::debug!("appbar {name} hwnd={hwnd:?} callback={callback:#x} requested={requested:?}");
     // SAFETY: data is a sized, initialized, writable shell request with an opaque HWND.
-    unsafe { SHAppBarMessage(message, data) != 0 }
+    let result = unsafe { SHAppBarMessage(message, data) };
+    let returned = data.rc;
+    log::debug!(
+        "appbar {name} hwnd={hwnd:?} requested={requested:?} returned={returned:?} result={result:#x}"
+    );
+    result != 0
 }
 
 fn remove(hwnd: HWND) {
@@ -81,14 +102,23 @@ fn remove(hwnd: HWND) {
     }
 }
 
-fn reserve(hwnd: HWND, desired: Rect, previous: Option<Rect>) -> Option<Rect> {
+fn reserve(
+    hwnd: HWND,
+    desired: Rect,
+    previous: Option<Rect>,
+    work: Option<Rect>,
+) -> Option<(Rect, bool)> {
     let mut registrations = registrations();
     if registrations.stopped {
+        log::debug!(
+            "appbar registration skipped after shutdown: hwnd={hwnd:?} desired={desired:?}"
+        );
         return None;
     }
     let mut data = data(hwnd);
     let key = hwnd.0 as usize;
-    if !registrations.windows.contains(&key) {
+    let newly_registered = !registrations.windows.contains(&key);
+    if newly_registered {
         if !shell(ABM_NEW, &mut data) {
             return None;
         }
@@ -103,10 +133,16 @@ fn reserve(hwnd: HWND, desired: Rect, previous: Option<Rect>) -> Option<Rect> {
     // The query may move the edge to accommodate other AppBars. Reinstate our thickness.
     if shell(ABM_QUERYPOS, &mut data) {
         data.rc.bottom = data.rc.top.saturating_add(desired.h);
-        if previous == Some(rect(data.rc)) || shell(ABM_SETPOS, &mut data) {
+        // A rectangle from an older registration is never proof of a SETPOS in this one.
+        let previous = if newly_registered { None } else { previous };
+        let setpos = needs_setpos(previous, rect(data.rc), work);
+        if !setpos {
+            log::debug!("appbar ABM_SETPOS skipped: hwnd={hwnd:?} unchanged={previous:?}");
+        }
+        if !setpos || shell(ABM_SETPOS, &mut data) {
             let placed = rect(data.rc);
             if placed.w > 0 && placed.h > 0 {
-                return Some(placed);
+                return Some((placed, newly_registered));
             }
         }
     }
@@ -119,18 +155,14 @@ fn rect(rc: RECT) -> Rect {
     Rect::new(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top)
 }
 
-fn work_area(monitor: MonitorId, fallback: Rect) -> Rect {
+fn work_area(monitor: MonitorId) -> Option<Rect> {
     let monitor = HMONITOR(monitor.0 as usize as _);
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: The monitor comes from the current display snapshot; info is sized and writable.
-    if unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() } {
-        rect(info.rcWork)
-    } else {
-        fallback
-    }
+    unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() }.then(|| rect(info.rcWork))
 }
 
 struct Notifications {
@@ -148,6 +180,7 @@ pub(super) struct AppBar {
     desired: Option<Rect>,
     reserved: Option<Rect>,
     placed: Option<(Rect, bool)>,
+    work_changes: WorkChanges,
 }
 
 impl AppBar {
@@ -155,7 +188,7 @@ impl AppBar {
         static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
         let events = Box::new(Notifications {
             wake,
-            reposition: Cell::new(true),
+            reposition: Cell::new(false),
             explorer_restarted: Cell::new(false),
             fullscreen: Cell::default(),
             destroyed: Cell::new(false),
@@ -179,6 +212,7 @@ impl AppBar {
             desired: None,
             reserved: None,
             placed: None,
+            work_changes: WorkChanges::default(),
         })
     }
 
@@ -192,7 +226,12 @@ impl AppBar {
         let reset = self.events.explorer_restarted.replace(false);
         let geometry_changed = self.desired != Some(desired);
         let mut report = None;
+        let mut negotiation = None;
         if self.desired.is_none() {
+            log::debug!(
+                "appbar first placement: monitor={monitor:?} hwnd={:?} bounds={bounds:?} desired={desired:?}",
+                self.hwnd
+            );
             // GPUI defers native placement for hidden windows. The shell can use
             // the HWND's current monitor, so move it before negotiating an edge.
             position(self.hwnd, desired, true)?;
@@ -201,9 +240,21 @@ impl AppBar {
             remove(self.hwnd);
             self.reserved = None;
         }
-        if self.events.reposition.replace(false) || geometry_changed || reset {
+        let reposition = self.events.reposition.replace(false);
+        let work = if reposition || geometry_changed || reset {
+            work_area(monitor)
+        } else {
+            None
+        };
+        if geometry_changed || reset || (reposition && self.work_changes.changed(work)) {
+            log::debug!(
+                "appbar negotiate: monitor={monitor:?} hwnd={:?} desired={desired:?} rcWork={work:?} explorer_restarted={reset}",
+                self.hwnd
+            );
             let previous = self.reserved;
-            self.reserved = reserve(self.hwnd, desired, previous);
+            let reserved = reserve(self.hwnd, desired, previous, work);
+            self.reserved = reserved.map(|(rect, _)| rect);
+            negotiation = Some(reserved.is_some_and(|(_, registered)| registered));
             self.desired = Some(desired);
             if self.reserved.is_none() && (geometry_changed || previous.is_some() || reset) {
                 log::warn!("could not reserve the Windows work area on {monitor:?}");
@@ -213,7 +264,7 @@ impl AppBar {
             }
         }
         let rect = self.reserved.unwrap_or_else(|| {
-            let shell = work_area(monitor, desired);
+            let shell = work.or_else(|| work_area(monitor)).unwrap_or(desired);
             Rect::new(shell.x, shell.y, shell.w, desired.h.min(shell.h))
         });
         let hidden = self.hide_for_fullscreen(monitor, bounds, model);
@@ -222,6 +273,22 @@ impl AppBar {
             self.placed = Some((rect, hidden));
             if self.reserved.is_some() {
                 shell(ABM_WINDOWPOSCHANGED, &mut data(self.hwnd));
+            }
+        }
+        if let Some(newly_registered) = negotiation {
+            let work = work_area(monitor);
+            if newly_registered {
+                log::info!(
+                    "appbar registered: monitor={monitor:?} hwnd={:?} bar={rect:?} rcWork={work:?}",
+                    self.hwnd
+                );
+            }
+            if self
+                .work_changes
+                .record(work, self.reserved, newly_registered)
+            {
+                self.events.reposition.set(true);
+                self.events.wake.set(Ok(Some(())));
             }
         }
         Ok(report)

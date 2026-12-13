@@ -12,6 +12,8 @@ use std::{
 };
 
 #[cfg(any(windows, test))]
+mod appbar_position;
+#[cfg(any(windows, test))]
 mod bmp;
 #[cfg(any(windows, test))]
 mod overview;

@@ -7,7 +7,11 @@
 use std::{
     cell::Cell,
     panic::{self, AssertUnwindSafe},
-    sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -59,6 +63,7 @@ struct Shared {
 
 /// The hook callbacks have no context pointer, so the one input layer lives in a static.
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+static STOPPING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     // Routing and the engines are swapped on the hook thread, between callbacks.
@@ -81,6 +86,7 @@ pub(super) struct InputLayer {
 impl InputLayer {
     pub fn start(config: &Config, post: impl Fn(Command) + Send + Sync + 'static) -> Result<Self> {
         install_panic_release();
+        STOPPING.store(false, Ordering::Relaxed);
         *shared() = Some(Shared {
             engine: Engine::new(config),
             pending: None,
@@ -126,6 +132,8 @@ impl InputLayer {
         if self.stop_posted || thread.is_finished() {
             return;
         }
+        // Stop dispatching input and queued reconfigurations while WM_QUIT is in flight.
+        STOPPING.store(true, Ordering::Release);
         // SAFETY: `run` returns its own thread ID only after creating its message queue.
         match unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) } {
             Ok(()) => self.stop_posted = true,
@@ -146,8 +154,7 @@ impl Drop for InputLayer {
                 Instant::now() + Duration::from_millis(250),
                 "input hook",
             );
-            // Unhooking doesn't inject input or take the shared engine lock. Release on the
-            // owning thread, with the same nonblocking fallback even if unhooking stalled.
+            // Fallback if the hook thread failed to reach its normal release path.
             release_held_after_panic();
         }
     }
@@ -166,10 +173,10 @@ fn run(ready: &mpsc::Sender<u32>) {
     if ready.send(thread_id).is_err() {
         return;
     }
-    loop {
+    while !STOPPING.load(Ordering::Acquire) {
         // SAFETY: the buffer receives one message and is only read after GetMessageW succeeds.
         let status = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
-        if status <= 0 || message.message == WM_QUIT {
+        if status <= 0 || message.message == WM_QUIT || STOPPING.load(Ordering::Acquire) {
             break;
         }
         if message.message == REAPPLY && message.hwnd.is_invalid() {
@@ -182,6 +189,11 @@ fn run(ready: &mpsc::Sender<u32>) {
             }
         }
     }
+
+    // Sending key-ups from another thread can wait for this thread to pump messages.
+    STOPPING.store(true, Ordering::Release);
+    release_held(shared());
+    drop(hooks);
 }
 
 /// The installed hooks; they exist only while the configuration needs them.
@@ -263,17 +275,20 @@ impl Drop for Hooks {
 
 /// A panic may have happened while a callback held the lock, so never wait for it.
 fn release_held_after_panic() {
-    let released = {
-        let mut guard = match SHARED.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
-        };
-        guard
-            .as_mut()
-            .map(|shared| shared.engine.release_all())
-            .unwrap_or_default()
+    let guard = match SHARED.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
     };
+    release_held(guard);
+}
+
+fn release_held(mut guard: MutexGuard<'_, Option<Shared>>) {
+    let released = guard
+        .as_mut()
+        .map(|shared| shared.engine.release_all())
+        .unwrap_or_default();
+    drop(guard);
     inject_releases(&released);
 }
 
@@ -348,7 +363,8 @@ fn send_wheel(axis: Axis, delta: i32) {
 
 /// Run `handler`; a panic must never unwind into the system, so it lets the event through.
 fn guarded(handler: impl FnOnce() -> bool) -> bool {
-    panic::catch_unwind(AssertUnwindSafe(handler)).unwrap_or(false)
+    !STOPPING.load(Ordering::Acquire)
+        && panic::catch_unwind(AssertUnwindSafe(handler)).unwrap_or(false)
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -452,4 +468,24 @@ fn on_mouse(axis: Option<Axis>, event: &MSLLHOOKSTRUCT) -> bool {
         }
         None => false,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn quit_wakes_and_stops_the_input_thread() {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::{HANDLE, WAIT_OBJECT_0},
+        System::Threading::WaitForSingleObject,
+    };
+
+    // Use the real Windows message queue without installing global hooks on the test machine.
+    let mut layer = InputLayer::start(&Config::default(), |_| {}).unwrap();
+    layer.request_stop();
+    let thread = layer.thread.as_ref().unwrap();
+    // SAFETY: the join handle keeps the Windows thread handle live throughout this wait.
+    let result = unsafe { WaitForSingleObject(HANDLE(thread.as_raw_handle()), 1_000) };
+    assert_eq!(result, WAIT_OBJECT_0);
+    layer.thread.take().unwrap().join().unwrap();
+    assert!(!guarded(|| true), "a stopped hook must not process input");
 }

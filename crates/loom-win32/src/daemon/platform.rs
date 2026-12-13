@@ -25,7 +25,9 @@ use std::{
 };
 
 use ::windows::Win32::{
-    Foundation::{CloseHandle, HANDLE, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM},
+    Foundation::{
+        CloseHandle, HANDLE, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+    },
     System::Threading::{CreateMutexW, GetCurrentThreadId, ReleaseMutex, WaitForSingleObject},
     UI::WindowsAndMessaging::{
         DispatchMessageW, GetMessageW, KillTimer, MSG, PM_NOREMOVE, PeekMessageW,
@@ -259,7 +261,23 @@ impl Instance {
             let handle = CreateMutexW(None, false, w!("Local\\loomwm-daemon"))
                 .map_err(|err| os_error(err.to_string()))?;
             let instance = Self(handle);
-            match WaitForSingleObject(handle, 3_000) {
+            let result = match WaitForSingleObject(handle, 0) {
+                WAIT_TIMEOUT => {
+                    const WAIT_MS: u32 = 3_000;
+                    log::info!(
+                        "waiting up to {WAIT_MS} ms for the previous loomwm instance to release its mutex"
+                    );
+                    let start = Instant::now();
+                    let result = WaitForSingleObject(handle, WAIT_MS);
+                    log::info!(
+                        "waited {} ms for the loomwm instance mutex",
+                        start.elapsed().as_millis()
+                    );
+                    result
+                }
+                immediate => immediate,
+            };
+            match result {
                 WAIT_OBJECT_0 => Ok(instance),
                 WAIT_ABANDONED => {
                     log::warn!("the previous loomwm daemon ended without releasing its lock");

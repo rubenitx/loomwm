@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     sync::atomic::{AtomicU32, Ordering},
 };
 
@@ -78,6 +78,7 @@ fn enqueue(event: Event) {
 pub(super) struct RingHook {
     hook: Option<HWINEVENTHOOK>,
     thread: u32,
+    warned_threads: HashSet<u32>,
 }
 
 impl RingHook {
@@ -87,7 +88,7 @@ impl RingHook {
         let thread = target.map_or(0, |id| unsafe {
             GetWindowThreadProcessId(managed_windows::hwnd(id), None)
         });
-        if self.thread == thread {
+        if self.thread == thread && (thread == 0 || self.hook.is_some()) {
             return;
         }
         self.thread = thread;
@@ -110,8 +111,10 @@ impl RingHook {
             };
             if !hook.is_invalid() {
                 self.hook = Some(hook);
-            } else {
-                log::warn!("could not hook window moves; the focus ring will not follow drags");
+            } else if self.warned_threads.insert(thread) {
+                log::warn!(
+                    "could not hook window moves on thread {thread}; will retry on the next track call"
+                );
             }
         }
     }

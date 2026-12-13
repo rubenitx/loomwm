@@ -338,7 +338,7 @@ fn run_bar(
             // exit. Otherwise fall back to the normal path, which joins and reports errors.
             if finished.recv_timeout(SHUTDOWN_GRACE).is_ok() {
                 log::info!("shutdown: exiting the process after the GPUI quit callback");
-                std::process::exit(0);
+                exit_now();
             }
             log::warn!("shutdown: daemon did not finish in time; continuing normal teardown");
         })),
@@ -443,4 +443,17 @@ fn main() -> ExitCode {
         &mut io::stdout(),
         &mut io::stderr(),
     ))
+}
+
+#[cfg(windows)]
+/// Leave without running DLL detach handlers: the graphics stack's process-detach teardown
+/// adds about a second after every window and the daemon are already gone.
+fn exit_now() -> ! {
+    log::logger().flush();
+    // SAFETY: terminating the current process; all state that must persist was flushed.
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0)
 }

@@ -426,18 +426,33 @@ loomc mcp --preview-only # expose the tools without granting write access
 Exit codes: 0 ok, 1 error, 2 usage, 3 loomwm not running. The named-pipe protocol is
 documented in [crates/loomc/README.md](crates/loomc/README.md), along with the MCP tools.
 
-In **Settings → Assistant**, select Claude or Gemini. Use **Install** to copy the
-provider's official install command and **Sign in** to open its own console.
+In **Settings → Assistant**, choose Claude, Codex (ChatGPT), or Gemini. **Install**
+copies the official CLI install command and **Sign in** opens its own console.
 Claude Code reports authentication status directly; Gemini verifies sign-in when
-it first completes a chat. Codex (ChatGPT) offers install/sign-in guidance, but
-chat is disabled until Codex's tool restrictions can be verified.
+it first completes a chat. Codex CLI chat remains disabled until its tool
+restrictions can be verified.
+
+Alternatively, use **Use API key instead** to paste and save an Anthropic,
+OpenAI, or Google API key for the selected provider. With a saved key, including
+for ChatGPT, chat streams directly from the provider's API rather than its CLI.
+API calls may incur separate charges from your chat subscription. The key is
+stored under `%LOCALAPPDATA%\loomwm` using Windows DPAPI for your Windows user,
+not in `config.toml`. Settings shows only a masked suffix. **Remove key** removes
+it locally and restores the CLI route where available.
 
 The chat sends your prompt, relevant settings and device inventory to the selected
-provider. Loomwm does not read or store the CLI's sign-in tokens. The CLI can only
-preview loomwm changes. Review the diff, then click **Apply** or **Discard**;
-**Undo** is available for applied changes in the open Settings window. Logitech
-changes restart Logi Options+ and are limited to the supported app and schema
-listed in [the adapter notes](crates/loom-logi/FORMAT.md).
+provider. Loomwm does not read or store the CLI's sign-in tokens. Both chat routes
+can only preview loomwm changes. Review the diff, then click **Apply** or **Discard**;
+**Undo** is available for applied changes in the open Settings window. **Stop**
+ends an active response. Logitech changes restart Logi Options+ and are limited to
+the supported app and schema listed in [the adapter notes](crates/loom-logi/FORMAT.md).
+
+Under **Use loomwm with other AI apps**, copy the ready-to-paste MCP JSON with the
+full path to the installed `loomc.exe`. Add the `mcpServers.loomwm` entry to Claude
+Desktop's `%APPDATA%\Claude\claude_desktop_config.json` or Cursor's `.cursor/mcp.json`
+(project) or `~/.cursor/mcp.json` (global). These external clients use normal
+`loomc mcp`: review the preview before applying. Writes still require explicit
+`dry_run: false` and create a backup.
 
 To map generic mouse inputs without vendor software, use Settings → Input to see
 current mappings, then edit `[input.mouse_buttons]` in `config.toml` or use the

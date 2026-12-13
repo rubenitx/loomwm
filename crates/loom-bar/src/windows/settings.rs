@@ -55,6 +55,7 @@ enum Field {
     TaskbarColor,
     RemapSearch,
     Assistant,
+    AssistantKey,
 }
 
 /// What the window opens with: the statistics to show, the page to start on and the shared
@@ -172,6 +173,7 @@ impl SettingsView {
             return;
         }
         self.set_field(None);
+        self.clear_assistant_key_draft();
         self.picker.reset();
         window.focus(&self.focus, cx);
         self.stop_capture();
@@ -391,6 +393,7 @@ impl SettingsView {
             Field::TaskbarColor => &mut self.tint_text,
             Field::RemapSearch => &mut self.keyboard.search,
             Field::Assistant => &mut self.assistant.input,
+            Field::AssistantKey => return None,
         })
     }
 
@@ -406,7 +409,7 @@ impl SettingsView {
                 Ok(hex) => self.edit(ConfigEdit::TaskbarColor(hex)),
                 Err(error) => self.reject(error),
             },
-            Field::Search | Field::RemapSearch | Field::Assistant => {}
+            Field::Search | Field::RemapSearch | Field::Assistant | Field::AssistantKey => {}
         }
         self.field = None;
         self.refresh_texts();
@@ -463,6 +466,17 @@ impl SettingsView {
             }
         } else if self.picker.state.open.is_some() && key == "escape" {
             self.dismiss_picker(window, cx);
+        } else if self.field == Some(Field::AssistantKey) {
+            match key {
+                "v" if held.control => self.paste_assistant_key(cx),
+                "enter" => self.save_assistant_key(false, cx),
+                "escape" => {
+                    self.clear_assistant_key_draft();
+                    self.set_field(None);
+                }
+                "backspace" | "delete" => self.clear_assistant_key_draft(),
+                _ => {}
+            }
         } else if let Some(field) = self.field {
             if key == "escape" {
                 if let Some(input) = self.input_mut(field) {

@@ -2,8 +2,10 @@ use std::{collections::HashMap, io, thread};
 
 use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, div, prelude::*, px};
 use loom_assist::{
-    CODEX_PENDING, Cli, Event, Provider, Status, prompt,
-    windows::{Approval, WindowsCli},
+    CODEX_PENDING, Cli, Event, Provider, Status, external_mcp_snippet,
+    keys::{Key, Keyring},
+    prompt,
+    windows::{Approval, Dpapi, EncryptedFiles, Stop, WindowsCli, api_chat, loomc_path},
 };
 use serde_json::{Value, json};
 
@@ -21,6 +23,11 @@ pub(super) struct Assistant {
     pub input: TextInput,
     provider: Provider,
     statuses: [Option<Status>; 3],
+    keys: [Option<Result<Option<String>, String>>; 3],
+    key_draft: Option<Key>,
+    key_pending: bool,
+    stop: Option<Stop>,
+    warning: Option<String>,
     messages: Vec<(bool, String)>,
     cards: Vec<Card>,
     error: Option<String>,
@@ -56,10 +63,25 @@ enum Update {
     Text(String),
     Proposal(Box<Proposal>),
     Error(String),
+    Warning(String),
     Done,
 }
 
-fn propose(name: String, mut args: Value) -> io::Result<Option<Proposal>> {
+fn key_files() -> io::Result<EncryptedFiles> {
+    loom_insights::store::data_dir()
+        .map(EncryptedFiles)
+        .ok_or_else(|| io::Error::other("The loomwm data directory is unavailable"))
+}
+
+fn key_url(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Claude => "https://console.anthropic.com/settings/keys",
+        Provider::Codex => "https://platform.openai.com/api-keys",
+        Provider::Gemini => "https://aistudio.google.com/apikey",
+    }
+}
+
+fn propose(name: String, mut args: Value, stop: &Stop) -> io::Result<Option<Proposal>> {
     if !(matches!(name.as_str(), "plan_logitech_change")
         || name.starts_with("set_")
         || name.starts_with("remove_"))
@@ -67,7 +89,7 @@ fn propose(name: String, mut args: Value) -> io::Result<Option<Proposal>> {
     {
         return Ok(None);
     }
-    let mut approval = Approval::open()?;
+    let mut approval = Approval::open_until(stop.clone())?;
     let logitech = name == "plan_logitech_change";
     if !logitech {
         args["dry_run"] = json!(true);
@@ -90,21 +112,41 @@ fn propose(name: String, mut args: Value) -> io::Result<Option<Proposal>> {
         args,
         diff: diff.into(),
         notice: preview["notice"].as_str().map(str::to_owned),
-        approval: Some(approval),
+        approval: Some(approval.for_user()),
     }))
 }
 
 impl SettingsView {
     pub(super) fn detect_assistant(&mut self, cx: &mut Context<Self>) {
-        if self.assistant.detect_pending {
+        if self.assistant.detect_pending || self.assistant.key_pending || self.assistant.busy {
             return;
         }
         self.assistant.detect_pending = true;
-        let task = cx
-            .background_executor()
-            .spawn(async { Provider::ALL.map(|provider| Some(WindowsCli.status(provider))) });
+        let task = cx.background_executor().spawn(async {
+            Provider::ALL.map(|provider| {
+                Some(
+                    key_files()
+                        .and_then(|files| Keyring::new(&files, &Dpapi).load(provider))
+                        .map(|key| key.map(|key| key.masked()))
+                        .map_err(|error| error.to_string()),
+                )
+            })
+        });
         cx.spawn(async move |entity, cx| {
-            let statuses = task.await;
+            let keys = task.await;
+            if entity
+                .update(cx, |this, cx| {
+                    this.assistant.keys = keys;
+                    cx.notify();
+                })
+                .is_err()
+            {
+                return;
+            }
+            let statuses = cx
+                .background_executor()
+                .spawn(async { Provider::ALL.map(|provider| Some(WindowsCli.status(provider))) })
+                .await;
             let _ = entity.update(cx, |this, cx| {
                 this.assistant.statuses = statuses;
                 this.assistant.detect_pending = false;
@@ -114,8 +156,73 @@ impl SettingsView {
         .detach();
     }
 
+    pub(super) fn clear_assistant_key_draft(&mut self) {
+        self.assistant.key_draft = None;
+    }
+
+    pub(super) fn paste_assistant_key(&mut self, cx: &mut Context<Self>) {
+        if !self.assistant.can_edit_key() {
+            return;
+        }
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            match Key::from_paste(text) {
+                Ok(key) => {
+                    self.assistant.key_draft = Some(key);
+                    self.assistant.error = None;
+                }
+                Err(error) => {
+                    self.assistant.key_draft = None;
+                    self.assistant.error = Some(error.to_string());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_assistant_key(&mut self, remove: bool, cx: &mut Context<Self>) {
+        let state = &mut self.assistant;
+        if !state.can_edit_key() {
+            return;
+        }
+        let key = state.key_draft.take();
+        if !remove && key.is_none() {
+            return;
+        }
+        state.key_pending = true;
+        state.error = None;
+        let provider = state.provider;
+        self.set_field(None);
+        let task = cx.background_executor().spawn(async move {
+            let files = key_files()?;
+            let ring = Keyring::new(&files, &Dpapi);
+            if let Some(key) = key.filter(|_| !remove) {
+                ring.save(provider, key.as_str()).map(Some)
+            } else {
+                ring.remove(provider).map(|()| None)
+            }
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |this, cx| {
+                let state = &mut this.assistant;
+                state.key_pending = false;
+                match result {
+                    Ok(masked) => {
+                        state.keys[provider as usize] = Some(Ok(masked));
+                        state.messages.clear();
+                        state.warning = None;
+                    }
+                    Err(error) => state.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn sign_in_assistant(&mut self, cx: &mut Context<Self>) {
-        if self.assistant.login_pending {
+        if !self.assistant.can_edit_key() || !self.assistant.cli_route() {
             return;
         }
         self.assistant.login_pending = true;
@@ -156,14 +263,18 @@ impl SettingsView {
         }
         state.busy = true;
         state.error = None;
+        state.warning = None;
+        let use_api = state.has_key();
+        let stop = Stop::default();
+        state.stop = Some(stop.clone());
         let (send, receive) = async_channel::bounded(32);
         thread::spawn(move || {
-            let (config, devices) = Approval::open()
+            let (config, devices) = Approval::open_until(stop.clone())
                 .map(|mut approval| approval.context())
                 .unwrap_or_default();
             let prompt = prompt(provider, &config, &devices, &history, &request);
             let mut candidates = HashMap::new();
-            let outcome = WindowsCli.chat(provider, &prompt, &mut |event| {
+            let mut emit = |event| {
                 let update = match event {
                     Event::Text(text) => Update::Text(text),
                     Event::ToolCall {
@@ -183,17 +294,31 @@ impl SettingsView {
                         if failed {
                             return;
                         }
-                        match propose(name, args) {
+                        match propose(name, args, &stop) {
                             Ok(Some(proposal)) => Update::Proposal(Box::new(proposal)),
                             Ok(None) => return,
                             Err(error) => Update::Error(error.to_string()),
                         }
                     }
                     Event::Error(error) => Update::Error(error),
+                    Event::Warning(warning) => Update::Warning(warning),
                     Event::Done => return,
                 };
                 let _ = send.send_blocking(update);
-            });
+            };
+            let outcome = if use_api {
+                (|| {
+                    let files = key_files()?;
+                    let key = Keyring::new(&files, &Dpapi)
+                        .load(provider)?
+                        .ok_or_else(|| {
+                            io::Error::other("The saved API key is no longer available")
+                        })?;
+                    api_chat(provider, &key, &prompt, &stop, &mut emit)
+                })()
+            } else {
+                WindowsCli.chat_until(provider, &prompt, &stop, &mut emit)
+            };
             if let Err(error) = outcome {
                 let _ = send.send_blocking(Update::Error(error.to_string()));
             }
@@ -222,9 +347,12 @@ impl SettingsView {
                                 });
                             }
                             Update::Error(error) => state.error = Some(error),
+                            Update::Warning(warning) => state.warning = Some(warning),
                             Update::Done => {
                                 state.busy = false;
-                                if state.error.is_none()
+                                state.stop = None;
+                                if !use_api
+                                    && state.error.is_none()
                                     && let Some(Status::Installed { signed_in, .. }) =
                                         &mut state.statuses[provider as usize]
                                 {
@@ -320,6 +448,8 @@ impl SettingsView {
         let accent = self.accent();
         let can_chat = state.can_chat();
         let status = &state.statuses[provider as usize];
+        let key_status = &state.keys[provider as usize];
+        let key_edit = state.can_edit_key();
         let providers = Provider::ALL.into_iter().map(|choice| {
             button(
                 ("assistant-provider", choice as usize),
@@ -330,30 +460,40 @@ impl SettingsView {
                     ButtonKind::Outline
                 },
                 accent,
-                !state.busy && !state.change_pending && !state.login_pending,
+                !state.busy && !state.change_pending && !state.login_pending && !state.key_pending,
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if !this.assistant.busy
                     && !this.assistant.change_pending
                     && !this.assistant.login_pending
+                    && !this.assistant.key_pending
                     && this.assistant.provider != choice
                 {
                     this.assistant.provider = choice;
+                    this.set_field(None);
+                    this.assistant.key_draft = None;
                     this.assistant.messages.clear();
+                    this.assistant.warning = None;
                     this.assistant.error = None;
                     this.assistant.guide = false;
                     cx.notify();
                 }
             }))
         });
-        let (chip, version) = match status {
-            None => ("Checking…", ""),
-            Some(Status::Missing) => ("Missing", ""),
-            Some(Status::Installed {
-                version,
-                signed_in: Some(true),
-            }) => ("Signed in", version.as_str()),
-            Some(Status::Installed { version, .. }) => ("Installed", version.as_str()),
+        let (chip, version) = if state.has_key() {
+            ("API key", "")
+        } else if matches!(key_status, Some(Err(_))) {
+            ("API key unavailable", "")
+        } else {
+            match status {
+                None => ("Checking…", ""),
+                Some(Status::Missing) => ("Missing", ""),
+                Some(Status::Installed {
+                    version,
+                    signed_in: Some(true),
+                }) => ("Signed in", version.as_str()),
+                Some(Status::Installed { version, .. }) => ("Installed", version.as_str()),
+            }
         };
         let mut row = div()
             .flex()
@@ -369,7 +509,7 @@ impl SettingsView {
                     .child(chip),
             )
             .child(muted(version.to_owned()));
-        match status {
+        match status.as_ref().filter(|_| state.cli_route()) {
             Some(Status::Missing) => {
                 row = row.child(
                     button(
@@ -416,10 +556,113 @@ impl SettingsView {
                 "Refresh",
                 ButtonKind::Ghost,
                 accent,
-                !state.detect_pending,
+                !state.detect_pending && !state.key_pending && !state.busy,
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.detect_assistant(cx))),
         );
+        let draft = TextInput::new(if state.key_draft.is_some() {
+            "••••••••"
+        } else {
+            ""
+        });
+        let key_card = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(kit::eyebrow("Use API key instead", accent))
+            .child(muted(match key_status {
+                Some(Ok(Some(masked))) => format!("Saved: {masked}"),
+                Some(Ok(None)) => "No API key saved".into(),
+                Some(Err(error)) => error.clone(),
+                None => "Checking API key…".into(),
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        field(
+                            "assistant-key",
+                            &draft,
+                            "Click here and paste (Ctrl+V)",
+                            self.field == Some(Field::AssistantKey),
+                            false,
+                            accent,
+                        )
+                        .flex_1()
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                if this.assistant.can_edit_key() {
+                                    this.set_field(Some(Field::AssistantKey));
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    )
+                    .child(
+                        button(
+                            "assistant-paste-key",
+                            "Paste",
+                            ButtonKind::Outline,
+                            accent,
+                            key_edit,
+                        )
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.paste_assistant_key(cx)),
+                        ),
+                    )
+                    .child(
+                        button(
+                            "assistant-save-key",
+                            "Save",
+                            ButtonKind::Primary,
+                            accent,
+                            key_edit && state.key_draft.is_some(),
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| this.save_assistant_key(false, cx),
+                        )),
+                    )
+                    .child(
+                        button(
+                            "assistant-remove-key",
+                            "Remove key",
+                            ButtonKind::Outline,
+                            accent,
+                            key_edit && matches!(key_status, Some(Ok(Some(_)) | Err(_))),
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| this.save_assistant_key(true, cx),
+                        )),
+                    ),
+            )
+            .child(
+                button(
+                    "assistant-get-key",
+                    "Get an API key ↗",
+                    ButtonKind::Ghost,
+                    accent,
+                    true,
+                )
+                .on_click(
+                    cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(key_url(provider))),
+                ),
+            );
+        let snippet =
+            loomc_path().and_then(|path| external_mcp_snippet(&path).map_err(io::Error::other));
+        let mcp_card = div().flex().flex_col().gap(px(8.0))
+            .child(kit::eyebrow("Use loomwm with other AI apps", accent))
+            .child(muted("Use this JSON in claude_desktop_config.json or Cursor’s mcp.json. External writes still require explicit dry_run:false and are backed up."))
+            .child(muted(snippet.as_ref().cloned().unwrap_or_else(|error| error.to_string())))
+            .child(div().flex().gap(px(8.0)).children([("claude-desktop", "Copy for Claude Desktop"), ("cursor", "Copy for Cursor")].map(|(id, label)| {
+                let snippet = snippet.as_ref().ok().cloned();
+                button(id, label, ButtonKind::Outline, accent, snippet.is_some())
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        if let Some(snippet) = &snippet { cx.write_to_clipboard(ClipboardItem::new_string(snippet.clone())); }
+                    }))
+            })));
         let suggestions = SUGGESTIONS.iter().enumerate().map(|(index, suggestion)| {
             button(
                 ("assistant-suggestion", index),
@@ -537,37 +780,68 @@ impl SettingsView {
         div().flex().flex_col().gap(px(12.0))
             .child(div().flex().flex_wrap().gap(px(8.0)).children(providers))
             .child(row)
+            .child(key_card)
             .when(state.guide, |el| el.child(muted(format!("Copied. Run this in a terminal, then click Refresh: {}", provider.install()))))
-            .when(provider == Provider::Codex, |el| el.child(muted(CODEX_PENDING)))
+            .when(provider == Provider::Codex && !state.has_key(), |el| el.child(muted(CODEX_PENDING)))
             .when(provider == Provider::Gemini && state.login_pending, |el| el.child(muted("Choose Sign in with Google (use /auth if prompted), then exit the Gemini console.")))
-            .child(muted("Your provider receives the conversation and relevant settings, device or window information. loomwm does not store your sign-in credentials."))
+            .child(muted("Your provider receives the conversation and relevant settings, device or window information. API keys are encrypted for this Windows user; CLI sign-in stays with the CLI."))
             .child(div().flex().flex_wrap().gap(px(6.0)).children(suggestions))
             .when(!state.messages.is_empty() || !state.cards.is_empty(), |el| {
                 el.child(div().id("assistant-transcript").flex().flex_col().gap(px(8.0))
                     .max_h(px(300.0)).overflow_y_scroll().pr(px(6.0)).children(bubbles).children(cards))
             })
             .when_some(state.error.as_ref(), |el, error| el.child(muted(error.clone())))
+            .when_some(state.warning.as_ref(), |el, warning| el.child(muted(warning.clone())))
             .when(can_chat || state.busy, |el| el.child(div().flex().gap(px(8.0)).items_center()
                 .child(field("assistant-input", &state.input, "Ask about a setting…", self.field == Some(Field::Assistant), false, accent).flex_1()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| { this.set_field(Some(Field::Assistant)); cx.notify(); })))
                 .child(button("assistant-send", "Send", ButtonKind::Primary, accent, can_chat && !state.input.text.trim().is_empty())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_assistant(cx))))))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_assistant(cx))))
+                .when(state.busy, |row| row.child(button("assistant-stop", "Stop", ButtonKind::Outline, accent, state.stop.is_some())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(stop) = this.assistant.stop.take() { stop.cancel(); cx.notify(); }
+                    }))))))
+            .child(mcp_card)
             .into_any_element()
     }
 }
 
 impl Assistant {
-    fn can_chat(&self) -> bool {
+    fn has_key(&self) -> bool {
+        matches!(self.keys[self.provider as usize], Some(Ok(Some(_))))
+    }
+
+    fn cli_route(&self) -> bool {
+        matches!(self.keys[self.provider as usize], Some(Ok(None)))
+    }
+
+    fn can_edit_key(&self) -> bool {
         !self.busy
             && !self.change_pending
             && !self.login_pending
-            && self.provider != Provider::Codex
-            && matches!(
-                self.statuses[self.provider as usize],
-                Some(Status::Installed {
-                    signed_in: None | Some(true),
-                    ..
-                })
-            )
+            && !self.key_pending
+            && self.keys[self.provider as usize].is_some()
+    }
+
+    fn can_chat(&self) -> bool {
+        self.can_edit_key()
+            && (self.has_key()
+                || (self.cli_route()
+                    && self.provider != Provider::Codex
+                    && matches!(
+                        self.statuses[self.provider as usize],
+                        Some(Status::Installed {
+                            signed_in: None | Some(true),
+                            ..
+                        })
+                    )))
+    }
+}
+
+impl Drop for Assistant {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.stop {
+            stop.cancel();
+        }
     }
 }

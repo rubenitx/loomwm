@@ -332,12 +332,15 @@ fn run_bar(
             // ourselves rather than relying on Windows delivering the broadcast to the WM first.
             if restored.try_recv() == Err(mpsc::TryRecvError::Empty) {
                 let _ = commands.send(loom_core::Command::Quit);
-                let _ = finished.recv_timeout(SHUTDOWN_GRACE);
             }
-            // Restoration is done and the daemon has finished. Dropping GPUI's renderer, text
-            // system and platform window only delays process exit, so leave right here.
-            log::info!("shutdown: exiting the process after the GPUI quit callback");
-            std::process::exit(0);
+            // Leave early only once the daemon has finished (restoration, Insights flush,
+            // hooks). Dropping GPUI's renderer, text system and platform window only delays
+            // exit. Otherwise fall back to the normal path, which joins and reports errors.
+            if finished.recv_timeout(SHUTDOWN_GRACE).is_ok() {
+                log::info!("shutdown: exiting the process after the GPUI quit callback");
+                std::process::exit(0);
+            }
+            log::warn!("shutdown: daemon did not finish in time; continuing normal teardown");
         })),
     };
     loom_bar::run_with_options(config, options, model_rx, action_tx);

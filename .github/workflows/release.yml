@@ -27,8 +27,8 @@ jobs:
           Copy-Item target/release/loomwm.exe, target/release/loomc.exe, README.md, LICENSE-MIT, LICENSE-APACHE $name
           Copy-Item crates/loom-config/default.toml "$name/config.example.toml"
           @(
-            'Extract the zip, open PowerShell in this folder, and run .\loomwm.exe install.'
-            'Use .\loomwm.exe install --no-autostart to leave sign-in settings unchanged.'
+            'Extract the zip, open PowerShell in this folder, and run .\loomwm.exe install | Out-Host (the pipe makes PowerShell wait and show the result).'
+            'Use .\loomwm.exe install --no-autostart | Out-Host to leave sign-in settings unchanged.'
             'Launch loomwm from the Start menu. See README.md for uninstall instructions.'
           ) | Set-Content -Encoding ascii "$name/INSTALL.txt"
           Compress-Archive -Path $name -DestinationPath "$name.zip"

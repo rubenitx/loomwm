@@ -57,7 +57,7 @@ Download and extract the Windows x64 zip from [Releases](https://github.com/rube
 [CI run](https://github.com/rubenitx/loomwm/actions/workflows/ci.yml)). In PowerShell, from the extracted folder, run:
 
 ```powershell
-.\loomwm.exe install
+.\loomwm.exe install | Out-Host
 ```
 
 This copies `loomwm.exe` and its sibling `loomc.exe` (if present) to `%LOCALAPPDATA%\Programs\loomwm`,
@@ -74,10 +74,10 @@ To build and install from source:
 git clone https://github.com/rubenitx/loomwm
 cd loomwm
 cargo build --release          # needs Rust (MSVC) and the Windows SDK
-.\target\release\loomwm.exe install
+.\target\release\loomwm.exe install | Out-Host
 ```
 
-To uninstall, run `loomwm.exe uninstall` (use the full path if needed). This disables autostart and
+To uninstall, run `loomwm.exe uninstall | Out-Host` (use the full path if needed). This disables autostart and
 removes the Start Menu shortcut without touching your configuration or Insights data. Quit loomwm
 with `loomc quit` or <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>, then delete
 `%LOCALAPPDATA%\Programs\loomwm` manually after the uninstall command exits.

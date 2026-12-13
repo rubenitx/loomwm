@@ -113,10 +113,79 @@ fn official_stream_shapes_normalize_text_calls_results_and_terminal_events() {
                 Event::Done
             ]
         );
-        assert!(parser.line("not JSON").is_err());
+        assert!(matches!(
+            parser.line("not JSON").unwrap().as_slice(),
+            [Event::Warning(_)]
+        ));
         assert!(matches!(
             parser.line(r#"{"type":"error"}"#).unwrap().as_slice(),
             [Event::Error(_)]
         ));
     }
+}
+
+#[test]
+fn terminal_provider_failures_and_tool_errors_are_distinct() {
+    for (provider, tool, end, expected) in [
+        (
+            Provider::Claude,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"unavailable","is_error":true}]}}"#,
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#,
+            "Claude Code could not complete the request.",
+        ),
+        (
+            Provider::Gemini,
+            r#"{"type":"tool_result","tool_id":"call","output":"unavailable","status":"error"}"#,
+            r#"{"type":"result","status":"error"}"#,
+            "Gemini CLI could not complete the request. Check its sign-in.",
+        ),
+    ] {
+        let mut parser = Stream::new(provider);
+        assert_eq!(
+            parser.line(tool).unwrap(),
+            [Event::ToolResult {
+                id: "call".into(),
+                result: json!("unavailable"),
+                failed: true
+            }]
+        );
+        assert_eq!(
+            parser.line(end).unwrap(),
+            [Event::Error(expected.into()), Event::Done]
+        );
+    }
+}
+
+#[test]
+fn claude_message_start_resets_delta_dedup_and_malformed_line_does_not_reset_it() {
+    let mut parser = Stream::new(Provider::Claude);
+    let start = r#"{"type":"stream_event","event":{"type":"message_start"}}"#;
+    let delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}}"#;
+    let full = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#;
+    assert!(parser.line(start).unwrap().is_empty());
+    assert_eq!(parser.line(delta).unwrap(), [Event::Text("hi".into())]);
+    assert_eq!(
+        parser.line("{bad json").unwrap(),
+        [Event::Warning(
+            "Skipped a malformed provider stream event.".into()
+        )]
+    );
+    assert!(parser.line(full).unwrap().is_empty());
+    assert!(parser.line(start).unwrap().is_empty());
+    assert_eq!(parser.line(full).unwrap(), [Event::Text("hi".into())]);
+}
+
+#[test]
+fn context_retains_the_last_eight_history_messages_in_order() {
+    let history = (0..10)
+        .map(|i| (i % 2 == 0, format!("message {i}")))
+        .collect::<Vec<_>>();
+    let rendered = prompt(Provider::Claude, &json!({}), &json!([]), &history, "prompt");
+    let line = rendered
+        .lines()
+        .find_map(|line| line.strip_prefix("Previous messages (JSON): "))
+        .unwrap();
+    let messages: serde_json::Value = serde_json::from_str(line).unwrap();
+    let expected = (2..10).map(|i| json!({"role": if i % 2 == 0 { "user" } else { "assistant" }, "message": format!("message {i}")})).collect::<Vec<_>>();
+    assert_eq!(messages, json!(expected));
 }

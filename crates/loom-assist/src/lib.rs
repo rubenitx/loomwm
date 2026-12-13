@@ -2,6 +2,8 @@ use std::{io, path::Path};
 
 use serde_json::{Value, json};
 
+pub mod api;
+pub mod keys;
 mod stream;
 pub use stream::{Event, Stream};
 #[cfg(windows)]
@@ -150,10 +152,16 @@ impl Provider {
     }
 }
 
+fn mcp_config(loomc: &Path, args: &[&str]) -> Value {
+    json!({"mcpServers":{"loomwm":{"command":loomc, "args":args}}})
+}
+
+pub fn external_mcp_snippet(loomc: &Path) -> serde_json::Result<String> {
+    serde_json::to_string_pretty(&mcp_config(loomc, &["mcp"]))
+}
+
 pub fn mcp_settings(provider: Provider, loomc: &Path) -> Value {
-    let mut settings = json!({"mcpServers":{"loomwm":{
-        "command":loomc, "args":["mcp", "--preview-only"]
-    }}});
+    let mut settings = mcp_config(loomc, &["mcp", "--preview-only"]);
     if provider == Provider::Gemini {
         settings["mcp"] = json!({"allowed":["loomwm"]});
         settings["tools"] = json!({"core":[]});

@@ -2542,6 +2542,8 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]

@@ -16,6 +16,7 @@ pub enum Event {
         failed: bool,
     },
     Error(String),
+    Warning(String),
     Done,
 }
 
@@ -33,7 +34,14 @@ impl Stream {
     }
 
     pub fn line(&mut self, line: &str) -> serde_json::Result<Vec<Event>> {
-        let msg: Value = serde_json::from_str(line)?;
+        let msg: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(_) => {
+                return Ok(vec![Event::Warning(
+                    "Skipped a malformed provider stream event.".into(),
+                )]);
+            }
+        };
         let mut events = Vec::new();
         let kind = msg["type"].as_str().unwrap_or_default();
         match (self.provider, kind) {

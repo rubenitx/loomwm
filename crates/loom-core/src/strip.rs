@@ -22,8 +22,10 @@ pub enum CenterMode {
 pub struct LayoutSettings {
     /// Layout used when creating workspaces without an override.
     pub default_layout: LayoutKind,
-    /// Gap in pixels between columns, between stacked windows and around the edges.
+    /// Gap in pixels between columns and stacked windows.
     pub gap: i32,
+    /// Perimeter gap; when omitted it follows the inner gap.
+    pub outer_gap: Option<i32>,
     /// Width of a new column as a fraction of the viewport.
     pub default_width: f32,
     /// Widths visited by [`Strip::cycle_width`], ascending.
@@ -38,6 +40,7 @@ impl Default for LayoutSettings {
         Self {
             default_layout: LayoutKind::Niri,
             gap: 16,
+            outer_gap: None,
             default_width: 0.5,
             width_presets: vec![1.0 / 3.0, 0.5, 2.0 / 3.0],
             single_window_fill: true,
@@ -49,6 +52,10 @@ impl Default for LayoutSettings {
 impl LayoutSettings {
     pub(crate) fn tiled_gap(&self) -> i32 {
         self.gap.clamp(0, 200)
+    }
+
+    pub fn perimeter_gap(&self) -> i32 {
+        self.outer_gap.unwrap_or(self.gap).clamp(0, 200)
     }
 
     /// Returns a copy with every value forced into its valid range.
@@ -468,7 +475,7 @@ impl Strip {
     /// scrolls the viewport so the focused column is visible.
     pub fn layout(&mut self, area: Rect) -> Vec<Placement> {
         let gap = self.settings.gap;
-        let usable = area.inset(gap);
+        let usable = area.inset(self.settings.perimeter_gap());
         let (starts, widths) = self.geometry(usable.w);
         self.scroll_to_focus(&starts, &widths, usable.w);
 

@@ -26,6 +26,40 @@ fn visible(world: &mut World) -> Vec<(WindowId, Rect)> {
 }
 
 #[test]
+fn both_layouts_apply_independent_inner_and_outer_gaps_without_shrinking_fullscreen() {
+    for layout in [loom_core::LayoutKind::Niri, loom_core::LayoutKind::Dwindle] {
+        let area = Rect::new(0, 0, 1000, 600);
+        let mut world = World::new(
+            LayoutSettings {
+                default_layout: layout,
+                gap: 8,
+                outer_gap: Some(24),
+                ..LayoutSettings::default()
+            },
+            vec![],
+        );
+        world.set_monitors(vec![MonitorInfo {
+            id: MonitorId(1),
+            name: "Primary".into(),
+            bounds: area,
+            work_area: area,
+        }]);
+        assert!(world.add_window(WindowId(1), None));
+        assert!(world.add_window(WindowId(2), None));
+        assert_eq!(
+            visible(&mut world),
+            [
+                (WindowId(1), Rect::new(24, 24, 472, 552)),
+                (WindowId(2), Rect::new(504, 24, 472, 552)),
+            ]
+        );
+        assert_eq!(run(&mut world, "focus left"), Some(WindowId(1)));
+        run(&mut world, "toggle-fullscreen");
+        assert_eq!(visible(&mut world), [(WindowId(1), area)]);
+    }
+}
+
+#[test]
 fn splits_focused_tiles_by_aspect_ratio_and_collapses_on_removal() {
     let mut world = world();
     run(&mut world, "toggle-layout");

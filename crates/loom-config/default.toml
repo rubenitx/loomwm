@@ -1,6 +1,7 @@
 [layout]
 default = "niri" # "niri" or "dwindle"
-gap = 16
+gap = 16 # between tiles, 0..200 px
+# outer_gap = 16 # perimeter gap, 0..200 px; omitted follows gap
 default_width = 0.5
 width_presets = [0.3333333333, 0.5, 0.6666666667]
 single_window_fill = true
@@ -9,20 +10,38 @@ center = "never" # "never", "always", or "on-overflow"
 [animations]
 enabled = true
 duration_ms = 160 # 0 also disables animations
+speed = 1.0 # 0.5x to 2.0x
 
 [bar]
 enabled = true
-height = 32
+height = 32 # 16..96 logical px
+radius = 10 # 0..32 logical px
+blur = false # frost the bar's backdrop
+font_size = 12 # 8..24 logical px
+icon_size = 18 # 8..24 logical px
+hidden_monitors = [] # 0 = primary; the others in left-to-right order
+workspace_label = "both" # "number", "name", or "both"
+show_app_icons = true
+# max_icons = 6 # 0..16 per workspace; omitted means no limit
+clock_format = "locale" # "locale", "24h", or "12h"
+clock_seconds = false
+date_format = "short" # "short", "long", or "iso"
 show_labels = true
 hide_empty_workspaces = false
-background_opacity = 0.91
+background_opacity = 0.91 # 0.0..1.0
 accent = "#17fff9"
 show_clock = true
 show_focused_title = true
 show_stats = true # CPU, RAM and battery
+# Explicit module lists override the legacy toggles for their respective zones.
+# Each module may occur once. Omit a module to hide it, or use [] to clear a zone.
+# left = ["focused-title"]
+# center = ["workspaces"]
+# right = ["cpu", "ram", "battery", "clock", "date"]
 
 [border]
 enabled = true
+width = 1 # 1..8 logical px
 color = "#17fff9"
 
 [input]

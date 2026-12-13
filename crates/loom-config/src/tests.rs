@@ -165,13 +165,15 @@ fn documented_file_matches_defaults_and_has_every_binding() {
             show_clock: true,
             show_focused_title: true,
             show_stats: true,
+            ..BarConfig::default()
         }
     );
     assert_eq!(
         parsed.border,
         BorderConfig {
             enabled: true,
-            color: "#17fff9".into()
+            color: "#17fff9".into(),
+            width: 1,
         }
     );
     assert!(parsed.rules.is_empty());
@@ -231,6 +233,7 @@ fn partial_sections_override_only_specified_values() {
         LayoutSettings {
             default_layout: loom_core::LayoutKind::Niri,
             gap: 24,
+            outer_gap: None,
             default_width: 0.6,
             width_presets: vec![0.2, 0.6, 0.8],
             single_window_fill: false,

@@ -1,5 +1,6 @@
 //! TOML configuration and platform-independent hotkeys for loomwm.
 
+mod appearance;
 mod editor;
 mod hotkey;
 mod input;
@@ -15,6 +16,7 @@ use std::{
 use loom_core::{CenterMode, Command, LayoutKind, LayoutSettings, WorkspaceConfig};
 use serde::Deserialize;
 
+pub use appearance::{BarModule, BarModules, BarZone, ClockFormat, DateFormat, WorkspaceLabel};
 pub use editor::{BarToggle, ConfigEdit, ConfigEditor, bound_command};
 pub use hotkey::{Hotkey, Key, Modifiers, ParseHotkeyError};
 pub use input::{DoubleTapBinding, DoubleTapModifier, InputConfig, Remap, RemapKey};
@@ -150,6 +152,20 @@ impl FromStr for Config {
                 raw.quake.height
             )));
         }
+        raw.bar.validate()?;
+        appearance::range("layout.gap", raw.layout.gap, 0, 200)?;
+        if let Some(gap) = raw.layout.outer_gap {
+            appearance::range("layout.outer_gap", gap, 0, 200)?;
+        }
+        appearance::range("border.width", raw.border.width, 1, 8)?;
+        if normalize_hex_rgb(&raw.border.color).is_none() {
+            return Err(Error(format!(
+                "invalid border.color: {:?} (expected hexadecimal RGB)",
+                raw.border.color
+            )));
+        }
+        appearance::range("dim.strength", raw.dim.strength, 0.0, 1.0)?;
+        appearance::range("animations.speed", raw.animations.speed, 0.5, 2.0)?;
         let input = InputConfig::from_raw(raw.input)?;
         raw.taskbar.rgba().map_err(Error)?;
         let (keybindings, double_taps) = match raw.keybindings {
@@ -260,6 +276,20 @@ pub struct BarConfig {
     pub show_clock: bool,
     pub show_focused_title: bool,
     pub show_stats: bool,
+    pub left: Option<Vec<BarModule>>,
+    pub center: Option<Vec<BarModule>>,
+    pub right: Option<Vec<BarModule>>,
+    pub hidden_monitors: Vec<usize>,
+    pub radius: i32,
+    pub blur: bool,
+    pub font_size: i32,
+    pub icon_size: i32,
+    pub workspace_label: WorkspaceLabel,
+    pub show_app_icons: bool,
+    pub max_icons: Option<usize>,
+    pub clock_format: ClockFormat,
+    pub clock_seconds: bool,
+    pub date_format: DateFormat,
 }
 
 impl Default for BarConfig {
@@ -274,6 +304,20 @@ impl Default for BarConfig {
             show_clock: true,
             show_focused_title: true,
             show_stats: true,
+            left: None,
+            center: None,
+            right: None,
+            hidden_monitors: Vec::new(),
+            radius: 10,
+            blur: false,
+            font_size: 12,
+            icon_size: 18,
+            workspace_label: WorkspaceLabel::Both,
+            show_app_icons: true,
+            max_icons: None,
+            clock_format: ClockFormat::Locale,
+            clock_seconds: false,
+            date_format: DateFormat::Short,
         }
     }
 }
@@ -283,6 +327,7 @@ impl Default for BarConfig {
 pub struct BorderConfig {
     pub enabled: bool,
     pub color: String,
+    pub width: i32,
 }
 
 impl Default for BorderConfig {
@@ -290,6 +335,7 @@ impl Default for BorderConfig {
         Self {
             enabled: true,
             color: "#17fff9".into(),
+            width: 1,
         }
     }
 }
@@ -377,11 +423,12 @@ pub struct RuleMatch<'a> {
     pub width: Option<f32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AnimationsConfig {
     pub enabled: bool,
     pub duration_ms: u32,
+    pub speed: f32,
 }
 
 impl Default for AnimationsConfig {
@@ -389,6 +436,7 @@ impl Default for AnimationsConfig {
         Self {
             enabled: true,
             duration_ms: 160,
+            speed: 1.0,
         }
     }
 }
@@ -431,6 +479,7 @@ struct Workspace {
 struct Layout {
     default: LayoutKind,
     gap: i32,
+    outer_gap: Option<i32>,
     default_width: f32,
     width_presets: Vec<f32>,
     single_window_fill: bool,
@@ -457,6 +506,7 @@ impl Default for Layout {
         Self {
             default: LayoutKind::Niri,
             gap,
+            outer_gap: None,
             default_width,
             width_presets,
             single_window_fill,
@@ -470,6 +520,7 @@ impl From<Layout> for LayoutSettings {
         Self {
             default_layout: layout.default,
             gap: layout.gap,
+            outer_gap: layout.outer_gap,
             default_width: layout.default_width,
             width_presets: layout.width_presets,
             single_window_fill: layout.single_window_fill,

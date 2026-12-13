@@ -206,7 +206,7 @@ impl Dwindle {
         self.fullscreen = self.focused.filter(|&id| self.fullscreen != Some(id));
     }
 
-    pub fn add_window(&mut self, id: WindowId, area: Rect, gap: i32) -> bool {
+    pub(crate) fn add_window_in(&mut self, id: WindowId, area: Rect, gap: i32) -> bool {
         if self.contains(id) {
             return false;
         }
@@ -214,7 +214,7 @@ impl Dwindle {
             if !root.insert(
                 self.focused.unwrap_or_else(|| root.first_window()),
                 id,
-                area.inset(gap),
+                area,
                 gap,
             ) {
                 return false;
@@ -256,7 +256,7 @@ impl Dwindle {
         }
     }
 
-    pub fn navigate(
+    pub(crate) fn navigate_in(
         &mut self,
         direction: Direction,
         area: Rect,
@@ -266,7 +266,7 @@ impl Dwindle {
         let focused = self.focused?;
         let root = self.root.as_mut()?;
         let mut rects = Vec::new();
-        root.place(area.inset(gap), gap, &mut |id, rect| rects.push((id, rect)));
+        root.place(area, gap, &mut |id, rect| rects.push((id, rect)));
         let (_, origin) = rects.iter().find(|&&(id, _)| id == focused).copied()?;
         let neighbour = rects
             .into_iter()
@@ -285,10 +285,10 @@ impl Dwindle {
         }
     }
 
-    pub fn layout(&self, area: Rect, gap: i32) -> Vec<Placement> {
+    pub(crate) fn layout_in(&self, area: Rect, tiles: Rect, gap: i32) -> Vec<Placement> {
         let mut placements = Vec::new();
         if let Some(root) = &self.root {
-            root.place(area.inset(gap), gap, &mut |id, rect| {
+            root.place(tiles, gap, &mut |id, rect| {
                 let fullscreen = self.fullscreen == Some(id);
                 placements.push(Placement {
                     id,

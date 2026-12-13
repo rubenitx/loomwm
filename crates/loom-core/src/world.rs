@@ -190,7 +190,7 @@ impl Tiling {
     fn add_window(&mut self, id: WindowId, area: Rect, gap: i32) -> bool {
         match self {
             Self::Niri(strip) => strip.add_window(id),
-            Self::Dwindle(tree) => tree.add_window(id, area, gap),
+            Self::Dwindle(tree) => tree.add_window_in(id, area, gap),
         }
     }
 
@@ -201,10 +201,14 @@ impl Tiling {
         }
     }
 
-    fn layout(&mut self, area: Rect, gap: i32) -> Vec<Placement> {
+    fn layout(&mut self, area: Rect, settings: &LayoutSettings) -> Vec<Placement> {
         match self {
             Self::Niri(strip) => strip.layout(area),
-            Self::Dwindle(tree) => tree.layout(area, gap),
+            Self::Dwindle(tree) => tree.layout_in(
+                area,
+                area.inset(settings.perimeter_gap()),
+                settings.tiled_gap(),
+            ),
         }
     }
 
@@ -215,7 +219,11 @@ impl Tiling {
         };
         let mut next = Self::new(kind, settings);
         for id in self.windows() {
-            next.add_window(id, area, settings.tiled_gap());
+            next.add_window(
+                id,
+                area.inset(settings.perimeter_gap()),
+                settings.tiled_gap(),
+            );
         }
         let focused = self.focused_window();
         if let Some(fullscreen) = self.fullscreen_window() {
@@ -619,7 +627,10 @@ impl World {
                         .is_some_and(|id| self.floating_mode(id) == FloatingMode::Workspace)
                 {
                     let area = self.workspace_area(index);
-                    self.workspaces[index].toggle_floating(area, self.settings.tiled_gap());
+                    self.workspaces[index].toggle_floating(
+                        area.inset(self.settings.perimeter_gap()),
+                        self.settings.tiled_gap(),
+                    );
                 }
             }
             ToggleLayout => {
@@ -646,7 +657,7 @@ impl World {
                 placements.extend(
                     workspace
                         .tiling
-                        .layout(area, self.settings.tiled_gap())
+                        .layout(area, &self.settings)
                         .into_iter()
                         .map(|mut p| {
                             p.visible &= !self.monitors.iter().enumerate().any(|(i, other)| {
@@ -666,7 +677,11 @@ impl World {
             placements.extend(workspace.floating.iter().map(|&id| Placement {
                 id,
                 rect: if self.quake == Some(id) {
-                    quake_rect(area, self.settings.gap, self.quake_height.unwrap_or(0.45))
+                    quake_rect(
+                        area,
+                        self.settings.perimeter_gap(),
+                        self.quake_height.unwrap_or(0.45),
+                    )
                 } else {
                     area
                 },
@@ -759,14 +774,15 @@ impl World {
         let workspace = &mut self.workspaces[index];
         if let Tiling::Dwindle(tree) = &mut workspace.tiling {
             let gap = self.settings.tiled_gap();
+            let tiles = area.inset(self.settings.perimeter_gap());
             return match *command {
                 Focus(direction) => {
-                    let id = tree.navigate(direction, area, gap, false)?;
+                    let id = tree.navigate_in(direction, tiles, gap, false)?;
                     workspace.focused_float = None;
                     Some(id)
                 }
                 Move(direction) if workspace.focused_float.is_none() => {
-                    tree.navigate(direction, area, gap, true)
+                    tree.navigate_in(direction, tiles, gap, true)
                 }
                 Resize(delta) if workspace.focused_float.is_none() => {
                     tree.resize(delta);
@@ -815,7 +831,7 @@ impl World {
             ToggleFullscreen => strip.toggle_fullscreen(),
             Balance => strip.balance(),
             Center => {
-                strip.center_focused(area.inset(strip.settings().gap).w);
+                strip.center_focused(area.inset(strip.settings().perimeter_gap()).w);
             }
             _ => unreachable!("non-strip command"),
         }
@@ -937,7 +953,12 @@ impl World {
 
     fn insert_window(&mut self, index: usize, id: WindowId, floating: bool) -> bool {
         let area = self.workspace_area(index);
-        self.workspaces[index].add_window(id, floating, area, self.settings.tiled_gap())
+        self.workspaces[index].add_window(
+            id,
+            floating,
+            area.inset(self.settings.perimeter_gap()),
+            self.settings.tiled_gap(),
+        )
     }
 
     fn move_window(&mut self, target: usize) -> bool {

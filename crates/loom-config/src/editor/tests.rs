@@ -110,6 +110,29 @@ fn every_edit_is_written_and_mirrored_by_apply_edit() {
         ConfigEdit::Bar(BarToggle::ShowStats, false),
         ConfigEdit::LayoutDefault(LayoutKind::Dwindle),
         ConfigEdit::LayoutGap(0),
+        ConfigEdit::LayoutOuterGap(27),
+        ConfigEdit::BarModuleLayout(crate::BarModules([
+            vec![crate::BarModule::Date],
+            vec![],
+            vec![crate::BarModule::FocusedTitle, crate::BarModule::Cpu],
+        ])),
+        ConfigEdit::BarHiddenMonitors(vec![0, 3]),
+        ConfigEdit::BarHeight(54),
+        ConfigEdit::BarRadius(15),
+        ConfigEdit::BarOpacity(0.7),
+        ConfigEdit::BarBlur(true),
+        ConfigEdit::BarFontSize(14),
+        ConfigEdit::BarIconSize(20),
+        ConfigEdit::WorkspaceLabelMode(crate::WorkspaceLabel::Name),
+        ConfigEdit::BarIcons(false),
+        ConfigEdit::BarMaxIcons(Some(3)),
+        ConfigEdit::BarMaxIcons(None),
+        ConfigEdit::BarClockFormat(crate::ClockFormat::Hour12),
+        ConfigEdit::BarClockSeconds(true),
+        ConfigEdit::BarDateFormat(crate::DateFormat::Iso),
+        ConfigEdit::BorderWidth(5),
+        ConfigEdit::DimStrength(0.4),
+        ConfigEdit::AnimationSpeed(1.75),
         ConfigEdit::AnimationsEnabled(false),
         ConfigEdit::DimEnabled(true),
         ConfigEdit::DoubleTapMs(450),
@@ -265,6 +288,58 @@ fn invalid_edits_are_rejected_and_leave_the_file_untouched() {
         (ConfigEdit::Accent("teal".into()), "invalid color \"teal\""),
         (ConfigEdit::BorderColor("#12".into()), "invalid color"),
         (ConfigEdit::LayoutGap(500), "invalid layout.gap: 500"),
+        (
+            ConfigEdit::LayoutOuterGap(201),
+            "invalid layout.outer_gap: 201 (expected 0..=200)",
+        ),
+        (
+            ConfigEdit::BarModuleLayout(crate::BarModules([
+                vec![crate::BarModule::Clock],
+                vec![],
+                vec![crate::BarModule::Clock],
+            ])),
+            "duplicate module \"clock\" in bar.right",
+        ),
+        (
+            ConfigEdit::BarHiddenMonitors(vec![2, 2]),
+            "duplicate monitor index 2 in bar.hidden_monitors",
+        ),
+        (
+            ConfigEdit::BarHeight(0),
+            "invalid bar.height: 0 (expected 16..=96)",
+        ),
+        (
+            ConfigEdit::BarRadius(33),
+            "invalid bar.radius: 33 (expected 0..=32)",
+        ),
+        (
+            ConfigEdit::BarOpacity(1.5),
+            "invalid bar.background_opacity: 1.5 (expected 0..=1)",
+        ),
+        (
+            ConfigEdit::BarFontSize(7),
+            "invalid bar.font_size: 7 (expected 8..=24)",
+        ),
+        (
+            ConfigEdit::BarIconSize(25),
+            "invalid bar.icon_size: 25 (expected 8..=24)",
+        ),
+        (
+            ConfigEdit::BarMaxIcons(Some(17)),
+            "invalid bar.max_icons: 17 (expected 0..=16)",
+        ),
+        (
+            ConfigEdit::BorderWidth(9),
+            "invalid border.width: 9 (expected 1..=8)",
+        ),
+        (
+            ConfigEdit::DimStrength(2.0),
+            "invalid dim.strength: 2 (expected 0..=1)",
+        ),
+        (
+            ConfigEdit::AnimationSpeed(3.0),
+            "invalid animations.speed: 3 (expected 0.5..=2)",
+        ),
         (ConfigEdit::DoubleTapMs(5), "invalid input.double_tap_ms: 5"),
         (
             ConfigEdit::SetRemap {

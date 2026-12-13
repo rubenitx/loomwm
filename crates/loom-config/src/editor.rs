@@ -11,7 +11,8 @@ use loom_core::{Command, LayoutKind};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::{
-    Binding, Config, Error, Hotkey, RemapKey, TaskbarStyle, default_bindings, normalize_hex_rgb,
+    BarModules, BarZone, Binding, ClockFormat, Config, DateFormat, Error, Hotkey, RemapKey,
+    TaskbarStyle, WorkspaceLabel, default_bindings, normalize_hex_rgb,
 };
 
 /// A boolean setting of the `[bar]` table.
@@ -49,6 +50,24 @@ pub enum ConfigEdit {
     Bar(BarToggle, bool),
     LayoutDefault(LayoutKind),
     LayoutGap(i32),
+    LayoutOuterGap(i32),
+    BarModuleLayout(BarModules),
+    BarHiddenMonitors(Vec<usize>),
+    BarHeight(i32),
+    BarRadius(i32),
+    BarOpacity(f32),
+    BarBlur(bool),
+    BarFontSize(i32),
+    BarIconSize(i32),
+    WorkspaceLabelMode(WorkspaceLabel),
+    BarIcons(bool),
+    BarMaxIcons(Option<usize>),
+    BarClockFormat(ClockFormat),
+    BarClockSeconds(bool),
+    BarDateFormat(DateFormat),
+    BorderWidth(i32),
+    DimStrength(f32),
+    AnimationSpeed(f32),
     AnimationsEnabled(bool),
     DimEnabled(bool),
     DoubleTapMs(u32),
@@ -102,6 +121,28 @@ impl Config {
             },
             LayoutDefault(kind) => self.layout.default_layout = *kind,
             LayoutGap(gap) => self.layout.gap = *gap,
+            LayoutOuterGap(gap) => self.layout.outer_gap = Some(*gap),
+            BarModuleLayout(BarModules([left, center, right])) => {
+                self.bar.left = Some(left.clone());
+                self.bar.center = Some(center.clone());
+                self.bar.right = Some(right.clone());
+            }
+            BarHiddenMonitors(monitors) => self.bar.hidden_monitors.clone_from(monitors),
+            BarHeight(value) => self.bar.height = *value,
+            BarRadius(value) => self.bar.radius = *value,
+            BarOpacity(value) => self.bar.background_opacity = *value,
+            BarBlur(value) => self.bar.blur = *value,
+            BarFontSize(value) => self.bar.font_size = *value,
+            BarIconSize(value) => self.bar.icon_size = *value,
+            WorkspaceLabelMode(value) => self.bar.workspace_label = *value,
+            BarIcons(value) => self.bar.show_app_icons = *value,
+            BarMaxIcons(value) => self.bar.max_icons = *value,
+            BarClockFormat(value) => self.bar.clock_format = *value,
+            BarClockSeconds(value) => self.bar.clock_seconds = *value,
+            BarDateFormat(value) => self.bar.date_format = *value,
+            BorderWidth(value) => self.border.width = *value,
+            DimStrength(value) => self.dim.strength = *value,
+            AnimationSpeed(value) => self.animations.speed = *value,
             AnimationsEnabled(on) => self.animations.enabled = *on,
             DimEnabled(on) => self.dim.enabled = *on,
             DoubleTapMs(ms) => self.input.double_tap_ms = *ms,
@@ -252,6 +293,68 @@ fn apply(doc: &mut DocumentMut, edit: &ConfigEdit) -> Result<(), Error> {
             }
             set(table(root, "layout")?, "gap", i64::from(*gap).into());
         }
+        LayoutOuterGap(gap) => set(table(root, "layout")?, "outer_gap", i64::from(*gap).into()),
+        BarModuleLayout(modules) => {
+            let bar = table(root, "bar")?;
+            for zone in BarZone::ALL {
+                let array: toml_edit::Array = modules
+                    .zone(zone)
+                    .iter()
+                    .map(|module| module.as_str())
+                    .collect();
+                set(bar, zone.key(), Value::Array(array));
+            }
+        }
+        BarHiddenMonitors(monitors) => {
+            let array: toml_edit::Array = monitors
+                .iter()
+                .map(|&index| {
+                    i64::try_from(index)
+                        .map_err(|_| Error(format!("invalid bar.hidden_monitors index: {index}")))
+                })
+                .collect::<Result<_, _>>()?;
+            set(table(root, "bar")?, "hidden_monitors", Value::Array(array));
+        }
+        BarHeight(value) => set(table(root, "bar")?, "height", i64::from(*value).into()),
+        BarRadius(value) => set(table(root, "bar")?, "radius", i64::from(*value).into()),
+        BarOpacity(value) => set(
+            table(root, "bar")?,
+            "background_opacity",
+            f64::from(*value).into(),
+        ),
+        BarBlur(value) => set(table(root, "bar")?, "blur", (*value).into()),
+        BarFontSize(value) => set(table(root, "bar")?, "font_size", i64::from(*value).into()),
+        BarIconSize(value) => set(table(root, "bar")?, "icon_size", i64::from(*value).into()),
+        WorkspaceLabelMode(value) => set(
+            table(root, "bar")?,
+            "workspace_label",
+            value.as_str().into(),
+        ),
+        BarIcons(value) => set(table(root, "bar")?, "show_app_icons", (*value).into()),
+        BarMaxIcons(value) => {
+            let bar = table(root, "bar")?;
+            if let Some(value) = value {
+                set(
+                    bar,
+                    "max_icons",
+                    i64::try_from(*value)
+                        .map_err(|_| Error(format!("invalid bar.max_icons: {value}")))?
+                        .into(),
+                );
+            } else {
+                bar.remove("max_icons");
+            }
+        }
+        BarClockFormat(value) => set(table(root, "bar")?, "clock_format", value.as_str().into()),
+        BarClockSeconds(value) => set(table(root, "bar")?, "clock_seconds", (*value).into()),
+        BarDateFormat(value) => set(table(root, "bar")?, "date_format", value.as_str().into()),
+        BorderWidth(value) => set(table(root, "border")?, "width", i64::from(*value).into()),
+        DimStrength(value) => set(table(root, "dim")?, "strength", f64::from(*value).into()),
+        AnimationSpeed(value) => set(
+            table(root, "animations")?,
+            "speed",
+            f64::from(*value).into(),
+        ),
         AnimationsEnabled(on) => set(table(root, "animations")?, "enabled", (*on).into()),
         DimEnabled(on) => set(table(root, "dim")?, "enabled", (*on).into()),
         DoubleTapMs(ms) => set(

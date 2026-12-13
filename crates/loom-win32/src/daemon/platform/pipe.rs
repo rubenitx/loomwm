@@ -95,7 +95,9 @@ pub(super) fn stop(stopping: &AtomicBool) {
     if !stopping.swap(true, Ordering::AcqRel) {
         // Wake ConnectNamedPipe. A client can connect even before the listener
         // enters that call, so there is no stop/check-to-wait gap.
-        let _ = OpenOptions::new().read(true).write(true).open(PIPE_PATH);
+        super::shutdown_phase("IPC listener wake", || {
+            let _ = OpenOptions::new().read(true).write(true).open(PIPE_PATH);
+        });
     }
 }
 

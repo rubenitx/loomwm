@@ -36,6 +36,11 @@ pub(super) fn timing(config: &AnimationsConfig, ms: u64) -> Duration {
     duration(enabled, enabled && system_allows_motion(), config.speed, ms)
 }
 
+pub(super) fn quit_timing(config: &AnimationsConfig) -> Duration {
+    let enabled = config.enabled && config.duration_ms != 0;
+    crate::ui::motion::quit_duration(enabled, enabled && system_allows_motion(), config.speed)
+}
+
 /// How long the exit of a panel lasts, at most, before its window is removed regardless of frames.
 pub(super) const CLOSE_DEADLINE: Duration = Duration::from_millis(400);
 

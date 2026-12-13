@@ -2,6 +2,7 @@ use std::{
     cell::Cell,
     collections::HashSet,
     sync::{Arc, Mutex, OnceLock},
+    time::Instant,
 };
 
 use loom_core::{MonitorId, Rect, WindowId};
@@ -87,8 +88,15 @@ fn shell(message: u32, data: &mut APPBARDATA) -> bool {
     let requested = data.rc;
     let callback = data.uCallbackMessage;
     log::debug!("appbar {name} hwnd={hwnd:?} callback={callback:#x} requested={requested:?}");
+    let removing = (message == ABM_REMOVE).then(Instant::now);
     // SAFETY: data is a sized, initialized, writable shell request with an opaque HWND.
     let result = unsafe { SHAppBarMessage(message, data) };
+    if let Some(start) = removing {
+        log::info!(
+            "appbar unregister: hwnd={hwnd:?} elapsed_ms={} result={result:#x}",
+            start.elapsed().as_millis()
+        );
+    }
     let returned = data.rc;
     log::debug!(
         "appbar {name} hwnd={hwnd:?} requested={requested:?} returned={returned:?} result={result:#x}"

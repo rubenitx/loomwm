@@ -1,4 +1,7 @@
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    time::Duration,
+};
 
 use loom_config::{Hotkey, Key, RuleMatch};
 use loom_core::{MonitorSnapshot, Rect, WindowId};
@@ -72,6 +75,38 @@ fn ring_motion_only_wakes_once_per_frame_and_discards_old_targets() {
     motion.track(None);
     assert!(!motion.pending());
     assert!(!motion.claim_wake(b));
+}
+
+const FOCUS_ECHO_MS: u32 = 1_000;
+
+#[derive(Default)]
+pub(super) struct FocusRequests(VecDeque<(WindowId, u32)>);
+
+impl FocusRequests {
+    pub fn record(&mut self, id: WindowId, tick: u32) {
+        while self
+            .0
+            .front()
+            .is_some_and(|&(_, old)| tick.wrapping_sub(old) >= FOCUS_ECHO_MS)
+        {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, tick));
+    }
+
+    pub fn superseded(&self, id: WindowId, event_tick: u32, now: u32) -> bool {
+        let Some(&(latest_id, latest_tick)) = self.0.back() else {
+            return false;
+        };
+        // Use the time Windows generated the event, not when it delivered it. A fresh
+        // click on a prior target (even in the same tick as the new request) still wins.
+        latest_id != id
+            && now.wrapping_sub(latest_tick) < FOCUS_ECHO_MS
+            && (1..FOCUS_ECHO_MS).contains(&latest_tick.wrapping_sub(event_tick))
+            && self.0.iter().any(|&(requested, tick)| {
+                requested == id && event_tick.wrapping_sub(tick) < FOCUS_ECHO_MS
+            })
+    }
 }
 
 #[derive(Default)]
@@ -401,6 +436,35 @@ mod tests {
             ..rules
         };
         assert_eq!(choose(9, 2, &ignored), Adoption::Ignore);
+    }
+
+    #[test]
+    fn delayed_echo_cannot_undo_a_newer_focus_request_but_a_new_click_can() {
+        let [left, right, other] = [132340, 2230452, 67336].map(WindowId);
+        let mut requests = FocusRequests::default();
+        requests.record(left, 1_000);
+        assert!(!requests.superseded(left, 1_010, 1_020));
+        requests.record(right, 1_600);
+        assert!(requests.superseded(left, 1_010, 1_625));
+        assert!(!requests.superseded(right, 1_610, 1_625));
+        assert!(!requests.superseded(other, 1_550, 1_625));
+        assert!(!requests.superseded(left, 1_625, 1_630));
+        assert!(!requests.superseded(left, 999, 1_625));
+        assert!(!requests.superseded(left, 1_010, 2_600));
+    }
+
+    #[test]
+    fn delayed_echo_detection_handles_win32_tick_wrap_and_repeated_targets() {
+        let [a, b, c] = [1, 2, 3].map(WindowId);
+        let mut requests = FocusRequests::default();
+        requests.record(a, u32::MAX - 300);
+        requests.record(b, u32::MAX - 100);
+        requests.record(c, 50);
+        assert!(requests.superseded(a, u32::MAX - 250, 75));
+        assert!(requests.superseded(b, 5, 75));
+        requests.record(a, 100);
+        assert!(!requests.superseded(a, u32::MAX - 250, 125));
+        assert!(!requests.superseded(b, 100, 125));
     }
 
     #[test]

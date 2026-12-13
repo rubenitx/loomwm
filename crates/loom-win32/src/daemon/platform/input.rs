@@ -152,13 +152,15 @@ impl Drop for InputLayer {
     fn drop(&mut self) {
         self.request_stop();
         if let Some(thread) = self.thread.take() {
-            join_until(
-                thread,
-                Instant::now() + Duration::from_millis(250),
-                "input hook",
-            );
-            // Fallback if the hook thread failed to reach its normal release path.
-            release_held_after_panic();
+            super::shutdown_phase("input hook join and key release", || {
+                join_until(
+                    thread,
+                    Instant::now() + Duration::from_millis(250),
+                    "input hook",
+                );
+                // Fallback if the hook thread failed to reach its normal release path.
+                release_held_after_panic();
+            });
         }
     }
 }

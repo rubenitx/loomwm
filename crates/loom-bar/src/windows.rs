@@ -18,7 +18,7 @@ mod whatsnew;
 mod workspace_motion;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, hash_map::Entry},
     future::{Future, poll_fn},
     rc::Rc,
@@ -689,15 +689,22 @@ pub(super) fn run(
     });
     let follow_config = config_path.is_some();
     let _dpi = PerMonitorDpi::enter();
+    let shutdown_started = Rc::new(Cell::new(None::<Instant>));
+    let ui_shutdown_started = Rc::clone(&shutdown_started);
     gpui_platform::application()
         .with_assets(crate::ui::icons::IconAssets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             cx.on_app_quit(move |_| {
+                let phase = Instant::now();
                 appbar::shutdown();
                 if let Some(notify) = on_quit.take() {
                     notify();
                 }
+                log::info!(
+                    "shutdown: GPUI quit callback {} ms",
+                    phase.elapsed().as_millis()
+                );
                 std::future::ready(())
             })
             .detach();
@@ -913,35 +920,57 @@ pub(super) fn run(
                         Err(_) => break,
                     }
                 }
-                let exit = cx.update(|cx| {
-                    let duration = motion::timing(&cx.global::<UiMotion>().config, 250);
-                    if !duration.is_zero() && !cx.windows().is_empty() {
-                        cx.global_mut::<UiMotion>().quit = Some(Flight {
-                            start: Instant::now(),
-                            duration,
-                        });
-                        for handle in cx.windows() {
+                let start = Instant::now();
+                ui_shutdown_started.set(Some(start));
+                let (had_windows, exit) = cx.update(|cx| {
+                    let windows = cx.windows();
+                    if windows.is_empty() {
+                        return (false, Duration::ZERO);
+                    }
+                    let duration = motion::quit_timing(&cx.global::<UiMotion>().config);
+                    if !duration.is_zero() {
+                        cx.global_mut::<UiMotion>().quit = Some(Flight { start, duration });
+                        for handle in windows {
                             let _ = handle.update(cx, |_, window, _| window.refresh());
                         }
-                        duration
-                    } else {
-                        Duration::ZERO
                     }
+                    (true, duration)
                 });
-                if !exit.is_zero() {
-                    timer.timer(exit).await;
+                let remaining = exit.saturating_sub(start.elapsed());
+                if !remaining.is_zero() {
+                    timer.timer(remaining).await;
                 }
+                log::info!("shutdown: UI fade {} ms", start.elapsed().as_millis());
+
+                let phase = Instant::now();
                 bars.close(cx);
                 cx.update(|cx| {
                     for handle in cx.windows() {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
                 });
+                log::info!(
+                    "shutdown: UI window removal {} ms",
+                    phase.elapsed().as_millis()
+                );
                 // Keep pumping native messages so GPUI's deferred HWND destruction runs
                 // on the owning thread before ending its message loop.
-                timer.timer(Duration::from_millis(40)).await;
+                if had_windows {
+                    let phase = Instant::now();
+                    timer.timer(Duration::from_millis(40)).await;
+                    log::info!(
+                        "shutdown: deferred HWND destruction grace {} ms",
+                        phase.elapsed().as_millis()
+                    );
+                }
                 cx.update(|cx| cx.quit());
             })
             .detach();
         });
+    if let Some(start) = shutdown_started.get() {
+        log::info!(
+            "shutdown: UI loop and teardown {} ms total",
+            start.elapsed().as_millis()
+        );
+    }
 }

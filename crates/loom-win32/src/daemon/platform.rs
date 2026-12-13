@@ -28,7 +28,10 @@ use ::windows::Win32::{
     Foundation::{
         CloseHandle, HANDLE, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
     },
-    System::Threading::{CreateMutexW, GetCurrentThreadId, ReleaseMutex, WaitForSingleObject},
+    System::{
+        SystemInformation::GetTickCount,
+        Threading::{CreateMutexW, GetCurrentThreadId, ReleaseMutex, WaitForSingleObject},
+    },
     UI::WindowsAndMessaging::{
         DispatchMessageW, GetMessageW, KillTimer, MSG, PM_NOREMOVE, PeekMessageW,
         PostThreadMessageW, SetTimer, TranslateMessage, WM_APP, WM_HOTKEY, WM_TIMER,
@@ -44,7 +47,10 @@ use loom_insights::{Focus, Insights};
 
 use super::{
     Update, WindowMeta,
-    decisions::{Adoption, FocusHistory, QuakeLaunch, border_color, dim_target, window_adoption},
+    decisions::{
+        Adoption, FocusHistory, FocusRequests, QuakeLaunch, border_color, dim_target,
+        window_adoption,
+    },
     shutdown::Completion,
 };
 use crate::{Error, Result};
@@ -177,10 +183,11 @@ impl Channels {
     fn close_updates(&self, restored: bool) {
         let mut updates = lock(&self.updates);
         updates.closed = true;
-        updates.listeners.clear();
         if restored {
+            // Make restoration observable before the disconnect can trigger GPUI's quit callback.
             updates.restoration.complete();
         }
+        updates.listeners.clear();
     }
 }
 
@@ -194,12 +201,18 @@ impl Drop for Channels {
 // Runs on the WM thread, before destructors that wait for other threads.
 struct RestoreOnExit<'a>(&'a Channels);
 
+fn shutdown_phase(phase: &str, action: impl FnOnce()) {
+    let started = Instant::now();
+    action();
+    log::info!("shutdown: {phase} {} ms", started.elapsed().as_millis());
+}
+
 impl Drop for RestoreOnExit<'_> {
     fn drop(&mut self) {
         pipe::stop(&self.0.ipc_stopping);
         lock(&self.0.inbox).take();
-        windows::restore_all();
-        self.0.close_updates(true);
+        shutdown_phase("managed window restoration", windows::restore_all);
+        shutdown_phase("update stream close", || self.0.close_updates(true));
     }
 }
 
@@ -307,16 +320,16 @@ fn run(
     channels: Channels,
     ready: mpsc::SyncSender<u32>,
 ) -> Result<()> {
-    let _instance = Instance::acquire()?;
+    let instance = Instance::acquire()?;
     let mut message = MSG::default();
     // SAFETY: PeekMessageW creates the thread queue and can write one message into the buffer.
     let thread_id = unsafe {
         let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
         GetCurrentThreadId()
     };
-    let _window = events::NotificationWindow::create()?;
-    let _console = events::ConsoleHandler::install(thread_id)?;
-    let _hooks = events::Hooks::install()?;
+    let window = events::NotificationWindow::create()?;
+    let console = events::ConsoleHandler::install(thread_id)?;
+    let hooks = events::Hooks::install()?;
     let commands = Sender {
         thread_id,
         inbox: Arc::clone(&channels.inbox),
@@ -324,12 +337,10 @@ fn run(
     let mut state = State::new(config, reload_path, no_bar, insights, move |command| {
         let _ = commands.post(Request::Command(command));
     })?;
-    // Declare the pipe before the restore guard so even error and panic paths
-    // restore windows and notify the UI before waiting on pipe/input teardown.
-    let _pipe;
-    let _restore = RestoreOnExit(&channels);
-    // Declared after the restore guard: the final write happens before windows are restored.
-    let _flusher = state
+    // On unwind, flush and restore before waiting on IPC/input teardown.
+    let pipe;
+    let restore = RestoreOnExit(&channels);
+    let flusher = state
         .insights
         .as_ref()
         .map(|insights| insights.start_flusher(loom_insights::store::FLUSH_EVERY));
@@ -338,7 +349,7 @@ fn run(
     state.sync_foreground();
     state.refresh(None, &channels);
     animation_timer.sync();
-    _pipe = pipe::Server::start(
+    pipe = pipe::Server::start(
         Sender {
             thread_id,
             inbox: Arc::clone(&channels.inbox),
@@ -353,14 +364,14 @@ fn run(
         .map_err(|_| os_error("startup caller disconnected"))?;
 
     let mut event_batch = std::collections::VecDeque::new();
-    loop {
+    let command_quit = 'messages: loop {
         // SAFETY: the buffer receives one message and is only read after GetMessageW succeeds.
         let status = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
         if status == -1 {
             return Err(os_error(::windows::core::Error::from_thread().to_string()));
         }
         if status == 0 || events::ending_session() {
-            break;
+            break false;
         }
         match message.message {
             WAKE_REQUESTS if message.hwnd.is_invalid() => {
@@ -369,14 +380,16 @@ fn run(
                     .map(std::mem::take)
                     .unwrap_or_default();
                 for request in requests {
-                    if events::ending_session() || state.request(request, &channels) {
-                        state.input.request_stop();
-                        return Ok(());
+                    if events::ending_session() {
+                        break 'messages false;
+                    }
+                    if state.request(request, &channels) {
+                        break 'messages true;
                     }
                 }
             }
             WAKE_EVENTS if message.hwnd.is_invalid() => {
-                let mut foreground_changed = false;
+                let mut foreground = None;
                 let mut refresh = false;
                 events::take(&mut event_batch);
                 for event in event_batch.drain(..) {
@@ -400,15 +413,24 @@ fn run(
                         Event::Inspect(id) | Event::Title(id) => state.inspect(id),
                         Event::Destroy(id) => state.remove(id, false),
                         Event::Minimize(id) => state.suspend(id),
-                        Event::Foreground(id) => {
+                        Event::Foreground(id, tick) => {
+                            // SAFETY: GetTickCount takes no arguments and shares the WinEvent time base.
+                            if state
+                                .focus_requests
+                                .superseded(id, tick, unsafe { GetTickCount() })
+                            {
+                                continue;
+                            }
                             state.focus_history.focus(id);
-                            foreground_changed = true;
+                            foreground = Some(id);
                         }
                     }
                     refresh = true;
                 }
-                if foreground_changed {
-                    state.sync_foreground();
+                if let Some(id) = foreground
+                    && id == windows::id(focus::foreground())
+                {
+                    state.sync_focus(id);
                 }
                 if refresh {
                     state.refresh(None, &channels);
@@ -428,7 +450,7 @@ fn run(
                 if let Some(command) = state.hotkeys.command(message.wParam.0 as i32)
                     && state.request(Request::Command(command), &channels)
                 {
-                    break;
+                    break true;
                 }
             }
             _ => {
@@ -440,10 +462,30 @@ fn run(
             }
         }
         animation_timer.sync();
-    }
+    };
+    let started = Instant::now();
+    log::info!("shutdown: WM message loop stopped");
     pipe::stop(&channels.ipc_stopping);
-    state.input.request_stop();
-    log::info!("window manager stopped");
+    shutdown_phase("input stop request", || state.input.request_stop());
+    animation_timer.stop();
+    if command_quit {
+        // Let the UI fade and close while Insights flushes. Explicit quit still joins the daemon.
+        drop(restore);
+        shutdown_phase("Insights final flush", || drop(flusher));
+    } else {
+        // Console close may terminate the process as soon as restoration finishes.
+        shutdown_phase("Insights final flush", || drop(flusher));
+        drop(restore);
+    }
+    shutdown_phase("IPC teardown", || drop(pipe));
+    shutdown_phase("taskbar restore", || state.taskbar.restore());
+    shutdown_phase("WM state and native hooks", || {
+        drop((state, hooks, console, window, instance))
+    });
+    log::info!(
+        "shutdown: WM teardown {} ms total",
+        started.elapsed().as_millis()
+    );
     Ok(())
 }
 
@@ -528,6 +570,7 @@ struct State {
     capturing_keys: bool,
     switcher_requests: [u64; 2],
     focus_history: FocusHistory,
+    focus_requests: FocusRequests,
     overlay_visible: bool,
     pending_quake: Option<PendingQuake>,
     quake_focus: Option<WindowId>,
@@ -570,6 +613,7 @@ impl State {
             capturing_keys: false,
             switcher_requests: [0; 2],
             focus_history: FocusHistory::default(),
+            focus_requests: FocusRequests::default(),
             overlay_visible: false,
             pending_quake: None,
             quake_focus: None,
@@ -884,7 +928,10 @@ impl State {
     }
 
     fn sync_foreground(&mut self) {
-        let id = windows::id(focus::foreground());
+        self.sync_focus(windows::id(focus::foreground()));
+    }
+
+    fn sync_focus(&mut self, id: WindowId) {
         if !self.metadata.contains_key(&id) {
             self.inspect(id);
         }
@@ -901,8 +948,8 @@ impl State {
                 }
                 let effects = self.world.execute(&command);
                 if effects.quit {
+                    log::info!("shutdown: quit requested");
                     pipe::stop(&channels.ipc_stopping);
-                    self.input.request_stop();
                     return true;
                 }
                 if let Some(id) = effects.close {
@@ -1066,10 +1113,12 @@ impl State {
             .take()
             .filter(|&id| self.world.on_focus(id));
         let target = adopted.or(target);
-        if let Some(id) = target
-            && self.world.floating_mode(id) != FloatingMode::Workspace
-        {
-            windows::restore_minimized(id);
+        if let Some(id) = target {
+            // SAFETY: GetTickCount takes no arguments.
+            self.focus_requests.record(id, unsafe { GetTickCount() });
+            if self.world.floating_mode(id) != FloatingMode::Workspace {
+                windows::restore_minimized(id);
+            }
         }
         let pass = windows::PlacementPass {
             screen: monitors::screen(),

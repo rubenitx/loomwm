@@ -9,7 +9,10 @@ authors.workspace = true
 
 [dependencies]
 loom-win32.workspace = true
+loom-logi = { path = "../loom-logi" }
 serde_json.workspace = true
+sha2 = "0.11"
+getrandom = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Pipes"] }

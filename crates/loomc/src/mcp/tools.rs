@@ -9,7 +9,7 @@ use loom_win32::protocol::{
 };
 use serde_json::{Value, json};
 
-use super::{ReloadPhase, store};
+use super::{Mode, ReloadPhase, logitech, store};
 
 const SECTIONS: &[&str] = &[
     "layout",
@@ -152,6 +152,7 @@ pub(super) fn definitions() -> Vec<Value> {
         &["undo_token"],
         true,
     );
+    list.extend(logitech::definitions());
     list
 }
 
@@ -198,9 +199,22 @@ pub(super) fn call(
     name: &str,
     args: &Value,
     path: Option<&Path>,
+    mode: Mode,
+    logitech: &mut logitech::Session,
     state: &mut impl FnMut() -> Result<Value, String>,
     reload: &mut impl FnMut(&Path, ReloadPhase) -> Result<(), String>,
 ) -> Result<Value, String> {
+    if logitech::handles(name) {
+        return logitech.call(name, args, mode);
+    }
+    let mut args = args.clone();
+    let expected_token = if mode == Mode::Approval {
+        args.as_object_mut()
+            .and_then(|object| object.remove("plan_token"))
+    } else {
+        None
+    };
+    let args = &args;
     validate(name, args)?;
     match name {
         "get_state" => return state(),
@@ -208,9 +222,24 @@ pub(super) fn call(
         _ => {}
     }
     let path = path.ok_or("loomwm config path is unavailable (APPDATA is not set)")?;
-    let dry_run = args["dry_run"].as_bool().unwrap_or(true);
+    let dry_run = mode == Mode::PreviewOnly || args["dry_run"].as_bool().unwrap_or(true);
+    let expected_token = if mode == Mode::Approval && !dry_run {
+        Some(
+            expected_token
+                .as_ref()
+                .and_then(Value::as_str)
+                .ok_or("an approved plan_token is required")?,
+        )
+    } else {
+        None
+    };
+    let policy = store::Policy {
+        dry_run,
+        include_token: mode != Mode::External,
+        expected_token,
+    };
     if name == "undo_last_change" {
-        return store::undo(path, text(args, "undo_token")?, dry_run, reload);
+        return store::undo(path, text(args, "undo_token")?, policy, reload);
     }
     let before = store::read(path)?;
     if name == "get_config" {
@@ -349,7 +378,7 @@ pub(super) fn call(
         }
         _ => return Err(format!("unknown tool: {name}")),
     };
-    store::edit(path, &before, &edit, dry_run, reload)
+    store::edit(path, &before, &edit, policy, reload)
 }
 
 fn text<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {

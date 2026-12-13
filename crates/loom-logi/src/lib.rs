@@ -147,11 +147,20 @@ pub struct Plan {
     original: Value,
     replacement: Value,
     diff: String,
+    reverse_diff: String,
 }
 
 impl Plan {
     pub fn diff(&self) -> &str {
         &self.diff
+    }
+
+    /// Invert an applied plan. Applying the reverse refuses if the target has changed
+    /// and preserves intervening edits to other assignments.
+    pub fn reverse(mut self) -> Self {
+        std::mem::swap(&mut self.original, &mut self.replacement);
+        std::mem::swap(&mut self.diff, &mut self.reverse_diff);
+        self
     }
 }
 

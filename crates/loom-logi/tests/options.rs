@@ -159,6 +159,62 @@ fn preview_apply_undo_and_reject_a_stale_plan() {
 }
 
 #[test]
+fn reverse_assignment_preserves_other_assignments_and_refuses_a_stale_target() {
+    let fixture = Fixture::new(|_| {});
+    let settings = fixture.settings();
+    let before = settings.devices().unwrap();
+    let mouse = before.iter().find(|d| d.id == MOUSE).unwrap();
+    let back = &mouse
+        .controls
+        .iter()
+        .find(|c| c.id.slot.ends_with("_c83"))
+        .unwrap()
+        .id;
+    let forward = &mouse
+        .controls
+        .iter()
+        .find(|c| c.id.slot.ends_with("_c86"))
+        .unwrap()
+        .id;
+    let plan = settings
+        .plan_change(MOUSE, back, Action::System(SystemAction::Copy))
+        .unwrap();
+    settings.apply(&plan).unwrap();
+    let reverse = plan.reverse();
+    let other = settings
+        .plan_change(MOUSE, forward, Action::System(SystemAction::Paste))
+        .unwrap();
+    settings.apply(&other).unwrap();
+    assert_eq!(
+        reverse.diff(),
+        format!(
+            "MX Master 3S / {} / {}: Copy -> Back",
+            back.profile, back.slot
+        )
+    );
+    settings.apply(&reverse).unwrap();
+
+    let mut expected = before.clone();
+    expected
+        .iter_mut()
+        .find(|d| d.id == MOUSE)
+        .unwrap()
+        .controls
+        .iter_mut()
+        .find(|c| c.id == *forward)
+        .unwrap()
+        .assignment = "Paste".into();
+    assert_eq!(settings.devices().unwrap(), expected);
+    let unchanged = std::fs::read(fixture.db()).unwrap();
+    assert!(matches!(settings.apply(&reverse), Err(Error::StalePlan)));
+    assert_eq!(std::fs::read(fixture.db()).unwrap(), unchanged);
+    assert_eq!(
+        *fixture.agent.events.borrow(),
+        ["stop", "start", "stop", "start", "stop", "start"]
+    );
+}
+
+#[test]
 fn app_and_schema_refusals_do_not_stop_the_agent_or_write() {
     let fixture = Fixture::new(|_| {});
     let settings = fixture.settings();

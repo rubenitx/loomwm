@@ -6,6 +6,7 @@ use std::{
 
 use loom_win32::protocol::config::{Config, ConfigEdit, ConfigEditor};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::ReloadPhase;
 
@@ -15,6 +16,12 @@ const SUFFIX: &str = ".bak.json";
 
 type Reload<'a> = dyn FnMut(&Path, ReloadPhase) -> Result<(), String> + 'a;
 
+pub(super) struct Policy<'a> {
+    pub dry_run: bool,
+    pub include_token: bool,
+    pub expected_token: Option<&'a str>,
+}
+
 pub(super) fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| error.to_string())
 }
@@ -23,18 +30,18 @@ pub(super) fn edit(
     path: &Path,
     before: &str,
     edit: &ConfigEdit,
-    dry_run: bool,
+    policy: Policy<'_>,
     reload: &mut Reload<'_>,
 ) -> Result<Value, String> {
     let mut editor = ConfigEditor::parse(before).map_err(|e| e.to_string())?;
     editor.apply(edit).map_err(|e| e.to_string())?;
-    commit(path, before, editor, dry_run, None, reload)
+    commit(path, before, editor, policy, None, reload)
 }
 
 pub(super) fn undo(
     path: &Path,
     token: &str,
-    dry_run: bool,
+    policy: Policy<'_>,
     reload: &mut Reload<'_>,
 ) -> Result<Value, String> {
     let backups = backups(path)?;
@@ -49,7 +56,7 @@ pub(super) fn undo(
     }
     old.parse::<Config>().map_err(|e| e.to_string())?;
     let editor = ConfigEditor::parse(old).map_err(|e| e.to_string())?;
-    commit(path, &current, editor, dry_run, Some(latest), reload)
+    commit(path, &current, editor, policy, Some(latest), reload)
 }
 
 fn backup_name(token: &str) -> String {
@@ -101,14 +108,38 @@ fn commit(
     path: &Path,
     before: &str,
     editor: ConfigEditor,
-    dry_run: bool,
+    policy: Policy<'_>,
     undo_token: Option<&str>,
     reload: &mut Reload<'_>,
 ) -> Result<Value, String> {
     let after = editor.text();
     let diff = diff(before, &after);
-    if dry_run || before == after {
-        return Ok(json!({"dry_run": dry_run, "applied": false, "diff": diff}));
+    let token = if policy.include_token || policy.expected_token.is_some() {
+        let mut digest = Sha256::new();
+        digest.update((before.len() as u64).to_le_bytes());
+        digest.update(before);
+        digest.update(&after);
+        use std::fmt::Write as _;
+        let mut token = String::with_capacity(64);
+        for byte in digest.finalize() {
+            let _ = write!(token, "{byte:02x}");
+        }
+        Some(token)
+    } else {
+        None
+    };
+    if policy
+        .expected_token
+        .is_some_and(|expected| Some(expected) != token.as_deref())
+    {
+        return Err("config changed since this plan; make a new preview".into());
+    }
+    if policy.dry_run || before == after {
+        let mut preview = json!({"dry_run": policy.dry_run, "applied": false, "diff": diff});
+        if policy.include_token && before != after {
+            preview["plan_token"] = json!(token);
+        }
+        return Ok(preview);
     }
     reload(path, ReloadPhase::Check)?;
     let _lock = WriteLock::acquire(path)?;

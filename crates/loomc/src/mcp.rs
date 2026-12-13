@@ -1,5 +1,6 @@
 //! Line-delimited JSON-RPC for the local MCP stdio transport.
 
+mod logitech;
 mod store;
 mod tools;
 
@@ -19,15 +20,24 @@ pub enum ReloadPhase {
     Reload,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    External,
+    PreviewOnly,
+    Approval,
+}
+
 /// Serve one MCP client until EOF. Only protocol messages are written to `output`.
 pub fn serve(
     mut input: impl BufRead,
     output: &mut impl Write,
     path: Option<&Path>,
+    mode: Mode,
     mut state: impl FnMut() -> Result<Value, String>,
     mut reload: impl FnMut(&Path, ReloadPhase) -> Result<(), String>,
 ) -> io::Result<()> {
     let mut line = Vec::new();
+    let mut logitech = logitech::Session::default();
     loop {
         line.clear();
         if input
@@ -43,7 +53,9 @@ pub fn serve(
             Some(rpc_error(Value::Null, -32700, "Request line too long"))
         } else {
             match serde_json::from_slice::<Value>(&line) {
-                Ok(request) => dispatch(request, path, &mut state, &mut reload),
+                Ok(request) => {
+                    dispatch(request, path, mode, &mut logitech, &mut state, &mut reload)
+                }
                 Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
             }
         };
@@ -58,6 +70,8 @@ pub fn serve(
 fn dispatch(
     request: Value,
     path: Option<&Path>,
+    mode: Mode,
+    logitech: &mut logitech::Session,
     state: &mut impl FnMut() -> Result<Value, String>,
     reload: &mut impl FnMut(&Path, ReloadPhase) -> Result<(), String>,
 ) -> Option<Value> {
@@ -87,7 +101,11 @@ fn dispatch(
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "loomwm", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Preview every change, show the diff to the user, and only then call the same tool with dry_run:false after approval. Keep the undo_token."
+                "instructions": if mode == Mode::PreviewOnly {
+                    "This server can only preview changes. Show the proposed diff; Settings applies or undoes after approval."
+                } else {
+                    "Preview every change, show the diff to the user, and only then apply after approval. Keep the undo_token."
+                }
             })
         }
         "ping" => json!({}),
@@ -98,10 +116,11 @@ fn dispatch(
             };
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
-            let (body, is_error) = match tools::call(name, args, path, state, reload) {
-                Ok(value) => (value.to_string(), false),
-                Err(error) => (error, true),
-            };
+            let (body, is_error) =
+                match tools::call(name, args, path, mode, logitech, state, reload) {
+                    Ok(value) => (value.to_string(), false),
+                    Err(error) => (error, true),
+                };
             json!({"isError": is_error, "content": [{"type": "text", "text": body}]})
         }
         _ => return Some(rpc_error(id, -32601, "Method not found")),

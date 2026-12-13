@@ -16,28 +16,31 @@ fn main() -> std::process::ExitCode {
 #[cfg(windows)]
 fn mcp(args: &[String]) -> std::process::ExitCode {
     use loom_win32::protocol::config::Config;
-    use loomc::mcp::ReloadPhase;
+    use loomc::mcp::{Mode, ReloadPhase};
     use std::{io, process::ExitCode};
 
-    match args {
+    let mode = match args {
         [flag] if flag == "--help" => {
             println!(
-                "Usage: loomc mcp\nServe loomwm settings on MCP stdio (JSON-RPC, one message per line)."
+                "Usage: loomc mcp [--preview-only]\nServe loomwm settings on MCP stdio (JSON-RPC, one message per line). Preview-only sessions cannot apply or undo changes."
             );
             return ExitCode::SUCCESS;
         }
-        [] => {}
+        [] => Mode::External,
+        [flag] if flag == "--preview-only" => Mode::PreviewOnly,
+        [flag] if flag == "--settings-approval" => Mode::Approval,
         _ => {
-            eprintln!("Usage: loomc mcp");
+            eprintln!("Usage: loomc mcp [--preview-only]");
             return ExitCode::from(2);
         }
-    }
+    };
 
     let path = Config::default_path();
     let result = loomc::mcp::serve(
         io::stdin().lock(),
         &mut io::stdout().lock(),
         path.as_deref(),
+        mode,
         || serde_json::from_slice(&daemon_command("state")?).map_err(|error| error.to_string()),
         |path, phase| match phase {
             ReloadPhase::Check => check_config_path(path),

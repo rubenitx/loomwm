@@ -5,7 +5,7 @@
 - `loomc focus left` sends a command and prints nothing on success.
 - `loomc state` prints a pretty-printed JSON state response.
 - `loomc subscribe` prints the current state and then one JSON line per change.
-- `loomc mcp` serves the loomwm configuration tools over MCP stdio.
+- `loomc mcp [--preview-only]` serves the loomwm and Logitech tools over MCP stdio.
 - `loomc --help` prints usage; `loomc --version` prints the client version.
 
 Exit codes: **0** success, **1** daemon or I/O error, **2** incorrect usage,
@@ -47,6 +47,17 @@ local stdio transport. The server exposes settings, not general file or shell ac
 - `list_mouse_buttons`, `set_mouse_button`: inspect or remap side buttons, middle
   click and horizontal tilt on any mouse. Example: `{"button":"x1","key":"ctrl+tab"}`.
 - `undo_last_change`: preview or undo the latest write using its `undo_token`.
+- `list_logitech_devices`: list known Logi Options+ devices and assignable controls.
+- `plan_logitech_change`: preview an assignment using the device ID, profile,
+  slot and optional gesture arm. Omit `arm` for buttons without a gesture arm.
+- `apply_logitech_change`: use the returned `plan_token` in the same MCP session;
+  set `dry_run: false` only after approval. A successful write makes a backup and
+  restarts Options+. `undo_logitech_change` uses that session's `undo_token` to
+  reverse the affected assignment only, and refuses if it has changed since apply.
+
+`loomc mcp --preview-only` forces all write and undo requests to remain previews,
+even with `dry_run: false`. Settings' Assistant uses this mode for model requests
+and independently builds the preview it shows before accepting Apply or Undo.
 
 Writes default to `dry_run: true`. Show the returned diff to the user before
 repeating the request with `dry_run: false`. Real writes require the daemon to be

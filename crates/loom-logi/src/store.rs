@@ -70,10 +70,11 @@ impl<'a> Settings<'a> {
             .as_ref()
             .map(|arm| format!(" / {arm}"))
             .unwrap_or_default();
-        let diff = format!(
-            "{device_name} / {} / {}{arm}: {before} -> {after}",
+        let target = format!(
+            "{device_name} / {} / {}{arm}",
             control.profile, control.slot
         );
+        let diff = format!("{target}: {before} -> {after}");
         Ok(Plan {
             db: self.db.canonicalize()?,
             device: device.into(),
@@ -81,6 +82,7 @@ impl<'a> Settings<'a> {
             original: original.clone(),
             replacement,
             diff,
+            reverse_diff: format!("{target}: {after} -> {before}"),
         })
     }
 

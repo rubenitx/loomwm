@@ -7,12 +7,13 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{ReloadPhase, serve};
+use super::{Mode, ReloadPhase, serve};
 
 struct Fixture {
     dir: PathBuf,
     path: PathBuf,
     reloads: usize,
+    mode: Mode,
     check_error: Option<&'static str>,
 }
 
@@ -31,6 +32,7 @@ impl Fixture {
             dir,
             path,
             reloads: 0,
+            mode: Mode::External,
             check_error: None,
         }
     }
@@ -41,6 +43,7 @@ impl Fixture {
             Cursor::new(requests.as_bytes()),
             &mut output,
             Some(&self.path),
+            self.mode,
             || Ok(json!({"state": {"focused_window": null}})),
             |path, phase| {
                 assert_eq!(path, self.path);
@@ -125,12 +128,15 @@ fn stdio_frames_dispatches_and_advertises_only_scoped_tools() {
     assert_eq!(responses[3]["id"], 3);
     let tools = responses[3]["result"]["tools"].as_array().unwrap();
     let expected = [
+        "apply_logitech_change",
         "get_config",
         "get_state",
         "list_input_devices",
         "list_key_remaps",
+        "list_logitech_devices",
         "list_mouse_buttons",
         "list_shortcuts",
+        "plan_logitech_change",
         "remove_key_remap",
         "remove_shortcut",
         "set_appearance",
@@ -140,6 +146,7 @@ fn stdio_frames_dispatches_and_advertises_only_scoped_tools() {
         "set_mouse_button",
         "set_shortcut",
         "undo_last_change",
+        "undo_logitech_change",
     ];
     let mut names: Vec<_> = tools
         .iter()
@@ -331,6 +338,126 @@ fn config_tools_list_their_edits_and_can_restore_defaults() {
     );
     assert_eq!(f.reloads, 10);
     assert_eq!(f.files(), 6);
+}
+
+#[test]
+fn preview_only_never_commits_or_creates_a_backup() {
+    let mut f = Fixture::new();
+    f.mode = Mode::PreviewOnly;
+    let original = f.disk();
+    let (error, preview) = f.call(
+        "set_appearance",
+        json!({"accent":"#123456","dry_run":false}),
+    );
+    assert!(!error, "{preview}");
+    let mut preview = preview;
+    assert!(
+        preview
+            .as_object_mut()
+            .unwrap()
+            .remove("plan_token")
+            .unwrap()
+            .is_string()
+    );
+    assert_eq!(
+        preview,
+        json!({
+            "dry_run": true, "applied": false,
+            "diff": "--- config.toml (current)\n+++ config.toml (proposed)\n@@ line 2 @@\n-accent = '#abcdef' # keep me\n+accent = \"#123456\" # keep me\n"
+        })
+    );
+    assert_eq!(f.disk(), original);
+    assert_eq!(f.files(), 1);
+    assert_eq!(f.reloads, 0);
+}
+
+#[test]
+fn preview_only_cannot_undo_an_existing_backup() {
+    let mut f = Fixture::new();
+    let (_, applied) = f.call(
+        "set_appearance",
+        json!({"accent":"#123456","dry_run":false}),
+    );
+    let current = f.disk();
+    f.mode = Mode::PreviewOnly;
+    let (error, preview) = f.call(
+        "undo_last_change",
+        json!({"undo_token":applied["undo_token"],"dry_run":false}),
+    );
+    assert!(!error);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["applied"], false);
+    assert_eq!(
+        preview["diff"],
+        "--- config.toml (current)\n+++ config.toml (proposed)\n@@ line 2 @@\n-accent = \"#123456\" # keep me\n+accent = '#abcdef' # keep me\n"
+    );
+    assert!(preview["plan_token"].is_string());
+    assert_eq!(f.disk(), current);
+    assert_eq!(f.files(), 2);
+    assert_eq!(f.reloads, 1);
+}
+
+#[test]
+fn logitech_apply_requires_a_plan_from_this_session_before_accessing_options() {
+    let mut f = Fixture::new();
+    let before = f.disk();
+    for mode in [Mode::External, Mode::PreviewOnly, Mode::Approval] {
+        f.mode = mode;
+        for args in [
+            json!({"dry_run":false}),
+            json!({"plan_token":"logitech-plan-1","dry_run":false}),
+        ] {
+            assert_eq!(
+                f.call("apply_logitech_change", args),
+                (
+                    true,
+                    json!("a current Logitech plan_token from this session is required")
+                )
+            );
+        }
+    }
+    assert_eq!(f.disk(), before);
+    assert_eq!(f.files(), 1);
+    assert_eq!(f.reloads, 0);
+}
+
+#[test]
+fn settings_approval_applies_only_the_configuration_that_was_previewed() {
+    let mut f = Fixture::new();
+    f.mode = Mode::PreviewOnly;
+    let (_, preview) = f.call("set_appearance", json!({"accent":"#123456"}));
+    let token = preview["plan_token"].as_str().unwrap();
+    f.mode = Mode::Approval;
+    assert_eq!(
+        f.call(
+            "set_appearance",
+            json!({"accent":"#123456","dry_run":false})
+        ),
+        (true, json!("an approved plan_token is required"))
+    );
+    let original = f.disk();
+    let modified = format!("{original}# intervening change\n");
+    fs::write(&f.path, &modified).unwrap();
+    let args = json!({"accent":"#123456","dry_run":false,"plan_token":token});
+    assert_eq!(
+        f.call("set_appearance", args.clone()),
+        (
+            true,
+            json!("config changed since this plan; make a new preview")
+        )
+    );
+    assert_eq!(f.disk(), modified);
+    assert_eq!(f.files(), 1);
+    assert_eq!(f.reloads, 0);
+    fs::write(&f.path, original).unwrap();
+    let (error, applied) = f.call("set_appearance", args);
+    assert!(!error);
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["diff"], preview["diff"]);
+    assert_eq!(applied["undo_token"], "00000000000000000001");
+    assert!(f.disk().contains("#123456"));
+    assert_eq!(f.files(), 2);
+    assert_eq!(f.reloads, 1);
 }
 
 #[test]

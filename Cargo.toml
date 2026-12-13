@@ -3,17 +3,18 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/rubenitx/loomwm"
 authors = ["rubenitx"]
 
 [workspace.dependencies]
-loom-core = { path = "crates/loom-core", version = "0.0.1" }
-loom-config = { path = "crates/loom-config", version = "0.0.1" }
-loom-bar = { path = "crates/loom-bar", version = "0.0.1" }
-loom-win32 = { path = "crates/loom-win32", version = "0.0.1" }
+loom-core = { path = "crates/loom-core", version = "0.1.0" }
+loom-config = { path = "crates/loom-config", version = "0.1.0" }
+loom-bar = { path = "crates/loom-bar", version = "0.1.0" }
+loom-win32 = { path = "crates/loom-win32", version = "0.1.0" }
+loom-insights = { path = "crates/loom-insights", version = "0.1.0" }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",

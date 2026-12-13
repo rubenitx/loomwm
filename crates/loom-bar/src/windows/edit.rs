@@ -59,6 +59,11 @@ impl Toast {
         Self::new("Saved", false, Duration::from_millis(2200))
     }
 
+    /// A confirmation that stays a little longer than "Saved", for results with a path.
+    pub fn notice(text: impl Into<String>) -> Self {
+        Self::new(text, false, Duration::from_secs(5))
+    }
+
     pub fn error(text: impl Into<String>) -> Self {
         Self::new(text, true, Duration::from_secs(7))
     }

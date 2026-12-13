@@ -603,3 +603,18 @@ fn double_tap_bindings_sit_beside_hotkeys() {
         assert!(error.contains(message), "{error}");
     }
 }
+
+#[test]
+fn insights_are_on_by_default_can_be_turned_off_and_reject_unknown_keys() {
+    assert!(Config::default().insights.enabled);
+    assert!("".parse::<Config>().unwrap().insights.enabled);
+    assert!(
+        !"[insights]\nenabled = false"
+            .parse::<Config>()
+            .unwrap()
+            .insights
+            .enabled
+    );
+    let error = "[insights]\nupload = true".parse::<Config>().unwrap_err();
+    assert!(error.to_string().contains("upload"), "{error}");
+}

@@ -182,11 +182,22 @@ pub fn spawn_with_config_path(
     reload_path: Option<PathBuf>,
     no_bar: bool,
 ) -> Result<DaemonHandle> {
+    spawn_with_insights(config, reload_path, no_bar, None)
+}
+
+/// Like [`spawn_with_config_path`], recording activity statistics into `insights`.
+pub fn spawn_with_insights(
+    config: Config,
+    reload_path: Option<PathBuf>,
+    no_bar: bool,
+    insights: Option<loom_insights::Insights>,
+) -> Result<DaemonHandle> {
     #[cfg(windows)]
-    return platform::spawn(config, reload_path, no_bar).map(|inner| DaemonHandle { inner });
+    return platform::spawn(config, reload_path, no_bar, insights)
+        .map(|inner| DaemonHandle { inner });
     #[cfg(not(windows))]
     {
-        let _ = (config, reload_path, no_bar);
+        let _ = (config, reload_path, no_bar, insights);
         Err(crate::Error::Unsupported)
     }
 }

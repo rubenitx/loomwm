@@ -37,6 +37,7 @@ use loom_core::{
     Command, FloatingMode, MonitorId, MonitorInfo, Step, WindowId, World,
     bar::{layout_work_area, top_bar_rect},
 };
+use loom_insights::{Focus, Insights};
 
 use super::{
     Update, WindowMeta,
@@ -204,7 +205,12 @@ impl Drop for SignalFinished {
     }
 }
 
-pub(super) fn spawn(config: Config, reload_path: Option<PathBuf>, no_bar: bool) -> Result<Handle> {
+pub(super) fn spawn(
+    config: Config,
+    reload_path: Option<PathBuf>,
+    no_bar: bool,
+    insights: Option<Insights>,
+) -> Result<Handle> {
     let inbox = Arc::new(Mutex::new(Some(VecDeque::new())));
     let updates = Arc::new(Mutex::new(Updates::default()));
     let channels = Channels {
@@ -218,7 +224,7 @@ pub(super) fn spawn(config: Config, reload_path: Option<PathBuf>, no_bar: bool) 
         .name("loomwm".into())
         .spawn(move || {
             let _finished = SignalFinished(finished);
-            run(config, reload_path, no_bar, channels, ready)
+            run(config, reload_path, no_bar, insights, channels, ready)
         })
         .map_err(|error| os_error(error.to_string()))?;
 
@@ -274,6 +280,7 @@ fn run(
     config: Config,
     reload_path: Option<PathBuf>,
     no_bar: bool,
+    insights: Option<Insights>,
     channels: Channels,
     ready: mpsc::SyncSender<u32>,
 ) -> Result<()> {
@@ -291,13 +298,18 @@ fn run(
         thread_id,
         inbox: Arc::clone(&channels.inbox),
     };
-    let mut state = State::new(config, reload_path, no_bar, move |command| {
+    let mut state = State::new(config, reload_path, no_bar, insights, move |command| {
         let _ = commands.post(Request::Command(command));
     })?;
     // Declare the pipe before the restore guard so even error and panic paths
     // restore windows and notify the UI before waiting on pipe/input teardown.
     let _pipe;
     let _restore = RestoreOnExit(&channels);
+    // Declared after the restore guard: the final write happens before windows are restored.
+    let _flusher = state
+        .insights
+        .as_ref()
+        .map(|insights| insights.start_flusher(loom_insights::store::FLUSH_EVERY));
     let mut animation_timer = AnimationTimer::default();
     state.scan()?;
     state.sync_foreground();
@@ -474,6 +486,8 @@ struct State {
     bindings: Arc<[Binding]>,
     reload_path: Option<PathBuf>,
     no_bar: bool,
+    insights: Option<Insights>,
+    insight_key: Option<(WindowId, Option<String>)>,
     world: World,
     monitors: Vec<MonitorInfo>,
     appbar_bottoms: HashMap<MonitorId, i32>,
@@ -503,6 +517,7 @@ impl State {
         config: Config,
         reload_path: Option<PathBuf>,
         no_bar: bool,
+        insights: Option<Insights>,
         post: impl Fn(Command) + Send + Sync + 'static,
     ) -> Result<Self> {
         let world = World::new(config.layout.clone(), config.workspaces.clone());
@@ -514,6 +529,8 @@ impl State {
             config,
             reload_path,
             no_bar,
+            insights,
+            insight_key: None,
             world,
             monitors,
             appbar_bottoms: HashMap::new(),
@@ -579,6 +596,9 @@ impl State {
     }
 
     fn configure(&mut self) {
+        if let Some(insights) = &self.insights {
+            insights.set_enabled(self.config.insights.enabled);
+        }
         self.reserve_bar();
         self.apply_taskbar();
         self.world
@@ -847,6 +867,11 @@ impl State {
     fn request(&mut self, request: Request, channels: &Channels) -> bool {
         let target = match request {
             Request::Command(command) => {
+                if let Some(insights) = &self.insights
+                    && !matches!(command, Command::Quit)
+                {
+                    insights.command(command_verb(&command).as_str());
+                }
                 let effects = self.world.execute(&command);
                 if effects.quit {
                     return true;
@@ -964,6 +989,34 @@ impl State {
         }
     }
 
+    /// Reports the focused managed window to the activity statistics when it or its workspace
+    /// changed; refreshes that change nothing cost two comparisons.
+    fn record_focus(&mut self, foreground: Option<WindowId>) {
+        let Some(insights) = &self.insights else {
+            return;
+        };
+        let workspace = foreground.and_then(|id| self.world.workspace_of(id));
+        let unchanged = match (&self.insight_key, foreground) {
+            (None, None) => true,
+            (Some((id, known)), Some(now)) => *id == now && known.as_deref() == workspace,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        self.insight_key = foreground.map(|id| (id, workspace.map(str::to_owned)));
+        insights.observe(foreground.map(|id| {
+            Focus {
+                window: id.0,
+                app: self
+                    .metadata
+                    .get(&id)
+                    .map_or_else(String::new, |meta| app_name(&meta.process_path)),
+                workspace: workspace.unwrap_or("?").to_owned(),
+            }
+        }));
+    }
+
     fn sync_border(&mut self) {
         if self.config.border.width == 1 {
             self.border.sync(None);
@@ -1020,6 +1073,7 @@ impl State {
             && !crate::window_process::is_own(windows::hwnd(foreground)))
         .then_some(foreground);
         self.focus_history.focus(foreground);
+        self.record_focus(managed_foreground);
         self.dim.sync(
             &self.monitors,
             dim_target(
@@ -1079,6 +1133,47 @@ impl State {
     }
 }
 
+/// The first word of a command, as `focus` for `focus left`.
+fn command_verb(command: &Command) -> String {
+    command
+        .to_string()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `firefox.exe` from a full executable path; `unknown` when Windows denied access.
+fn app_name(path: &str) -> String {
+    let name = path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    if name.is_empty() {
+        "unknown".to_owned()
+    } else {
+        name
+    }
+}
+
 fn os_error(message: impl Into<String>) -> Error {
     Error::Os(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insights_keep_only_the_verb_and_the_executable_name() {
+        assert_eq!(command_verb(&"focus left".parse().unwrap()), "focus");
+        assert_eq!(command_verb(&"workspace 3".parse().unwrap()), "workspace");
+        assert_eq!(command_verb(&Command::Close), "close");
+        assert_eq!(
+            app_name(r"C:\Program Files\Mozilla\Firefox.EXE"),
+            "firefox.exe"
+        );
+        assert_eq!(app_name(""), "unknown");
+    }
 }

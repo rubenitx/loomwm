@@ -51,6 +51,7 @@ pub struct Config {
     pub input: InputConfig,
     pub taskbar: TaskbarConfig,
     pub welcome: WelcomeConfig,
+    pub insights: InsightsConfig,
     pub rules: Vec<Rule>,
 }
 
@@ -117,6 +118,7 @@ impl Default for Config {
             input: InputConfig::default(),
             taskbar: TaskbarConfig::default(),
             welcome: WelcomeConfig::default(),
+            insights: InsightsConfig::default(),
             rules: Vec::new(),
         }
     }
@@ -206,6 +208,7 @@ impl FromStr for Config {
             input,
             taskbar: raw.taskbar,
             welcome: raw.welcome,
+            insights: raw.insights,
             rules: raw.rules,
         })
     }
@@ -371,6 +374,19 @@ pub struct WelcomeConfig {
     pub done: bool,
 }
 
+/// Local activity statistics. They never leave the computer; `enabled = false` stops collecting.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InsightsConfig {
+    pub enabled: bool,
+}
+
+impl Default for InsightsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 /// Normalizes `#rrggbb`, `rrggbb`, `#rgb` or `rgb` to the lowercase `#rrggbb` the file uses.
 pub fn normalize_hex_rgb(input: &str) -> Option<String> {
     let hex = input.trim().trim_start_matches('#');
@@ -460,6 +476,7 @@ struct RawConfig {
     input: input::RawInput,
     taskbar: TaskbarConfig,
     welcome: WelcomeConfig,
+    insights: InsightsConfig,
     scratchpads: RawScratchpads,
     quake: QuakeConfig,
     workspaces: Option<Vec<Workspace>>,

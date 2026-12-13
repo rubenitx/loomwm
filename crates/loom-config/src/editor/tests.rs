@@ -155,6 +155,7 @@ fn every_edit_is_written_and_mirrored_by_apply_edit() {
         },
         ConfigEdit::UnsetKeybinding(hotkey("alt+shift+q")),
         ConfigEdit::WelcomeDone(true),
+        ConfigEdit::InsightsEnabled(false),
         ConfigEdit::Batch(vec![
             ConfigEdit::LayoutGap(8),
             ConfigEdit::WelcomeDone(true),
@@ -187,6 +188,13 @@ fn edits_land_in_the_expected_settings() {
     assert!(config.welcome.done);
     assert!(!Config::default().welcome.done);
     assert!(!DEFAULT_TOML.parse::<Config>().unwrap().welcome.done);
+    let config = edited(DEFAULT_TOML, &ConfigEdit::InsightsEnabled(false));
+    assert!(!config.insights.enabled);
+    assert!(
+        edited("", &ConfigEdit::InsightsEnabled(true))
+            .insights
+            .enabled
+    );
 }
 
 #[test]

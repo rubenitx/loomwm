@@ -2,7 +2,13 @@
 
 mod customization;
 
-use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, sync::mpsc::Sender, time::Instant};
+use std::{
+    cell::Cell,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, mpsc::Sender},
+    time::{Duration, Instant},
+};
 
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Context, DisplayId, FocusHandle, FontWeight,
@@ -11,22 +17,26 @@ use gpui::{
 };
 use loom_config::{Config, ConfigEdit, Hotkey, Modifiers, TaskbarStyle};
 use loom_core::{Command, LayoutKind};
+use loom_insights::{Insights, Summary, changelog::Release};
 
 use super::{
+    charts,
     edit::{EditSink, Target, Toast, fit_to_display},
     kit::{
         self, Accent, ButtonKind, button, choice, chord, eyebrow, field, heading, muted, swatch,
         toggle_row,
     },
-    native::{ActivateWindow, interactive_desktop, open_file, raise},
+    native::{ActivateWindow, documents_dir, interactive_desktop, open_file, raise},
     settings_preview,
     welcome::window_options,
+    whatsnew::release_cards,
 };
 use crate::{
     BarAction, BarModel, EditOutcome,
     ui::{
         chord as chords, color,
         icons::section_icon_path,
+        insights::{self as stats, Range},
         settings::{
             self, Draft, Section, ShortcutRow, filter_shortcuts, remap_edit, remap_rows,
             rule_summary, shortcut_rows, step_double_tap, step_gap, taskbar_tint,
@@ -47,6 +57,14 @@ enum Field {
     TaskbarColor,
     RemapFrom,
     RemapTo,
+}
+
+/// What the window opens with: the statistics to show, the page to start on and the shared
+/// "recording a shortcut" flag.
+struct Launch {
+    insights: Option<Insights>,
+    start: Option<Section>,
+    capture: Rc<Cell<bool>>,
 }
 
 pub(super) struct SettingsView {
@@ -77,6 +95,11 @@ pub(super) struct SettingsView {
     monitors: Vec<String>,
     monitor: usize,
     replay: Option<super::motion::Flight>,
+    insights: Option<Insights>,
+    range: Range,
+    summary: Option<(Instant, Range, Summary)>,
+    confirm_clear: bool,
+    releases: Vec<Release>,
 }
 
 impl SettingsView {
@@ -85,7 +108,7 @@ impl SettingsView {
         sink: Rc<EditSink>,
         actions: Sender<BarAction>,
         config_path: Option<PathBuf>,
-        capture: Rc<Cell<bool>>,
+        launch: Launch,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -94,7 +117,7 @@ impl SettingsView {
         let mut view = Self {
             motion: Default::default(),
             focus,
-            section: Section::Appearance,
+            section: launch.start.unwrap_or(Section::Appearance),
             page_motion: None,
             config: (*published).clone(),
             published,
@@ -113,14 +136,99 @@ impl SettingsView {
             remap_to: TextInput::default(),
             recording: None,
             record_error: None,
-            capture,
+            capture: launch.capture,
             version: env!("CARGO_PKG_VERSION"),
             monitors: Vec::new(),
             monitor: 0,
             replay: None,
+            insights: launch.insights,
+            range: Range::Today,
+            summary: None,
+            confirm_clear: false,
+            releases: loom_insights::changelog::builtin(env!("CARGO_PKG_VERSION")),
         };
         view.refresh_texts();
         view
+    }
+
+    /// Switches page with the slide transition; does nothing on the current page.
+    fn goto(&mut self, section: Section) {
+        if self.section == section {
+            return;
+        }
+        self.set_field(None);
+        self.set_recording(None);
+        self.confirm_clear = false;
+        let duration = super::motion::timing(&self.config.animations, 160);
+        self.page_motion = (!duration.is_zero()).then(|| {
+            (
+                self.section,
+                super::motion::Flight {
+                    start: Instant::now(),
+                    duration,
+                },
+            )
+        });
+        self.section = section;
+    }
+
+    /// The statistics shown, re-read when the range changed or they are over 10 s old, so the
+    /// page stays live without a timer of its own.
+    fn refresh_insights(&mut self) {
+        let Some(insights) = &self.insights else {
+            return;
+        };
+        let stale = self.summary.as_ref().is_none_or(|(at, range, _)| {
+            *range != self.range || at.elapsed() > Duration::from_secs(10)
+        });
+        if stale {
+            self.summary = Some((
+                Instant::now(),
+                self.range,
+                insights.summary(self.range.span()),
+            ));
+        }
+    }
+
+    fn export_report(&mut self, cx: &mut Context<Self>) {
+        let Some(insights) = &self.insights else {
+            return;
+        };
+        let (name, text) = insights.report(self.version);
+        let outcome = documents_dir()
+            .ok_or_else(|| "Windows did not say where your Documents folder is.".to_owned())
+            .and_then(|dir| {
+                let path = dir.join("loomwm").join(name);
+                loom_insights::store::write_atomic(&path, &text)
+                    .map_err(|error| format!("Could not write the report: {error}"))
+                    .map(|()| path)
+            });
+        self.toast = Some(match outcome {
+            Ok(path) => match open_file(&path) {
+                Ok(()) => Toast::notice(format!("Report saved to {}", path.display())),
+                Err(_) => Toast::notice(format!(
+                    "Report saved to {} (no app is set to open .md files)",
+                    path.display()
+                )),
+            },
+            Err(error) => Toast::error(error),
+        });
+        cx.notify();
+    }
+
+    fn clear_insights(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.confirm_clear, true) {
+            cx.notify();
+            return;
+        }
+        self.confirm_clear = false;
+        let result = self.insights.as_ref().map(Insights::clear);
+        self.summary = None;
+        self.toast = Some(match result {
+            Some(Err(error)) => Toast::error(format!("Could not clear the data file: {error}")),
+            _ => Toast::notice("Insights cleared"),
+        });
+        cx.notify();
     }
 
     fn accent(&self) -> Accent {
@@ -913,6 +1021,15 @@ impl SettingsView {
                     )
                     .into_any_element()
             }
+            Section::Insights => self.insights_page(cx),
+            Section::WhatsNew => release_cards(
+                &self.releases,
+                self.version,
+                accent,
+                super::motion::timing(&self.config.animations, 420),
+                "changelog",
+            )
+            .into_any_element(),
             Section::About => div()
                 .flex()
                 .flex_col()
@@ -954,6 +1071,147 @@ impl SettingsView {
                 )
                 .into_any_element(),
         }
+    }
+
+    fn insights_page(&self, cx: &Context<Self>) -> AnyElement {
+        let accent = self.accent();
+        let Some(insights) = &self.insights else {
+            return muted("Activity statistics are not available in this session.")
+                .into_any_element();
+        };
+        let duration = super::motion::timing(&self.config.animations, 520);
+        let key = self.range as usize;
+        let empty = Summary::default();
+        let summary = self
+            .summary
+            .as_ref()
+            .map_or(&empty, |(_, _, summary)| summary);
+        let enabled = self.config.insights.enabled;
+        let ranges = div()
+            .flex()
+            .gap(px(8.0))
+            .children(Range::ALL.into_iter().map(|range| {
+                button(
+                    ("range", range as usize),
+                    range.label(),
+                    if range == self.range {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Outline
+                    },
+                    accent,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.range = range;
+                    this.confirm_clear = false;
+                    cx.notify();
+                }))
+            }));
+        let headline = stats::headline(summary);
+        let cards = div().flex().gap(px(12.0)).children(
+            headline
+                .into_iter()
+                .enumerate()
+                .map(|(index, (label, value))| {
+                    charts::stat_card(
+                        &label,
+                        value,
+                        (index == 0).then_some(accent),
+                        duration,
+                        index,
+                    )
+                })
+                .chain([charts::stat_card(
+                    "Busiest hour",
+                    stats::busiest(summary),
+                    None,
+                    duration,
+                    3,
+                )]),
+        );
+        let apps = stats::time_rows(&summary.apps, 6, stats::app_label);
+        let workspaces =
+            stats::time_rows(&summary.workspaces, 6, |name| format!("Workspace {name}"));
+        let commands = stats::count_rows(&summary.commands, 6);
+        let line = stats::sparkline(&summary.switches_by_hour);
+        let hour = insights.now().hour();
+        let mut page = div().flex().flex_col().gap(px(14.0)).child(ranges);
+        if !enabled {
+            page = page.child(
+                div()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(kit::text_color(kit::WARNING))
+                    .child("Insights are off: nothing new is being recorded. Turn it on below."),
+            );
+        }
+        page = page.child(cards);
+        if self.range == Range::Week {
+            page = page.child(charts::card(
+                "Focused time per day",
+                charts::day_columns(&stats::day_bars(&summary.days), accent, duration, key),
+            ));
+        }
+        page = page
+            .child(charts::card(
+                "Top apps",
+                charts::ranked_bars(&apps, accent, duration, "apps", key, "No focused time yet."),
+            ))
+            .child(charts::card(
+                "Time per workspace",
+                charts::ranked_bars(
+                    &workspaces,
+                    accent,
+                    duration,
+                    "workspaces",
+                    key,
+                    "No focused time yet.",
+                ),
+            ))
+            .child(charts::card(
+                "Window switches per hour",
+                charts::hour_sparkline(&line, hour, accent, duration, key),
+            ))
+            .child(charts::card(
+                "Most used commands",
+                charts::ranked_bars(
+                    &commands,
+                    accent,
+                    duration,
+                    "commands",
+                    key,
+                    "No commands yet.",
+                ),
+            ));
+        page.child(self.toggle(
+            cx,
+            "insights-on",
+            "Collect activity statistics",
+            "Only app names, counts and durations, kept on this computer for 30 days. Never window titles or keystrokes.",
+            enabled,
+            ConfigEdit::InsightsEnabled,
+        ))
+        .child(
+            self.action_row(
+                "export",
+                "Export report",
+                "Writes a Markdown report to Documents\\loomwm and opens it.",
+                "Export report",
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.export_report(cx))),
+        )
+        .child(
+            self.action_row(
+                "clear",
+                "Clear data",
+                "Deletes every recorded day from this computer.",
+                if self.confirm_clear { "Click again to clear" } else { "Clear data" },
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_insights(cx))),
+        )
+        .into_any_element()
     }
 
     fn open_config(&mut self, cx: &mut Context<Self>) {
@@ -1276,22 +1534,7 @@ impl SettingsView {
                             .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .hover(|style| style.bg(kit::white(0.05)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if this.section == section {
-                                    return;
-                                }
-                                this.set_field(None);
-                                this.set_recording(None);
-                                let duration = super::motion::timing(&this.config.animations, 160);
-                                this.page_motion = (!duration.is_zero()).then(|| {
-                                    (
-                                        this.section,
-                                        super::motion::Flight {
-                                            start: Instant::now(),
-                                            duration,
-                                        },
-                                    )
-                                });
-                                this.section = section;
+                                this.goto(section);
                                 cx.notify();
                             }))
                             .child(
@@ -1314,6 +1557,9 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visibility = self.motion.sample(window, cx);
+        if self.section == Section::Insights {
+            self.refresh_insights();
+        }
         let compact = f32::from(window.viewport_size().width) < 1000.0;
         let accent = self.accent();
         let header = div()
@@ -1460,6 +1706,9 @@ pub(super) struct SettingsHost {
     sink: Rc<EditSink>,
     actions: Sender<BarAction>,
     config_path: Option<PathBuf>,
+    insights: Option<Insights>,
+    /// A page to open on, set by whoever asks for the window (the "What's new" panel).
+    landing: Rc<Cell<Option<Section>>>,
     /// Set while a shortcut is being recorded, so the daemon releases its hotkeys.
     pub capture: Rc<Cell<bool>>,
 }
@@ -1469,6 +1718,8 @@ impl SettingsHost {
         actions: Sender<BarAction>,
         sink: Rc<EditSink>,
         config_path: Option<PathBuf>,
+        insights: Option<Insights>,
+        landing: Rc<Cell<Option<Section>>>,
     ) -> Self {
         Self {
             handle: None,
@@ -1477,6 +1728,8 @@ impl SettingsHost {
             sink,
             actions,
             config_path,
+            insights,
+            landing,
             capture: Rc::default(),
         }
     }
@@ -1515,7 +1768,12 @@ impl SettingsHost {
             .requests
             .take(model.settings_requests, interactive_desktop);
         if let Some(handle) = self.handle {
+            let landing = requested.then(|| self.landing.take()).flatten();
             let alive = handle.update(cx, |view, _, cx| {
+                if let Some(section) = landing {
+                    view.goto(section);
+                    cx.notify();
+                }
                 if view.set_published(&model.config) | view.set_monitors(model) {
                     cx.notify();
                 }
@@ -1539,12 +1797,16 @@ impl SettingsHost {
             .find(|monitor| monitor.focused)
             .or_else(|| model.snapshot.monitors.first())
             .map(|monitor| DisplayId::new(monitor.id.0));
-        let (config, sink, actions, path, capture) = (
+        let launch = Launch {
+            insights: self.insights.clone(),
+            start: self.landing.take(),
+            capture: Rc::clone(&self.capture),
+        };
+        let (config, sink, actions, path) = (
             Arc::clone(&model.config),
             Rc::clone(&self.sink),
             self.actions.clone(),
             self.config_path.clone(),
-            Rc::clone(&self.capture),
         );
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
@@ -1557,7 +1819,7 @@ impl SettingsHost {
                     move |window, cx| {
                         cx.new(|cx| {
                             let mut view =
-                                SettingsView::new(config, sink, actions, path, capture, window, cx);
+                                SettingsView::new(config, sink, actions, path, launch, window, cx);
                             view.generation = generation;
                             view.set_monitors(&preview_model);
                             view

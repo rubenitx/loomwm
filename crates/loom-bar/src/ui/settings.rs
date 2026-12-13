@@ -22,12 +22,14 @@ pub(crate) enum Section {
     Bar,
     Input,
     Taskbar,
+    Insights,
     Rules,
+    WhatsNew,
     About,
 }
 
 impl Section {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::General,
         Self::Appearance,
         Self::Shortcuts,
@@ -35,7 +37,9 @@ impl Section {
         Self::Bar,
         Self::Input,
         Self::Taskbar,
+        Self::Insights,
         Self::Rules,
+        Self::WhatsNew,
         Self::About,
     ];
 
@@ -48,7 +52,9 @@ impl Section {
             Self::Bar => "Bar",
             Self::Input => "Input",
             Self::Taskbar => "Taskbar",
+            Self::Insights => "Insights",
             Self::Rules => "Rules",
+            Self::WhatsNew => "What's new",
             Self::About => "About",
         }
     }
@@ -83,6 +89,14 @@ impl Section {
             Self::Taskbar => (
                 "Dress the Windows taskbar.",
                 "Clear, blur or acrylic, or hide it while loomwm runs.",
+            ),
+            Self::Insights => (
+                "See how you work.",
+                "Private activity stats, kept on this computer for 30 days.",
+            ),
+            Self::WhatsNew => (
+                "What's new.",
+                "Everything that changed, version by version.",
             ),
             Self::Rules => (
                 "Per-app rules.",
@@ -291,7 +305,9 @@ mod tests {
                 "Bar",
                 "Input",
                 "Taskbar",
+                "Insights",
                 "Rules",
+                "What's new",
                 "About"
             ]
         );

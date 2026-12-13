@@ -35,7 +35,11 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[cfg(windows)]
+mod activity;
 pub mod daemon;
+#[cfg(windows)]
+pub use activity::clock as activity_clock;
 pub mod protocol;
 
 #[cfg(windows)]

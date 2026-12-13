@@ -6,6 +6,7 @@
 pub(crate) mod chord;
 pub(crate) mod color;
 pub(crate) mod icons;
+pub(crate) mod insights;
 pub(crate) mod motion;
 pub(crate) mod preview_bar;
 pub(crate) mod settings;

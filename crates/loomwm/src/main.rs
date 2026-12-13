@@ -158,7 +158,20 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
     let bar = loom_bar::BarConfig::from(&config.bar);
     // A broken config falls back to defaults that cannot be saved to: no tour until it is fixed.
     let open_welcome = !config.welcome.done && notice_free;
-    let daemon = loom_win32::daemon::spawn_with_config_path(config, Some(path.clone()), !show_bar)?;
+    let insights = loom_insights::Insights::open(
+        loom_insights::store::insights_path(),
+        config.insights.enabled,
+        loom_win32::activity_clock,
+    );
+    if open_welcome {
+        remember_fresh_install();
+    }
+    let daemon = loom_win32::daemon::spawn_with_insights(
+        config,
+        Some(path.clone()),
+        !show_bar,
+        Some(insights.clone()),
+    )?;
     let restored = daemon.restoration();
     std::thread::Builder::new()
         .name("loomwm-shutdown".into())
@@ -170,9 +183,26 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
                 std::process::exit(0);
             }
         })?;
-    run_bar(&daemon, bar, show_bar, open_welcome, path);
+    run_bar(&daemon, bar, show_bar, open_welcome, path, insights);
     daemon.join()?;
     Ok(())
+}
+
+/// A first install gets the welcome tour, not a "What's new" for the version it just installed.
+#[cfg(windows)]
+fn remember_fresh_install() {
+    use loom_insights::{State, store::state_path};
+
+    let Some(path) = state_path() else { return };
+    if State::load(&path).last_seen_version.is_some() {
+        return;
+    }
+    let state = State {
+        last_seen_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+    };
+    if let Err(error) = state.save(&path) {
+        log::warn!("could not remember the installed version: {error}");
+    }
 }
 
 /// Asks a running daemon to show its settings; `false` when no daemon answers.
@@ -202,6 +232,7 @@ fn run_bar(
     show_bar: bool,
     open_welcome: bool,
     config_path: PathBuf,
+    insights: loom_insights::Insights,
 ) {
     use std::sync::mpsc;
     use std::thread;
@@ -255,6 +286,8 @@ fn run_bar(
         activate_window: Some(loom_win32::activate_own_window),
         config_path: Some(config_path),
         edit_results: Some(edit_rx),
+        insights: Some(insights),
+        state_path: loom_insights::store::state_path(),
         on_quit: Some(Box::new(move || {
             // GPUI can exit the process from its WM_ENDSESSION handler. Request restoration
             // ourselves rather than relying on Windows delivering the broadcast to the WM first.

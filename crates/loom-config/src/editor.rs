@@ -90,6 +90,7 @@ pub enum ConfigEdit {
     },
     UnsetKeybinding(Hotkey),
     WelcomeDone(bool),
+    InsightsEnabled(bool),
     /// Applied in order; the file only changes if the final result is valid.
     Batch(Vec<ConfigEdit>),
 }
@@ -178,6 +179,7 @@ impl Config {
             }
             UnsetKeybinding(hotkey) => self.keybindings.retain(|binding| binding.hotkey != *hotkey),
             WelcomeDone(done) => self.welcome.done = *done,
+            InsightsEnabled(on) => self.insights.enabled = *on,
             Batch(edits) => edits.iter().for_each(|edit| self.apply_edit(edit)),
         }
     }
@@ -405,6 +407,7 @@ fn apply(doc: &mut DocumentMut, edit: &ConfigEdit) -> Result<(), Error> {
             }
         }
         WelcomeDone(done) => set(table(root, "welcome")?, "done", (*done).into()),
+        InsightsEnabled(on) => set(table(root, "insights")?, "enabled", (*on).into()),
         Batch(_) => unreachable!("handled above"),
     }
     Ok(())

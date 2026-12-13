@@ -160,6 +160,10 @@ pub struct UiOptions {
     pub edit_results: Option<Receiver<EditOutcome>>,
     /// Notify the host before GPUI tears down, including on Windows session end.
     pub on_quit: Option<Box<dyn FnOnce()>>,
+    /// The activity statistics the Insights page shows; `None` hides their data.
+    pub insights: Option<loom_insights::Insights>,
+    /// Where the last announced version is kept, for the "What's new" panel.
+    pub state_path: Option<PathBuf>,
 }
 
 impl Default for UiOptions {
@@ -171,6 +175,8 @@ impl Default for UiOptions {
             config_path: None,
             edit_results: None,
             on_quit: None,
+            insights: None,
+            state_path: None,
         }
     }
 }

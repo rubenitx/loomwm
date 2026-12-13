@@ -56,6 +56,9 @@ invert_horizontal_wheel = false
 [welcome]
 done = false # the first-run tour sets this to true
 
+[insights]
+enabled = true # local activity statistics (insights.json in %LOCALAPPDATA%\loomwm); never leaves this computer
+
 [dim]
 enabled = false
 strength = 0.05

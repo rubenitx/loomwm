@@ -1,4 +1,5 @@
 pub(crate) mod appbar;
+mod charts;
 mod clock;
 mod edit;
 mod icons;
@@ -13,6 +14,7 @@ mod stats;
 mod switcher;
 mod thumbnails;
 mod welcome;
+mod whatsnew;
 mod workspace_motion;
 
 use std::{
@@ -660,6 +662,8 @@ pub(super) fn run(
         config_path,
         edit_results,
         mut on_quit,
+        insights,
+        state_path,
     } = options;
     let pending = Arc::new(Latest::default());
     let feed = Arc::downgrade(&pending);
@@ -711,8 +715,16 @@ pub(super) fn run(
                 let sink = Rc::new(EditSink::new(actions.clone()));
                 let mut welcome =
                     welcome::WelcomeHost::new(actions.clone(), sink.clone(), open_welcome);
-                let mut settings =
-                    settings::SettingsHost::new(actions.clone(), sink.clone(), config_path);
+                let landing = Rc::new(std::cell::Cell::new(None));
+                let mut settings = settings::SettingsHost::new(
+                    actions.clone(),
+                    sink.clone(),
+                    config_path,
+                    insights,
+                    Rc::clone(&landing),
+                );
+                let mut whats_new =
+                    whatsnew::WhatsNewHost::new(state_path, actions.clone(), landing);
                 let mut capturing = false;
                 let mut overlay_visible = false;
                 let mut next_model = None;
@@ -754,6 +766,8 @@ pub(super) fn run(
                         }
                         welcome.sync(cx, model, activate_window).await;
                         settings.sync(cx, model, activate_window).await;
+                        let tour = welcome.is_open() || welcome.pending(model);
+                        whats_new.sync(cx, model, activate_window, tour).await;
                         let capture = welcome.capture.get() || settings.capture.get();
                         if capture != capturing {
                             capturing = capture;
@@ -766,7 +780,8 @@ pub(super) fn run(
                             || overview.is_open()
                             || switcher.is_open()
                             || welcome.is_open()
-                            || settings.is_open();
+                            || settings.is_open()
+                            || whats_new.is_open();
                         if visible != overlay_visible {
                             overlay_visible = visible;
                             let _ = actions.send(BarAction::OverlayVisibility(visible));
@@ -848,7 +863,11 @@ pub(super) fn run(
                         }),
                         model
                             .as_ref()
-                            .is_some_and(|model| welcome.pending(model) || settings.pending(model))
+                            .is_some_and(|model| {
+                                welcome.pending(model)
+                                    || settings.pending(model)
+                                    || whats_new.pending()
+                            })
                             .then(|| now + Duration::from_secs(1)),
                     ]
                     .into_iter()

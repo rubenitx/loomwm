@@ -43,6 +43,8 @@ AutoHotkey together.
 - **Focus border** in the accent colour on the active window (Windows 11). Optional
   **inactive-window dimming** keeps the foreground window undimmed.
 - **Keyboard and mouse layer**: double-tap modifier triggers, key remapping and wheel inversion.
+- **Insights and What's new**: private, local activity charts with a Markdown report export,
+  and the changelog shown once after every update.
 - **Welcome tour and settings window**: a skippable first-run tour (practice the shortcuts, pick
   your accent and keys) and a settings app that edits `config.toml` live, comments intact.
 - **TOML config** (reload with `Alt+Shift+R`), OmniWM-style default shortcuts and window rules.
@@ -223,6 +225,20 @@ optionally, `layout` on individual `[[workspaces]]` entries. Restart to apply th
 to existing workspaces. In `loomc state`, each workspace reports its `layout`; in Dwindle,
 `columns` lists one window per column in tree order.
 
+## Insights and What's new
+
+loomwm keeps **private activity statistics** on your computer: time focused per app and per
+workspace, window switches per hour, the commands you run and daily totals for the last 30
+days. Nothing is sampled on a timer (the numbers change only when focus changes), the file
+(`%LOCALAPPDATA%\loomwm\insights.json`) is written at most every five minutes and when loomwm
+quits, and it never holds window titles, keystrokes or anything that leaves the machine.
+Settings > **Insights** draws today and the last 7 days, **Export report** writes a Markdown
+report to `Documents\loomwm`, and **Clear data** deletes everything. Turn it off with
+`[insights] enabled = false`.
+
+[`CHANGELOG.md`](CHANGELOG.md) is embedded in the program. After an update, loomwm shows a
+**What's new** panel once; Settings > **What's new** keeps every version.
+
 ## Motion
 
 Loomwm animates its startup logo, bar and panels. Use **Replay motion** in Settings to
@@ -290,6 +306,9 @@ strength = 0.05               # black overlay opacity, from 0.0 to 1.0
 
 [welcome]
 done = false                  # the first-run tour sets this to true
+
+[insights]
+enabled = true                # local activity statistics; false stops collecting
 
 [input]
 double_tap_ms = 300          # window for "double-ctrl" style bindings
@@ -393,6 +412,7 @@ crates/
 ├── loom-core    Niri and Dwindle layout engines, workspaces, monitors, commands. No OS code.
 ├── loom-config  TOML config, hotkey parser, window rules.
 ├── loom-win32   Win32 daemon: event hooks, hotkeys, placement, parking, IPC server.
+├── loom-insights  local activity statistics, Markdown reports and the embedded changelog.
 ├── loom-bar     workspace bar rendered with GPUI (Zed's GPU UI framework).
 ├── loomwm       the executable: daemon thread + bar on the main thread.
 └── loomc        command-line client for the IPC pipe.

@@ -262,6 +262,22 @@ unsafe extern "system" fn no_activate(
     }
 }
 
+/// The user's Documents folder (wherever Windows or OneDrive keeps it).
+pub(super) fn documents_dir() -> Option<std::path::PathBuf> {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Documents, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    };
+
+    // SAFETY: the returned buffer is copied and then freed exactly once with CoTaskMemFree.
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None).ok()?;
+        let folder = path.to_string().ok().map(std::path::PathBuf::from);
+        CoTaskMemFree(Some(path.as_ptr().cast()));
+        folder
+    }
+}
+
 /// Opens `path` with its default application (the user's editor for `config.toml`).
 pub(super) fn open_file(path: &std::path::Path) -> Result<(), String> {
     let target = HSTRING::from(path.to_string_lossy().as_ref());

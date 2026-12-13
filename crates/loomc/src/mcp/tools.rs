@@ -4,7 +4,7 @@ use loom_win32::protocol::{
     Command, LayoutKind,
     config::{
         BarModule, BarModules, Config, ConfigEdit, ConfigEditor, DEFAULT_TOML, MouseAction,
-        MouseButton, RemapKey, bound_command,
+        MouseButton, Remap, RemapKey, bound_command, normalize_hex_rgb,
     },
 };
 use serde_json::{Value, json};
@@ -84,7 +84,7 @@ pub(super) fn definitions() -> Vec<Value> {
     );
     add(
         "set_key_remap",
-        "Map a physical key to another key, e.g. {\"from\":\"capslock\",\"to\":\"ctrl\"}, or supply both tap and hold instead, e.g. {\"from\":\"capslock\",\"tap\":\"escape\",\"hold\":\"ctrl\"}.",
+        "Map a physical key to another key, e.g. {\"from\":\"capslock\",\"to\":\"ctrl\"}, or supply both tap and hold instead, e.g. {\"from\":\"capslock\",\"tap\":\"escape\",\"hold\":\"ctrl\"}. An equivalent mapping returns No changes.",
         json!({"from":string(),"to":string(),"tap":string(),"hold":string()}),
         &["from"],
         true,
@@ -98,7 +98,7 @@ pub(super) fn definitions() -> Vec<Value> {
     );
     add(
         "set_appearance",
-        "Set the bar accent, window border color or border visibility. Supply at least one field; colors are #RRGGBB, e.g. {\"accent\":\"#8090ff\",\"border_enabled\":true}.",
+        "Set the bar accent, window border color or border visibility. Supply at least one field; colors are #RRGGBB, e.g. {\"accent\":\"#8090ff\",\"border_enabled\":true}. Equivalent color spellings are not rewritten.",
         json!({"accent":color(),"border_color":color(),"border_enabled":boolean()}),
         &[],
         true,
@@ -126,7 +126,7 @@ pub(super) fn definitions() -> Vec<Value> {
     );
     add(
         "list_input_devices",
-        "List Windows Raw Input keyboards and mice with their device names. Button remaps apply to all mice, not to one device from this list.",
+        "List Windows Raw Input keyboards, mice and touchpads with friendly names, representative interface paths as IDs, known vendor and VID/PID metadata, and internal-device markers. Collections of the same device are grouped when identifiable. Button remaps apply to all mice.",
         json!({}),
         &[],
         false,
@@ -140,7 +140,7 @@ pub(super) fn definitions() -> Vec<Value> {
     );
     add(
         "set_mouse_button",
-        "Assign a mouse button to one key/chord or loomwm command, e.g. {\"button\":\"x1\",\"key\":\"ctrl+tab\"} or {\"button\":\"tilt-left\",\"command\":\"focus left\"}. Use {\"button\":\"x1\",\"clear\":true} to restore normal behavior.",
+        "Assign a mouse button to one key/chord or loomwm command, e.g. {\"button\":\"x1\",\"key\":\"ctrl+tab\"} or {\"button\":\"tilt-left\",\"command\":\"focus left\"}. An equivalent mapping returns No changes. Use {\"button\":\"x1\",\"clear\":true} to restore normal behavior.",
         json!({"button":{"type":"string","enum":MouseButton::ALL.map(MouseButton::name)},"key":string(),"command":string(),"clear":boolean()}),
         &["button"],
         true,
@@ -296,21 +296,28 @@ pub(super) fn call(
         }
         "set_key_remap" => {
             let from: RemapKey = parse(args, "from")?;
-            match (
+            let (to, tap) = match (
                 args["to"].as_str(),
                 args["tap"].as_str(),
                 args["hold"].as_str(),
             ) {
-                (Some(_), None, None) => ConfigEdit::SetRemap {
-                    from: from.name(),
-                    to: parse::<RemapKey>(args, "to")?.name(),
-                },
-                (None, Some(_), Some(_)) => ConfigEdit::SetTapHold {
-                    from,
-                    tap: parse(args, "tap")?,
-                    hold: parse(args, "hold")?,
-                },
+                (Some(_), None, None) => (parse(args, "to")?, None),
+                (None, Some(_), Some(_)) => (parse(args, "hold")?, Some(parse(args, "tap")?)),
                 _ => return Err("provide either to, or both tap and hold".into()),
+            };
+            if config.input.remap.contains(&Remap { from, to, tap }) {
+                ConfigEdit::Batch(vec![])
+            } else if let Some(tap) = tap {
+                ConfigEdit::SetTapHold {
+                    from,
+                    tap,
+                    hold: to,
+                }
+            } else {
+                ConfigEdit::SetRemap {
+                    from: from.name(),
+                    to: to.name(),
+                }
             }
         }
         "remove_key_remap" => {
@@ -321,17 +328,28 @@ pub(super) fn call(
                 ConfigEdit::Batch(vec![])
             }
         }
-        "set_appearance" => batch([
-            args["accent"]
-                .as_str()
-                .map(|value| ConfigEdit::Accent(value.into())),
-            args["border_color"]
-                .as_str()
-                .map(|value| ConfigEdit::BorderColor(value.into())),
-            args["border_enabled"]
-                .as_bool()
-                .map(ConfigEdit::BorderEnabled),
-        ])?,
+        "set_appearance" => {
+            let accent = args["accent"].as_str();
+            let border = args["border_color"].as_str();
+            let enabled = args["border_enabled"].as_bool();
+            if accent.is_none() && border.is_none() && enabled.is_none() {
+                return Err("provide at least one setting".into());
+            }
+            ConfigEdit::Batch(
+                [
+                    accent
+                        .filter(|color| !same_color(color, &config.bar.accent))
+                        .map(|color| ConfigEdit::Accent(color.into())),
+                    border
+                        .filter(|color| !same_color(color, &config.border.color))
+                        .map(|color| ConfigEdit::BorderColor(color.into())),
+                    enabled.map(ConfigEdit::BorderEnabled),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            )
+        }
         "set_layout" => {
             let kind = match args["default"].as_str() {
                 Some("niri") => Some(LayoutKind::Niri),
@@ -374,7 +392,14 @@ pub(super) fn call(
                 }
                 _ => return Err("provide exactly one of key, command, or clear: true".into()),
             };
-            ConfigEdit::SetMouseButton(button, action)
+            if action
+                .as_ref()
+                .is_some_and(|action| config.input.mouse_buttons.get(&button) == Some(action))
+            {
+                ConfigEdit::Batch(vec![])
+            } else {
+                ConfigEdit::SetMouseButton(button, action)
+            }
         }
         _ => return Err(format!("unknown tool: {name}")),
     };
@@ -402,6 +427,10 @@ fn command(text: &str) -> Result<Command, String> {
         Ok(command) => Ok(command),
         Err(error) => Err(error.to_string()),
     }
+}
+
+fn same_color(requested: &str, current: &str) -> bool {
+    normalize_hex_rgb(requested).is_some_and(|color| Some(color) == normalize_hex_rgb(current))
 }
 
 fn batch<const N: usize>(edits: [Option<ConfigEdit>; N]) -> Result<ConfigEdit, String> {

@@ -344,6 +344,122 @@ fn config_tools_list_their_edits_and_can_restore_defaults() {
     assert_eq!(f.files(), 6);
 }
 
+fn assert_aliased_input_noop(name: &str, args: Value) {
+    let mut f = Fixture::new();
+    let original = concat!(
+        "[input.remap]\n",
+        "\"capslock\" = \"ctrl\" # preserve the original alias\n",
+        "'shift' = { tap = 'ESCAPE', hold = 'alt' }\n",
+        "[input.mouse_buttons]\n",
+        "x1 = { key = 'CTRL + TAB' }\n",
+    );
+    fs::write(&f.path, original).unwrap();
+    assert_eq!(
+        f.call("list_key_remaps", json!({})),
+        (
+            false,
+            json!({"remaps":[{"from":"capslock","to":"lctrl"},
+                                  {"from":"lshift","tap":"escape","hold":"lalt"}]})
+        )
+    );
+    for dry_run in [true, false] {
+        let mut args = args.clone();
+        args["dry_run"] = json!(dry_run);
+        let response = f.call(name, args);
+        assert_eq!(f.disk(), original);
+        assert_eq!(f.files(), 1);
+        assert!(!f.path.with_file_name("config.toml.loomc.lock").exists());
+        assert_eq!(f.reloads, 0);
+        assert_eq!(
+            response,
+            (
+                false,
+                json!({"dry_run":dry_run,"applied":false,"diff":"No changes."})
+            )
+        );
+    }
+}
+
+#[test]
+fn aliased_key_remap_does_not_write() {
+    assert_aliased_input_noop("set_key_remap", json!({"from":"capslock","to":"ctrl"}));
+}
+
+#[test]
+fn aliased_tap_hold_remap_does_not_write() {
+    assert_aliased_input_noop(
+        "set_key_remap",
+        json!({"from":"lshift","tap":"escape","hold":"lalt"}),
+    );
+}
+
+#[test]
+fn equivalent_mouse_chord_does_not_write() {
+    assert_aliased_input_noop("set_mouse_button", json!({"button":"x1","key":"ctrl+tab"}));
+}
+
+#[test]
+fn distinct_mouse_key_and_key_remap_targets_still_save() {
+    let mut f = Fixture::new();
+    fs::write(
+        &f.path,
+        "[input.remap]\ncapslock = 'ctrl'\n[input.mouse_buttons]\nx1 = { key = 'CTRL' }\n",
+    )
+    .unwrap();
+    for (name, args, expected) in [
+        (
+            "set_key_remap",
+            json!({"from":"capslock","to":"rctrl","dry_run":false}),
+            "+capslock = \"rctrl\"\n",
+        ),
+        (
+            "set_mouse_button",
+            json!({"button":"x1","key":"ctrl+tab","dry_run":false}),
+            "+x1 = { key = \"ctrl+tab\" }\n",
+        ),
+    ] {
+        let (error, change) = f.call(name, args);
+        assert!(!error, "{change}");
+        assert_eq!(change["applied"], true);
+        assert!(change["diff"].as_str().unwrap().ends_with(expected));
+    }
+    assert_eq!(f.reloads, 2);
+    assert_eq!(f.files(), 3);
+}
+
+#[test]
+fn aliased_appearance_fields_only_preview_the_changed_setting() {
+    let mut f = Fixture::new();
+    let original = "[bar]\naccent = '#ABC' # keep alias\n[border]\ncolor = '#112233'\n";
+    fs::write(&f.path, original).unwrap();
+    assert_eq!(
+        f.call(
+            "set_appearance",
+            json!({"accent":"#aabbcc","border_color":"#112233","dry_run":false})
+        ),
+        (
+            false,
+            json!({"dry_run":false,"applied":false,"diff":"No changes."})
+        )
+    );
+    assert_eq!(
+        f.call(
+            "set_appearance",
+            json!({"accent":"#aabbcc","border_color":"#445566"})
+        ),
+        (
+            false,
+            json!({"dry_run":true,"applied":false,"diff":concat!(
+                "--- config.toml (current)\n+++ config.toml (proposed)\n@@ line 4 @@\n",
+                "-color = '#112233'\n+color = \"#445566\"\n"
+            )})
+        )
+    );
+    assert_eq!(f.disk(), original);
+    assert_eq!(f.files(), 1);
+    assert_eq!(f.reloads, 0);
+}
+
 #[test]
 fn preview_only_never_commits_or_creates_a_backup() {
     let mut f = Fixture::new();

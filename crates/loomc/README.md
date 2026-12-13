@@ -37,7 +37,11 @@ responses to stdout. No authentication or extra service is required for this
 local stdio transport. The server exposes settings, not general file or shell access.
 
 - `get_config`, `get_state`, `list_input_devices`: read TOML sections, the running
-  window manager's state, or Raw Input mouse/keyboard device names.
+  window manager's state, or a Windows input inventory with friendly names for
+  mice, keyboards, and touchpads. Each device has a representative raw interface
+  `id`, a primary `kind` and all reported `kinds`, an `internal` marker when
+  identifiable, and `vid`, `pid`, and `vendor` when known. Collections of the
+  same physical device are grouped when Windows supplies enough information.
 - `list_shortcuts`, `set_shortcut`, `remove_shortcut`: inspect or edit chords.
   A conflicting shortcut is refused unless you explicitly pass `replace: true`.
 - `list_key_remaps`, `set_key_remap`, `remove_key_remap`: inspect or edit physical
@@ -63,7 +67,10 @@ even with `dry_run: false`. Settings' Assistant uses this mode for model request
 and independently builds the preview it shows before accepting Apply or Undo.
 
 Writes default to `dry_run: true`. Show the returned diff to the user before
-repeating the request with `dry_run: false`. Real writes require the daemon to be
+repeating the request with `dry_run: false`. Equivalent mappings and color
+spellings (for example `ctrl` and `lctrl` in a key remap) return `No changes.`
+without rewriting the file, creating a backup, or reloading the daemon.
+Real writes require the daemon to be
 using the standard `%APPDATA%\loomwm\config.toml`, keep the five most recent
 backups alongside it, and request a live reload. If a reload fails after saving,
 the response still provides the diff and undo token, with a `reload_error`. Undo

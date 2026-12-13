@@ -1,0 +1,23 @@
+[package]
+name = "loom-logi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.41", features = ["backup", "bundled"] }
+serde_json.workspace = true
+tempfile = "3"
+thiserror = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

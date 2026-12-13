@@ -1,0 +1,787 @@
+{
+  "schema_version": 26,
+  "profile_keys": [
+    "profile-420fd454-0c36-499d-bde4-146823b16147"
+  ],
+  "profile-420fd454-0c36-499d-bde4-146823b16147": {
+    "activeForApplication": true,
+    "applicationId": "420fd454-0c36-499d-bde4-146823b16147",
+    "assignments": [
+      {
+        "card": {
+          "attribute": "ONE_OF",
+          "continuous": true,
+          "icons": {
+            "icons": [
+              "Gestures.png",
+              "Gestures.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_one_of_gesture_button",
+          "name": "ASSIGNMENT_NAME_GESTURE",
+          "nestedCards": {
+            "custom_gesture": {
+              "attribute": "ADAPTER_4WAYS",
+              "continuous": true,
+              "gestureInfo": {
+                "x": {
+                  "actionDuration": {
+                    "maximumSensitivityActionDurationMs": 200,
+                    "minimumSensitivityActionDurationMs": 200
+                  },
+                  "speedControl": true
+                },
+                "y": {
+                  "actionDuration": {
+                    "maximumSensitivityActionDurationMs": 200,
+                    "minimumSensitivityActionDurationMs": 200
+                  },
+                  "speedControl": true
+                }
+              },
+              "id": "card_global_presets_one_of_gesture_button_custom_gesture",
+              "name": "ASSIGNMENT_NAME_CUSTOM_GESTURE",
+              "nestedCards": {
+                "click": {
+                  "attribute": "MACRO_PLAYBACK",
+                  "continuous": false,
+                  "id": "inner_card_keyboard_shortcut",
+                  "macro": {
+                    "actionName": "keyboard_none",
+                    "icon": "",
+                    "keystroke": {
+                      "code": 43,
+                      "displayCharacter": "Tab",
+                      "modifiers": [
+                        226,
+                        228
+                      ],
+                      "virtualKeyId": "VK_TAB"
+                    },
+                    "onboardable": false,
+                    "type": "KEYSTROKE"
+                  },
+                  "name": "ASSIGNMENT_NAME_KEYBOARD_SHORTCUT",
+                  "nestedCards": {},
+                  "readOnly": false,
+                  "tags": [
+                    "PRESET_TAG_KEY_OR_BUTTON"
+                  ],
+                  "taskId": 65536
+                },
+                "down": {
+                  "attribute": "MACRO_PLAYBACK",
+                  "continuous": false,
+                  "id": "card_global_presets_minimize_window",
+                  "macro": {
+                    "actionName": "",
+                    "icon": "",
+                    "onboardable": false,
+                    "system": {
+                      "action": "MINIMIZE"
+                    },
+                    "type": "SYSTEM"
+                  },
+                  "name": "ASSIGNMENT_NAME_MINIMIZE_WINDOW",
+                  "nestedCards": {},
+                  "readOnly": true,
+                  "tags": [
+                    "PRESET_TAG_KEY_OR_BUTTON",
+                    "PRESET_COMPUTER_FUNCTIONS"
+                  ],
+                  "taskId": 148
+                },
+                "left": {
+                  "attribute": "MACRO_PLAYBACK",
+                  "continuous": false,
+                  "id": "inner_card_keyboard_shortcut",
+                  "macro": {
+                    "actionName": "keyboard_none",
+                    "icon": "",
+                    "keystroke": {
+                      "code": 80,
+                      "displayCharacter": "Left",
+                      "modifiers": [
+                        224,
+                        226
+                      ],
+                      "virtualKeyId": "VK_LEFT"
+                    },
+                    "onboardable": false,
+                    "type": "KEYSTROKE"
+                  },
+                  "name": "ASSIGNMENT_NAME_KEYBOARD_SHORTCUT",
+                  "nestedCards": {},
+                  "readOnly": false,
+                  "tags": [
+                    "PRESET_TAG_KEY_OR_BUTTON"
+                  ],
+                  "taskId": 65536
+                },
+                "right": {
+                  "attribute": "MACRO_PLAYBACK",
+                  "continuous": false,
+                  "id": "inner_card_keyboard_shortcut",
+                  "macro": {
+                    "actionName": "keyboard_none",
+                    "icon": "",
+                    "keystroke": {
+                      "code": 79,
+                      "displayCharacter": "Right",
+                      "modifiers": [
+                        224,
+                        226
+                      ],
+                      "virtualKeyId": "VK_RIGHT"
+                    },
+                    "onboardable": false,
+                    "type": "KEYSTROKE"
+                  },
+                  "name": "ASSIGNMENT_NAME_KEYBOARD_SHORTCUT",
+                  "nestedCards": {},
+                  "readOnly": false,
+                  "tags": [
+                    "PRESET_TAG_KEY_OR_BUTTON"
+                  ],
+                  "taskId": 65536
+                },
+                "up": {
+                  "attribute": "MACRO_PLAYBACK",
+                  "id": "inner_card_keyboard_shortcut",
+                  "macro": {
+                    "actionName": "keyboard_none",
+                    "keystroke": {
+                      "code": 33,
+                      "displayCharacter": "4 / $",
+                      "modifiers": [
+                        224,
+                        225,
+                        226
+                      ],
+                      "virtualKeyId": "VK_4"
+                    },
+                    "type": "KEYSTROKE"
+                  },
+                  "name": "ASSIGNMENT_NAME_KEYBOARD_SHORTCUT",
+                  "tags": [
+                    "PRESET_TAG_KEY_OR_BUTTON"
+                  ],
+                  "taskId": 65536
+                }
+              },
+              "selectedNestedCard": "up",
+              "tags": [
+                "PRESET_TAG_BUTTON",
+                "PRESET_TAG_GESTURE",
+                "PRESET_TAG_CUSTOM_GESTURE"
+              ],
+              "taskId": 65550
+            }
+          },
+          "nestedCardsOrder": [
+            "custom_gesture"
+          ],
+          "selectedNestedCard": "custom_gesture",
+          "tags": [
+            "PRESET_TAG_GESTURE",
+            "PRESET_MOUSE_FUNCTIONS"
+          ],
+          "taskId": 65580
+        },
+        "cardId": "card_global_presets_one_of_gesture_button",
+        "slotId": "mx-master-3s-2b034_c195",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "continuous": false,
+          "id": "card_global_presets_keyboard_shortcut",
+          "macro": {
+            "actionName": "keyboard_none",
+            "icon": "",
+            "keystroke": {
+              "code": 44,
+              "displayCharacter": "Space",
+              "modifiers": [
+                224
+              ],
+              "virtualKeyId": "VK_SPACE"
+            },
+            "onboardable": false,
+            "type": "KEYSTROKE"
+          },
+          "name": "ASSIGNMENT_NAME_KEYBOARD_SHORTCUT",
+          "nestedCards": {},
+          "readOnly": false,
+          "tags": [
+            "PRESET_TAG_KEY_OR_BUTTON"
+          ],
+          "taskId": 65536
+        },
+        "cardId": "card_global_presets_keyboard_shortcut",
+        "slotId": "mx-master-3s-2b034_c196",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "icons": {
+            "icons": [
+              "MiddleClick.png",
+              "MiddleClick.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_middle_button",
+          "macro": {
+            "actionName": "MB3",
+            "mouse": {
+              "action": "BUTTON",
+              "hidUsage": 3
+            },
+            "type": "MOUSE"
+          },
+          "name": "ASSIGNMENT_NAME_MIDDLE_BUTTON",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_MOUSE",
+            "PRESET_MOUSE_FUNCTIONS"
+          ],
+          "taskId": 58
+        },
+        "cardId": "card_global_presets_middle_button",
+        "slotId": "mx-master-3s-2b034_c82",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "category": "ASSIGNMENT_CATEGORY_NAVIGATE_COMPUTER",
+          "icons": {
+            "icons": [
+              "Back.png",
+              "Back.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_back",
+          "macro": {
+            "mouse": {
+              "action": "WIN_BACK"
+            },
+            "type": "MOUSE"
+          },
+          "name": "ASSIGNMENT_NAME_BACK",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_KEY_OR_BUTTON",
+            "PRESET_TAG_LPS_SUPPORTED",
+            "PRESET_COMPUTER_FUNCTIONS"
+          ],
+          "taskId": 59
+        },
+        "cardId": "card_global_presets_win_back",
+        "slotId": "mx-master-3s-2b034_c83",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "category": "ASSIGNMENT_CATEGORY_NAVIGATE_COMPUTER",
+          "icons": {
+            "icons": [
+              "Forward.png",
+              "Forward.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_forward",
+          "macro": {
+            "mouse": {
+              "action": "WIN_FORWARD"
+            },
+            "type": "MOUSE"
+          },
+          "name": "ASSIGNMENT_NAME_FORWARD",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_KEY_OR_BUTTON",
+            "PRESET_TAG_LPS_SUPPORTED",
+            "PRESET_COMPUTER_FUNCTIONS"
+          ],
+          "taskId": 61
+        },
+        "cardId": "card_global_presets_win_forward",
+        "slotId": "mx-master-3s-2b034_c86",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MOUSE_SCROLL_WHEEL_SETTINGS",
+          "id": "9b85425b-8c71-4b15-808c-121100000000",
+          "mouseScrollWheelSettings": {
+            "dir": "NATURAL",
+            "smartshift": {
+              "isEnabled": true,
+              "mode": "FREESPIN",
+              "sensitivity": 83
+            }
+          },
+          "name": "Mouse",
+          "readOnly": true
+        },
+        "cardId": "9b85425b-8c71-4b15-808c-121100000000",
+        "slotId": "mx-master-3s-2b034_mouse_scroll_wheel_settings",
+        "tags": [
+          "UI_PAGE_POINTER"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MOUSE_SETTINGS",
+          "id": "9b85425b-8c71-4b15-808c-120400000000",
+          "mouseSettings": {
+            "pointerSpeed": {
+              "active": {}
+            }
+          },
+          "name": "Mouse",
+          "readOnly": true
+        },
+        "cardId": "9b85425b-8c71-4b15-808c-120400000000",
+        "slotId": "mx-master-3s-2b034_mouse_settings",
+        "tags": [
+          "UI_PAGE_POINTER"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MOUSE_THUMB_WHEEL_SETTINGS",
+          "id": "9b85425b-8c71-4b15-808c-121000000000",
+          "mouseThumbWheelSettings": {
+            "dir": "STANDARD",
+            "isSmooth": true
+          },
+          "name": "Mouse",
+          "readOnly": true
+        },
+        "cardId": "9b85425b-8c71-4b15-808c-121000000000",
+        "slotId": "mx-master-3s-2b034_mouse_thumb_wheel_settings",
+        "tags": [
+          "UI_PAGE_POINTER"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "ADAPTER_2WAYS",
+          "continuous": false,
+          "gestureInfo": {
+            "x": {
+              "actionDuration": {
+                "maximumSensitivityActionDurationMs": 100,
+                "minimumSensitivityActionDurationMs": 100
+              },
+              "autoRepeat": false,
+              "invertable": true,
+              "speedControl": true
+            }
+          },
+          "icons": {
+            "icons": [
+              "ShortcutX2.png",
+              "ShortcutX2.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_keystroke_2ways",
+          "name": "ASSIGNMENT_NAME_APP_COMMON_KEYSTROKE",
+          "nestedCards": {
+            "left": {
+              "attribute": "MACRO_PLAYBACK",
+              "continuous": false,
+              "id": "inner_card_keyboard_shortcut",
+              "macro": {
+                "actionName": "keyboard_none",
+                "icon": "",
+                "keystroke": {
+                  "code": 66,
+                  "displayCharacter": "F9",
+                  "modifiers": [
+                    224,
+                    226,
+                    225
+                  ],
+                  "virtualKeyId": "VK_F9"
+                },
+                "onboardable": false,
+                "type": "KEYSTROKE"
+              },
+              "name": "ASSIGNMENT_NAME_KEYBOARD_SHORTCUT",
+              "nestedCards": {},
+              "readOnly": false,
+              "tags": [
+                "PRESET_TAG_KEY_OR_BUTTON"
+              ],
+              "taskId": 65536
+            },
+            "right": {
+              "attribute": "MACRO_PLAYBACK",
+              "continuous": false,
+              "id": "inner_card_keyboard_shortcut",
+              "macro": {
+                "actionName": "keyboard_none",
+                "icon": "",
+                "keystroke": {
+                  "code": 67,
+                  "displayCharacter": "F10",
+                  "modifiers": [
+                    224,
+                    226,
+                    225
+                  ],
+                  "virtualKeyId": "VK_F10"
+                },
+                "onboardable": false,
+                "type": "KEYSTROKE"
+              },
+              "name": "ASSIGNMENT_NAME_KEYBOARD_SHORTCUT",
+              "nestedCards": {},
+              "readOnly": false,
+              "tags": [
+                "PRESET_TAG_KEY_OR_BUTTON"
+              ],
+              "taskId": 65536
+            }
+          },
+          "readOnly": false,
+          "tags": [
+            "PRESET_TAG_THUMBWHEEL",
+            "PRESET_TAG_ANALOG_CONTROL",
+            "PRESET_KEYBOARD_FUNCTIONS"
+          ],
+          "taskId": 65650
+        },
+        "cardId": "card_global_presets_win_keystroke_2ways",
+        "slotId": "mx-master-3s-2b034_thumb_wheel_adapter",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+          "icons": {
+            "icons": [
+              "Cut.png",
+              "Cut.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_cut",
+          "macro": {
+            "actionName": "Ctrl + X",
+            "keystroke": {
+              "code": 27,
+              "modifiers": [
+                224
+              ]
+            },
+            "type": "KEYSTROKE"
+          },
+          "name": "ASSIGNMENT_NAME_CUT",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_KEY_OR_BUTTON",
+            "PRESET_COMPUTER_FUNCTIONS"
+          ],
+          "taskId": 81
+        },
+        "cardId": "card_global_presets_win_cut",
+        "slotId": "radial-menu-virtual-device-10000000_c408",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+          "icons": {
+            "icons": [
+              "Copy.png",
+              "Copy.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_copy",
+          "macro": {
+            "actionName": "Ctrl + C",
+            "keystroke": {
+              "code": 6,
+              "modifiers": [
+                224
+              ]
+            },
+            "type": "KEYSTROKE"
+          },
+          "name": "ASSIGNMENT_NAME_COPY",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_KEY_OR_BUTTON",
+            "PRESET_COMPUTER_FUNCTIONS"
+          ],
+          "taskId": 78
+        },
+        "cardId": "card_global_presets_win_copy",
+        "slotId": "radial-menu-virtual-device-10000000_c409",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+          "icons": {
+            "icons": [
+              "Paste.png",
+              "Paste.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_paste",
+          "macro": {
+            "actionName": "Ctrl + V",
+            "keystroke": {
+              "code": 25,
+              "modifiers": [
+                224
+              ]
+            },
+            "type": "KEYSTROKE"
+          },
+          "name": "ASSIGNMENT_NAME_PASTE",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_KEY_OR_BUTTON",
+            "PRESET_COMPUTER_FUNCTIONS"
+          ],
+          "taskId": 133
+        },
+        "cardId": "card_global_presets_win_paste",
+        "slotId": "radial-menu-virtual-device-10000000_c410",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "category": "ASSIGNMENT_CATEGORY_NAVIGATE_COMPUTER",
+          "icons": {
+            "icons": [
+              "Forward.png",
+              "Forward.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_forward",
+          "macro": {
+            "mouse": {
+              "action": "WIN_FORWARD"
+            },
+            "type": "MOUSE"
+          },
+          "name": "ASSIGNMENT_NAME_FORWARD",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_KEY_OR_BUTTON",
+            "PRESET_TAG_LPS_SUPPORTED",
+            "PRESET_COMPUTER_FUNCTIONS"
+          ],
+          "taskId": 61
+        },
+        "cardId": "card_global_presets_win_forward",
+        "slotId": "radial-menu-virtual-device-10000000_c411",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "category": "ASSIGNMENT_CATEGORY_NAVIGATE_COMPUTER",
+          "icons": {
+            "icons": [
+              "Back.png",
+              "Back.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_back",
+          "macro": {
+            "mouse": {
+              "action": "WIN_BACK"
+            },
+            "type": "MOUSE"
+          },
+          "name": "ASSIGNMENT_NAME_BACK",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_KEY_OR_BUTTON",
+            "PRESET_TAG_LPS_SUPPORTED",
+            "PRESET_COMPUTER_FUNCTIONS"
+          ],
+          "taskId": 59
+        },
+        "cardId": "card_global_presets_win_back",
+        "slotId": "radial-menu-virtual-device-10000000_c412",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+          "icons": {
+            "icons": [
+              "Undo.png",
+              "Undo.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_undo",
+          "macro": {
+            "actionName": "Ctrl + Z",
+            "keystroke": {
+              "code": 29,
+              "modifiers": [
+                224
+              ],
+              "virtualKeyId": "VK_Z"
+            },
+            "type": "KEYSTROKE"
+          },
+          "name": "ASSIGNMENT_NAME_UNDO",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_BUTTON",
+            "PRESET_COMPUTER_FUNCTIONS"
+          ],
+          "taskId": 134
+        },
+        "cardId": "card_global_presets_win_undo",
+        "slotId": "radial-menu-virtual-device-10000000_c413",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "MACRO_PLAYBACK",
+          "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+          "icons": {
+            "icons": [
+              "Redo.png",
+              "Redo.svg"
+            ],
+            "uri": "pipeline://system_actions/"
+          },
+          "id": "card_global_presets_win_redo",
+          "macro": {
+            "actionName": "Ctrl + Y",
+            "keystroke": {
+              "code": 28,
+              "modifiers": [
+                224
+              ],
+              "virtualKeyId": "VK_Y"
+            },
+            "type": "KEYSTROKE"
+          },
+          "name": "ASSIGNMENT_NAME_REDO",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_BUTTON",
+            "PRESET_COMPUTER_FUNCTIONS"
+          ],
+          "taskId": 139
+        },
+        "cardId": "card_global_presets_win_redo",
+        "slotId": "radial-menu-virtual-device-10000000_c414",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      },
+      {
+        "card": {
+          "attribute": "FOLDER",
+          "icons": {
+            "icons": [
+              "Folder.png",
+              "Folder.svg"
+            ],
+            "uri": "pipeline://88b73d28-24d8-47bd-84a2-c45cad5640d3/actions.bundle/"
+          },
+          "id": "card_global_presets_folder",
+          "name": "ASSIGNMENT_NAME_FOLDER",
+          "readOnly": true,
+          "tags": [
+            "PRESET_TAG_FOLDER"
+          ]
+        },
+        "cardId": "card_global_presets_folder",
+        "slotId": "radial-menu-virtual-device-10000000_c415",
+        "tags": [
+          "UI_PAGE_BUTTONS"
+        ]
+      }
+    ],
+    "id": "420fd454-0c36-499d-bde4-146823b16147",
+    "name": "PROFILE_NAME_DEFAULT"
+  },
+  "ever_connected_devices": {
+    "devices": [
+      {
+        "connectionType": "BLE",
+        "deviceModel": "2b034",
+        "deviceType": "MOUSE",
+        "extendedModelId": 3,
+        "slotPrefix": "046d_b034"
+      },
+      {
+        "connectionType": "BLE",
+        "deviceModel": "2b034_ext3",
+        "deviceType": "MOUSE",
+        "extendedModelId": 3,
+        "slotPrefix": "mx-master-3s-2b034"
+      },
+      {
+        "connectionType": "USB",
+        "deviceModel": "8c354",
+        "extendedModelId": 2,
+        "slotPrefix": "046d_c354"
+      },
+      {
+        "deviceModel": "8c354_ext2",
+        "deviceType": "CONTEXTUAL_KEYS",
+        "extendedModelId": 2,
+        "slotPrefix": "cc-keys-8c354"
+      }
+    ]
+  }
+}

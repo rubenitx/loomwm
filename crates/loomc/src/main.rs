@@ -83,7 +83,7 @@ fn check_config_path(path: &std::path::Path) -> Result<(), String> {
         Ok(reply["ok"] == true
             && reply["path"]
                 .as_str()
-                .is_some_and(|loaded| path == std::path::Path::new(loaded)))
+                .is_some_and(|loaded| same_config_path(&path, loaded)))
     };
     match check().map_err(|error| format!("could not check running loomwm config: {error}"))? {
         true => Ok(()),
@@ -91,6 +91,48 @@ fn check_config_path(path: &std::path::Path) -> Result<(), String> {
             Err("the running loomwm is not using the default config; refusing to edit it".into())
         }
     }
+}
+
+#[cfg(any(windows, test))]
+fn same_config_path(path: &std::path::Path, reported: &str) -> bool {
+    use std::borrow::Cow;
+
+    fn normalize(path: &str) -> Cow<'_, str> {
+        let Some(verbatim) = path.strip_prefix(r"\\?\") else {
+            return path.into();
+        };
+        if verbatim
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"UNC\"))
+        {
+            return format!(r"\\{}", &verbatim[4..]).into();
+        }
+        if verbatim.as_bytes().get(1..3) == Some(b":\\") {
+            return verbatim.into();
+        }
+        path.into()
+    }
+
+    let Some(path) = path.to_str() else {
+        return false;
+    };
+    let (path, reported) = (normalize(path), normalize(reported));
+    windows_path_eq(&path, &reported)
+}
+
+#[cfg(windows)]
+fn windows_path_eq(a: &str, b: &str) -> bool {
+    use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+
+    let a: Vec<_> = a.encode_utf16().collect();
+    let b: Vec<_> = b.encode_utf16().collect();
+    // SAFETY: the UTF-16 slices stay alive for the duration of this call.
+    unsafe { CompareStringOrdinal(&a, &b, true) == CSTR_EQUAL }
+}
+
+#[cfg(all(test, not(windows)))]
+fn windows_path_eq(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 #[cfg(windows)]
@@ -128,4 +170,33 @@ fn connect() -> std::io::Result<std::fs::File> {
 fn main() -> std::process::ExitCode {
     eprintln!("loomc only runs on Windows");
     std::process::ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn config_path_guard_matches_windows_spelling_variants() {
+        use super::same_config_path;
+        use std::path::Path;
+        for (canonical, reported) in [
+            (
+                r"\\?\C:\Users\Me\config.toml",
+                r"\\?\C:\Users\Me\config.toml",
+            ),
+            (r"\\?\C:\Users\Me\config.toml", r"c:\users\me\CONFIG.toml"),
+            (
+                r"\\?\UNC\server\share\config.toml",
+                r"\\SERVER\share\config.toml",
+            ),
+        ] {
+            assert!(
+                same_config_path(Path::new(canonical), reported),
+                "{reported}"
+            );
+        }
+        assert!(!same_config_path(
+            Path::new(r"\\?\C:\a\config.toml"),
+            r"C:\b\config.toml"
+        ));
+    }
 }

@@ -93,7 +93,11 @@ impl Fixture {
     }
 
     fn files(&self) -> usize {
-        fs::read_dir(&self.dir).unwrap().count()
+        fs::read_dir(&self.dir)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_name() != "config.toml.loomc.lock")
+            .count()
     }
 }
 
@@ -518,4 +522,124 @@ fn rejects_conflicting_shortcuts_invalid_values_and_shell_commands_without_writi
         assert_eq!(f.files(), 1);
         assert_eq!(f.reloads, 0);
     }
+}
+
+#[test]
+fn abandoned_write_lock_does_not_block_mcp_apply() {
+    for record in [
+        format!(
+            "{} {}",
+            u32::MAX,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        ),
+        format!("{} 1", std::process::id()),
+        String::new(),
+    ] {
+        let mut f = Fixture::new();
+        let lock = f.dir.join("config.toml.loomc.lock");
+        fs::write(&lock, record).unwrap();
+        let (error, result) = f.call(
+            "set_appearance",
+            json!({"accent":"#123456","dry_run":false}),
+        );
+        assert!(!error, "{result}");
+        assert_eq!(result["applied"], true);
+        assert!(f.disk().contains("#123456"));
+        assert_eq!(f.reloads, 1);
+        let metadata = fs::read_to_string(lock).unwrap();
+        let (pid, acquired) = metadata.trim().split_once(' ').unwrap();
+        assert_eq!(pid.parse::<u32>().unwrap(), std::process::id());
+        assert!(acquired.parse::<u64>().unwrap() > 1);
+    }
+}
+
+#[test]
+fn a_failed_atomic_save_leaves_the_original_and_never_touches_an_existing_temp() {
+    let mut f = Fixture::new();
+    let before = f.disk();
+    let temp = f
+        .dir
+        .join(format!(".config.toml.{}.tmp", std::process::id()));
+    fs::write(&temp, "unrelated contents").unwrap();
+    let (error, result) = f.call(
+        "set_appearance",
+        json!({"accent":"#123456","dry_run":false}),
+    );
+    assert!(error, "{result}");
+    assert_eq!(f.disk(), before);
+    assert_eq!(fs::read_to_string(temp).unwrap(), "unrelated contents");
+    assert_eq!(f.reloads, 0);
+    assert!(
+        !f.dir
+            .join("config.toml.loomc-00000000000000000001.bak.json")
+            .exists()
+    );
+}
+
+#[test]
+fn failed_save_preserves_the_backup_if_the_current_file_cannot_be_confirmed() {
+    for changed in [false, true] {
+        let f = Fixture::new();
+        let before = f.disk();
+        let backup = f
+            .dir
+            .join("config.toml.loomc-00000000000000000001.bak.json");
+        fs::write(&backup, &before).unwrap();
+        if changed {
+            fs::write(&f.path, "concurrent edit").unwrap();
+        } else {
+            fs::rename(&f.path, f.dir.join("external-config")).unwrap();
+        }
+        let error = super::store::save_failure(&f.path, &before, &backup, "save failed");
+        assert!(
+            error.starts_with("save failed; recovery backup retained at "),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(backup).unwrap(), before);
+        if changed {
+            assert_eq!(f.disk(), "concurrent edit");
+        } else {
+            assert!(!f.path.exists());
+        }
+    }
+}
+
+#[test]
+fn a_live_writer_keeps_its_lock_even_if_the_record_is_old() {
+    let mut f = Fixture::new();
+    let before = f.disk();
+    let lock = f.dir.join("config.toml.loomc.lock");
+    let record = format!("{} 1", std::process::id());
+    fs::write(&lock, &record).unwrap();
+    let owner = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    owner.try_lock().unwrap();
+    let (error, result) = f.call(
+        "set_appearance",
+        json!({"accent":"#123456","dry_run":false}),
+    );
+    assert!(error, "{result}");
+    assert!(
+        result
+            .as_str()
+            .unwrap()
+            .starts_with("could not lock config: ")
+    );
+    assert_eq!(f.disk(), before);
+    assert_eq!(f.reloads, 0);
+    assert_eq!(f.files(), 1);
+    drop(owner);
+    assert_eq!(fs::read_to_string(&lock).unwrap(), record);
+    let (error, result) = f.call(
+        "set_appearance",
+        json!({"accent":"#123456","dry_run":false}),
+    );
+    assert!(!error, "{result}");
+    assert_eq!(f.reloads, 1);
 }

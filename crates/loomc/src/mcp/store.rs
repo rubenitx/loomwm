@@ -2,6 +2,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write as _,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use loom_win32::protocol::config::{Config, ConfigEdit, ConfigEditor};
@@ -88,19 +89,39 @@ fn backups(path: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(backups)
 }
 
-struct WriteLock(PathBuf);
+const LOCK: &str = "config.toml.loomc.lock";
+
+struct WriteLock {
+    _file: File,
+}
 
 impl WriteLock {
     fn acquire(path: &Path) -> Result<Self, String> {
-        let lock = path.with_file_name("config.toml.loomc.lock");
-        File::create_new(&lock).map_err(|error| format!("could not lock config: {error}"))?;
-        Ok(Self(lock))
-    }
-}
-
-impl Drop for WriteLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let lock = path.with_file_name(LOCK);
+        let acquire = || -> std::io::Result<File> {
+            if fs::symlink_metadata(&lock).is_ok_and(|metadata| !metadata.is_file()) {
+                return Err(std::io::Error::other("lock path is not a regular file"));
+            }
+            // Keep the file in place: deleting it can let two writers lock different files.
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(lock)?;
+            // The OS releases the lock on exit; any record we can lock is already stale.
+            file.try_lock()?;
+            let acquired = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            file.set_len(0)?;
+            writeln!(file, "{} {}", std::process::id(), acquired.as_secs())?;
+            file.flush()?;
+            Ok(file)
+        };
+        acquire()
+            .map(|file| Self { _file: file })
+            .map_err(|error| format!("could not lock config: {error}"))
     }
 }
 
@@ -174,8 +195,7 @@ fn commit(
         return Err(error.to_string());
     }
     if let Err(error) = editor.save(path) {
-        let _ = fs::remove_file(&backup);
-        return Err(error.to_string());
+        return Err(save_failure(path, before, &backup, &error.to_string()));
     }
     let mut result = json!({"dry_run": false, "applied": true, "diff": diff, "undo_token": token});
     match reload(path, ReloadPhase::Reload) {
@@ -189,6 +209,14 @@ fn commit(
         }
     }
     Ok(result)
+}
+
+pub(super) fn save_failure(path: &Path, before: &str, backup: &Path, error: &str) -> String {
+    if read(path).is_ok_and(|current| current == before) && fs::remove_file(backup).is_ok() {
+        error.to_owned()
+    } else {
+        format!("{error}; recovery backup retained at {}", backup.display())
+    }
 }
 
 fn diff(before: &str, after: &str) -> String {

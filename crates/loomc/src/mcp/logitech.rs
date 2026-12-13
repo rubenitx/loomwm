@@ -35,8 +35,8 @@ pub(super) fn definitions() -> [Value; 4] {
             json!({
                 "device":string, "profile":string, "slot":string, "arm":string,
                 "action":{"type":"string","enum":["copy","paste","cut","undo","redo","back","forward","middle_click","minimize","do_nothing","keystroke"]},
-                "hid":{"type":"integer","minimum":0,"maximum":255},
-                "modifiers":{"type":"array","items":{"type":"integer","minimum":224,"maximum":231},"maxItems":8}
+                "hid":{"type":"integer","enum":(0..=u8::MAX).filter(|&hid| Action::supports_hid(hid)).collect::<Vec<_>>()},
+                "modifiers":{"type":"array","items":{"type":"integer","minimum":224,"maximum":231},"maxItems":8,"uniqueItems":true}
             }),
             json!(["device", "profile", "slot", "action"]),
         ),
@@ -136,8 +136,7 @@ impl Session {
                     return Ok(preview(plan.diff(), token));
                 }
                 let undo = new_token("undo")?;
-                let (_, plan) = self.plan.take().expect("validated plan");
-                let result = commit(&plan, &undo)?;
+                let (result, plan) = complete(&mut self.plan, |plan| commit(plan, &undo))?;
                 self.undo = Some((undo, plan.reverse()));
                 Ok(result)
             }
@@ -152,8 +151,7 @@ impl Session {
                     return Ok(preview(plan.diff(), token));
                 }
                 let undo = new_token("undo")?;
-                let (_, plan) = self.undo.take().expect("validated undo");
-                let result = commit(&plan, &undo)?;
+                let (result, plan) = complete(&mut self.undo, |plan| commit(plan, &undo))?;
                 self.undo = Some((undo, plan.reverse()));
                 self.plan = None;
                 Ok(result)
@@ -161,6 +159,16 @@ impl Session {
             _ => unreachable!(),
         }
     }
+}
+
+fn complete<P, T>(
+    pending: &mut Option<(String, P)>,
+    commit: impl FnOnce(&P) -> Result<T, String>,
+) -> Result<(T, P), String> {
+    let (_, plan) = pending.as_ref().expect("validated pending change");
+    let result = commit(plan)?;
+    let (_, plan) = pending.take().expect("committed pending change");
+    Ok((result, plan))
 }
 
 fn new_token(kind: &str) -> Result<String, String> {
@@ -188,13 +196,15 @@ fn action(name: &str, hid: Option<&Value>, modifiers: Option<&Value>) -> Result<
         let usage = |value: &Value| value.as_u64().and_then(|n| u8::try_from(n).ok());
         let hid = hid
             .and_then(usage)
+            .filter(|&hid| Action::supports_hid(hid))
             .ok_or("keystroke requires a valid hid usage")?;
         let modifiers = match modifiers {
             None => Vec::new(),
             Some(value) => value
                 .as_array()
                 .filter(|values| values.len() <= 8)
-                .and_then(|values| values.iter().map(usage).collect())
+                .and_then(|values| values.iter().map(usage).collect::<Option<Vec<_>>>())
+                .filter(|values| Action::valid_modifiers(values))
                 .ok_or("invalid modifiers")?,
         };
         return Ok(Action::Keystroke { hid, modifiers });
@@ -229,5 +239,82 @@ fn with_settings<T>(f: impl FnOnce(Settings<'_>) -> Result<T, String>) -> Result
     {
         drop(f);
         Err("Logi Options+ is only available on Windows".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_commit_can_retry_the_same_pending_token() {
+        for token in ["apply", "undo"] {
+            let mut pending = Some((token.to_string(), "change"));
+            let observed = complete(&mut pending, |change| {
+                assert_eq!(*change, "change");
+                Err::<(), _>("simulated commit failure".into())
+            });
+            assert_eq!(observed, Err("simulated commit failure".into()));
+            assert_eq!(pending, Some((token.to_string(), "change")));
+            let (response, change) = complete(&mut pending, |change| {
+                assert_eq!(*change, "change");
+                Ok("committed")
+            })
+            .unwrap();
+            assert_eq!((response, change), ("committed", "change"));
+            assert!(pending.is_none());
+        }
+    }
+
+    #[test]
+    fn keystroke_schema_and_actual_mcp_validation_reject_unsupported_usages() {
+        let props = definitions()[1]["inputSchema"]["properties"].clone();
+        assert_eq!(props["modifiers"]["uniqueItems"], true);
+        let hid_enum = props["hid"]["enum"].as_array().unwrap();
+        for code in [4, 44, 58, 76, 82] {
+            assert!(hid_enum.contains(&json!(code)));
+            assert_eq!(
+                action("keystroke", Some(&json!(code)), Some(&json!([224, 231]))),
+                Ok(Action::Keystroke {
+                    hid: code,
+                    modifiers: vec![224, 231]
+                })
+            );
+        }
+        let mut session = Session::default();
+        for (hid, modifiers, expected) in [
+            (json!(0), json!([]), "keystroke requires a valid hid usage"),
+            (json!(45), json!([]), "keystroke requires a valid hid usage"),
+            (json!(83), json!([]), "keystroke requires a valid hid usage"),
+            (
+                json!(255),
+                json!([]),
+                "keystroke requires a valid hid usage",
+            ),
+            (
+                json!(256),
+                json!([]),
+                "keystroke requires a valid hid usage",
+            ),
+            (json!(4), json!([223]), "invalid modifiers"),
+            (json!(4), json!([232]), "invalid modifiers"),
+            (json!(4), json!([224, 224]), "invalid modifiers"),
+            (
+                json!(4),
+                json!([224, 225, 226, 227, 228, 229, 230, 231, 231]),
+                "invalid modifiers",
+            ),
+            (json!(4), json!(224), "invalid modifiers"),
+        ] {
+            assert!(!hid_enum.contains(&hid) || hid == 4);
+            let args = json!({"device":"unused","profile":"unused","slot":"unused","action":"keystroke","hid":hid,"modifiers":modifiers});
+            assert_eq!(
+                session.call(PLAN, &args, Mode::External),
+                Err(expected.into()),
+                "{args}"
+            );
+        }
+        assert!(session.plan.is_none());
+        assert!(session.undo.is_none());
     }
 }

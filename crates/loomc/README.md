@@ -50,10 +50,13 @@ local stdio transport. The server exposes settings, not general file or shell ac
 - `list_logitech_devices`: list known Logi Options+ devices and assignable controls.
 - `plan_logitech_change`: preview an assignment using the device ID, profile,
   slot and optional gesture arm. Omit `arm` for buttons without a gesture arm.
+  Keystrokes use the supported USB HID codes listed in the tool schema, with
+  distinct modifier usages in the range 224–231.
 - `apply_logitech_change`: use the returned `plan_token` in the same MCP session;
   set `dry_run: false` only after approval. A successful write makes a backup and
   restarts Options+. `undo_logitech_change` uses that session's `undo_token` to
   reverse the affected assignment only, and refuses if it has changed since apply.
+  If a commit fails, its token stays valid for retry; the assignment is checked again.
 
 `loomc mcp --preview-only` forces all write and undo requests to remain previews,
 even with `dry_run: false`. Settings' Assistant uses this mode for model requests
@@ -65,6 +68,9 @@ using the standard `%APPDATA%\loomwm\config.toml`, keep the five most recent
 backups alongside it, and request a live reload. If a reload fails after saving,
 the response still provides the diff and undo token, with a `reload_error`. Undo
 also makes a backup, and refuses to overwrite subsequent edits. Avoid editing the
-same configuration concurrently in Settings or a text editor. If a crashed MCP
-process leaves behind `config.toml.loomc.lock`, close all MCP sessions before
-removing that lock file.
+same configuration concurrently in Settings or a text editor. MCP replaces the
+config atomically and reports the retained backup path if a failed save leaves
+the config state uncertain. The adjacent `config.toml.loomc.lock` file records
+the latest writer's PID and acquisition time (Unix seconds). Leave it in place:
+the OS releases the actual lock when that writer exits, even after a crash.
+An old record does not block writes, and an active lock does not expire.

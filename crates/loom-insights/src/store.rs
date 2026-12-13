@@ -89,6 +89,8 @@ struct Inner {
     clock: Clock,
     stop: Mutex<bool>,
     wake: Condvar,
+    /// Serializes snapshot-and-write so a flush can never publish data a later clear removed.
+    io: Mutex<()>,
 }
 
 /// The activity store shared by the window manager (which records) and the settings window
@@ -117,6 +119,7 @@ impl Insights {
             clock,
             stop: Mutex::new(false),
             wake: Condvar::new(),
+            io: Mutex::new(()),
         }))
     }
 
@@ -185,6 +188,7 @@ impl Insights {
         let Some(path) = &self.0.path else {
             return Ok(());
         };
+        let _io = lock(&self.0.io);
         let reading = (self.0.clock)();
         let json = {
             let mut recorder = self.recorder();
@@ -219,7 +223,9 @@ impl Insights {
                     }
                     if timeout.timed_out() {
                         drop(stopped);
-                        let _ = insights.flush();
+                        if let Err(error) = insights.flush() {
+                            log::warn!("insights flush failed: {error}");
+                        }
                         stopped = lock(&inner.stop);
                     }
                 }

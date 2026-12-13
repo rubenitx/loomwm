@@ -26,6 +26,11 @@ jobs:
           New-Item -ItemType Directory -Force $name | Out-Null
           Copy-Item target/release/loomwm.exe, target/release/loomc.exe, README.md, LICENSE-MIT, LICENSE-APACHE $name
           Copy-Item crates/loom-config/default.toml "$name/config.example.toml"
+          @(
+            'Extract the zip, open PowerShell in this folder, and run .\loomwm.exe install.'
+            'Use .\loomwm.exe install --no-autostart to leave sign-in settings unchanged.'
+            'Launch loomwm from the Start menu. See README.md for uninstall instructions.'
+          ) | Set-Content -Encoding ascii "$name/INSTALL.txt"
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5

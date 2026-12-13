@@ -52,16 +52,32 @@ AutoHotkey together.
 
 ## Install
 
-Download the `loomwm-windows-x64` artifact from the latest
-[CI run](https://github.com/rubenitx/loomwm/actions/workflows/ci.yml) (it contains `loomwm.exe`
-and `loomc.exe`), or build from source:
+Download and extract the Windows x64 zip from [Releases](https://github.com/rubenitx/loomwm/releases)
+(or use the `loomwm-windows-x64` artifact from the latest
+[CI run](https://github.com/rubenitx/loomwm/actions/workflows/ci.yml)). In PowerShell, from the extracted folder, run:
+
+```powershell
+.\loomwm.exe install
+```
+
+This copies `loomwm.exe` and its sibling `loomc.exe` (if present) to `%LOCALAPPDATA%\Programs\loomwm`,
+creates a Start Menu shortcut that Windows Search and Raycast can find, and enables autostart for
+that installation. Use `install --no-autostart` to leave the sign-in registration unchanged.
+To update, run `install` from the new extracted folder, then restart loomwm.
+
+To build and install from source:
 
 ```powershell
 git clone https://github.com/rubenitx/loomwm
 cd loomwm
 cargo build --release          # needs Rust (MSVC) and the Windows SDK
-.\target\release\loomwm.exe
+.\target\release\loomwm.exe install
 ```
+
+To uninstall, run `loomwm.exe uninstall` (use the full path if needed). This disables autostart and
+removes the Start Menu shortcut without touching your configuration or Insights data. Quit loomwm
+with `loomc quit` or <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>, then delete
+`%LOCALAPPDATA%\Programs\loomwm` manually after the uninstall command exits.
 
 Launching `loomwm.exe` again while it runs (Start menu, Raycast, Win+R) opens its settings.
 

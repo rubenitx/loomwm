@@ -52,6 +52,15 @@ pub(super) fn run(_: Action, _: Option<&Path>) -> io::Result<&'static str> {
 
 #[cfg(windows)]
 pub(super) fn run(action: Action, config: Option<&Path>) -> io::Result<&'static str> {
+    run_for(action, config, None)
+}
+
+#[cfg(windows)]
+pub(super) fn run_for(
+    action: Action,
+    config: Option<&Path>,
+    executable: Option<&Path>,
+) -> io::Result<&'static str> {
     use std::{mem::size_of_val, os::windows::ffi::OsStrExt};
     use windows::Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
@@ -67,7 +76,15 @@ pub(super) fn run(action: Action, config: Option<&Path>) -> io::Result<&'static 
 
     let (result, message) = match action {
         Action::Enable => {
-            let exe: Vec<_> = std::env::current_exe()?.as_os_str().encode_wide().collect();
+            let current;
+            let exe = match executable {
+                Some(path) => path,
+                None => {
+                    current = std::env::current_exe()?;
+                    &current
+                }
+            };
+            let exe: Vec<_> = exe.as_os_str().encode_wide().collect();
             // Sign-in does not use the caller's working directory.
             let config = config
                 .map(std::path::absolute)

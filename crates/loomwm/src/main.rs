@@ -17,10 +17,11 @@ mod bar_link;
 mod cli_tests;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod config_fallback;
+mod installation;
 #[cfg(windows)]
 mod startup;
 
-const USAGE: &str = "usage: loomwm [--config <path>] [--no-bar] [--dry-run] [--version] [--help]\n       loomwm autostart enable [--config <path>]\n       loomwm autostart disable|status";
+const USAGE: &str = "usage: loomwm [--config <path>] [--no-bar] [--dry-run] [--version] [--help]\n       loomwm autostart enable [--config <path>]\n       loomwm autostart disable|status\n       loomwm install [--no-autostart]\n       loomwm uninstall";
 
 #[derive(Default)]
 struct Options {
@@ -32,6 +33,8 @@ struct Options {
 enum Action {
     Run(Options),
     Autostart(autostart::Action, Option<PathBuf>),
+    Install { autostart: bool },
+    Uninstall,
     Help,
     Version,
 }
@@ -50,10 +53,31 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
             "autostart" if !options.no_bar && !options.dry_run => {
                 return parse_autostart(args, options.config);
             }
+            "install" | "uninstall"
+                if options.config.is_none() && !options.no_bar && !options.dry_run =>
+            {
+                return parse_installation(arg == "install", args);
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
     Ok(Action::Run(options))
+}
+
+fn parse_installation(install: bool, args: impl Iterator<Item = String>) -> Result<Action, String> {
+    let mut autostart = true;
+    for arg in args {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(Action::Help),
+            "--no-autostart" if install && autostart => autostart = false,
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    if install {
+        Ok(Action::Install { autostart })
+    } else {
+        Ok(Action::Uninstall)
+    }
 }
 
 fn config_path(args: &mut impl Iterator<Item = String>) -> Result<PathBuf, String> {
@@ -333,6 +357,8 @@ fn execute(args: impl Iterator<Item = String>, out: &mut impl Write, err: &mut i
             writeln!(out, "loomwm {}", env!("CARGO_PKG_VERSION")).map_err(Into::into)
         }
         Action::Run(options) => run(options, out),
+        Action::Install { autostart } => installation::install(autostart, out),
+        Action::Uninstall => installation::uninstall(out),
         Action::Autostart(action, config) => autostart::run(action, config.as_deref())
             .and_then(|message| writeln!(out, "{message}"))
             .map_err(Into::into),

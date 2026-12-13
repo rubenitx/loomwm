@@ -1,6 +1,6 @@
 use super::{Action, execute, parse};
 
-const EXPECTED_USAGE: &str = "usage: loomwm [--config <path>] [--no-bar] [--dry-run] [--version] [--help]\n       loomwm autostart enable [--config <path>]\n       loomwm autostart disable|status\n";
+const EXPECTED_USAGE: &str = "usage: loomwm [--config <path>] [--no-bar] [--dry-run] [--version] [--help]\n       loomwm autostart enable [--config <path>]\n       loomwm autostart disable|status\n       loomwm install [--no-autostart]\n       loomwm uninstall\n";
 
 fn invoke(args: &[&str]) -> (u8, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -132,6 +132,81 @@ fn autostart_accepts_every_operation_but_requires_windows() {
                 1,
                 String::new(),
                 "loomwm: autostart is only supported on Windows\n".into()
+            )
+        );
+    }
+}
+
+#[test]
+fn install_enables_autostart_unless_explicitly_skipped() {
+    for (args, expected) in [
+        (&["install"][..], true),
+        (&["install", "--no-autostart"][..], false),
+    ] {
+        assert!(
+            matches!(parse(args.iter().copied().map(String::from)), Ok(Action::Install { autostart }) if autostart == expected)
+        );
+    }
+    assert!(matches!(
+        parse(["uninstall".into()].into_iter()),
+        Ok(Action::Uninstall)
+    ));
+}
+
+#[test]
+fn install_and_uninstall_help_does_not_run_the_commands() {
+    for command in ["install", "uninstall"] {
+        assert_eq!(
+            invoke(&[command, "--help"]),
+            (0, EXPECTED_USAGE.into(), String::new())
+        );
+        assert_eq!(invoke(&[command, "-h"]), invoke(&[command, "--help"]));
+    }
+}
+
+#[test]
+fn installation_rejects_unsupported_and_duplicate_options() {
+    for (args, option) in [
+        (&["install", "--config", "other.toml"][..], "--config"),
+        (
+            &["install", "--no-autostart", "--no-autostart"][..],
+            "--no-autostart",
+        ),
+        (&["uninstall", "--no-autostart"][..], "--no-autostart"),
+        (&["--no-bar", "install"][..], "install"),
+        (&["--dry-run", "uninstall"][..], "uninstall"),
+        (&["--config", "other.toml", "install"][..], "install"),
+        (&["--no-autostart"][..], "--no-autostart"),
+        (
+            &["autostart", "enable", "--no-autostart"][..],
+            "--no-autostart",
+        ),
+    ] {
+        assert_eq!(
+            invoke(args),
+            (
+                2,
+                String::new(),
+                format!("unknown argument: {option}\n{EXPECTED_USAGE}")
+            )
+        );
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn installation_commands_are_recognized_but_require_windows() {
+    for args in [
+        &["install"][..],
+        &["install", "--no-autostart"],
+        &["uninstall"],
+    ] {
+        assert_eq!(
+            invoke(args),
+            (
+                1,
+                String::new(),
+                format!("loomwm: {} is only supported on Windows\n", args[0])
             )
         );
     }

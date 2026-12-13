@@ -553,7 +553,11 @@ impl World {
             return false;
         };
         self.workspaces[index].focus_window(id);
-        self.activate(index);
+        if self.is_active(index) {
+            self.focused_monitor = self.workspaces[index].monitor;
+        } else {
+            self.activate(index);
+        }
         true
     }
 

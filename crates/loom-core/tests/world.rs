@@ -793,3 +793,19 @@ fn workspaces_follow_one_two_or_three_monitors() {
             .all(|m| !m.active_workspace.is_empty())
     );
 }
+
+#[test]
+fn os_focus_on_another_visible_workspace_does_not_replace_the_back_target() {
+    let mut world = world(&[("first", Some(0)), ("other", Some(1)), ("last", Some(0))]);
+    assert!(world.add_window(WindowId(3), Some("last")));
+    assert!(world.add_window(WindowId(2), Some("other")));
+    assert!(world.add_window(WindowId(1), Some("first")));
+    run(&mut world, "workspace first");
+    run(&mut world, "workspace last");
+    assert!(world.on_focus(WindowId(2)));
+    assert_eq!(world.snapshot().focused_window, Some(WindowId(2)));
+    assert_eq!(run(&mut world, "workspace back").focus, Some(WindowId(1)));
+    let snapshot = world.snapshot();
+    assert_eq!(snapshot.monitors[0].active_workspace, "first");
+    assert!(snapshot.monitors[0].focused);
+}

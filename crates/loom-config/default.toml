@@ -1,0 +1,193 @@
+[layout]
+default = "niri" # "niri" or "dwindle"
+gap = 16 # between tiles, 0..200 px
+# outer_gap = 16 # perimeter gap, 0..200 px; omitted follows gap
+default_width = 0.5
+width_presets = [0.3333333333, 0.5, 0.6666666667]
+single_window_fill = true
+center = "never" # "never", "always", or "on-overflow"
+
+[animations]
+enabled = true
+duration_ms = 160 # 0 also disables animations
+speed = 1.0 # 0.5x to 2.0x
+
+[bar]
+enabled = true
+height = 32 # 16..96 logical px
+radius = 10 # 0..32 logical px
+blur = false # frost the bar's backdrop
+font_size = 12 # 8..24 logical px
+icon_size = 18 # 8..24 logical px
+hidden_monitors = [] # 0 = primary; the others in left-to-right order
+workspace_label = "both" # "number", "name", or "both"
+show_app_icons = true
+# max_icons = 6 # 0..16 per workspace; omitted means no limit
+clock_format = "locale" # "locale", "24h", or "12h"
+clock_seconds = false
+date_format = "short" # "short", "long", or "iso"
+show_labels = true
+hide_empty_workspaces = false
+background_opacity = 0.91 # 0.0..1.0
+accent = "#17fff9"
+show_clock = true
+show_focused_title = true
+show_stats = true # CPU, RAM and battery
+# Explicit module lists override the legacy toggles for their respective zones.
+# Each module may occur once. Omit a module to hide it, or use [] to clear a zone.
+# left = ["focused-title"]
+# center = ["workspaces"]
+# right = ["cpu", "ram", "battery", "clock", "date"]
+
+[border]
+enabled = true
+width = 1 # 1..8 logical px
+color = "#17fff9"
+
+[input]
+double_tap_ms = 300 # max time between the two presses of a "double-ctrl" style binding
+invert_wheel = false # natural vertical scrolling
+invert_horizontal_wheel = false
+
+[input.remap]
+# "capslock" = "ctrl"
+# "rctrl" = "f13"
+# "capslock" = { tap = "escape", hold = "ctrl" } # Hold the key or use it with another key
+
+[welcome]
+done = false # the first-run tour sets this to true
+
+[insights]
+enabled = true # local activity statistics (insights.json in %LOCALAPPDATA%\loomwm); never leaves this computer
+
+[dim]
+enabled = false
+strength = 0.05
+
+# [scratchpads]
+# labels = { "1" = "Notes" }
+
+# [quake]
+# command = "wezterm-gui.exe" # executable name on PATH or an absolute path; empty disables Quake
+# height = 0.45
+
+# Unpinned workspaces cycle through the connected monitors in order:
+# 0 = primary, then left to right. An out-of-range pin falls back to monitor 0.
+# Optional layout = "dwindle" overrides the default for this workspace.
+# Optional label = "Web" adds a caption in the bar; commands still use name.
+[[workspaces]]
+name = "1"
+
+[[workspaces]]
+name = "2"
+
+[[workspaces]]
+name = "3"
+
+[[workspaces]]
+name = "4"
+
+[[workspaces]]
+name = "5"
+
+[[workspaces]]
+name = "6"
+
+[[workspaces]]
+name = "7"
+
+[[workspaces]]
+name = "8"
+
+[[workspaces]]
+name = "9"
+
+# Rules are optional. All specified match fields must match (case-insensitive substring;
+# match_process looks at the executable file name only).
+# Each setting comes from the first matching rule that sets it.
+# [[rules]]
+# match_process = "example.exe"
+# match_class = "Example"
+# match_title = "Editor"
+# float = true   # managed, but not tiled
+# ignore = true  # unmanaged; takes precedence over float
+# workspace = "3"
+# width = 0.33
+
+# Omit this table to use the defaults, or use an empty table to disable all bindings.
+# Windows taskbar look, like TranslucentTB: "normal", "clear", "blur" or "acrylic".
+# color is #RRGGBBAA (tint for clear/acrylic); hide = true auto-hides it while loomwm runs.
+[taskbar]
+style = "normal"
+color = "#00000000"
+hide = false
+
+[keybindings]
+# Double-tap triggers fire when a modifier is pressed and released twice on its own:
+# "double-ctrl" = "toggle-palette"
+"ctrl+alt+space" = "toggle-palette"
+"alt+shift+o" = "toggle-overview"
+"alt+shift+l" = "toggle-layout"
+"alt+backquote" = "window-switcher next"
+"alt+shift+backquote" = "window-switcher prev"
+"ctrl+alt+backquote" = "toggle-quake"
+# Optional scratchpad bindings; slots 1 through 10 are unbound by default.
+# "ctrl+shift+1" = "scratchpad 1"
+# "ctrl+shift+alt+1" = "scratchpad-assign 1"
+"alt+1" = "workspace 1"
+"alt+shift+1" = "move-to-workspace 1"
+"ctrl+alt+1" = "focus-column 1"
+"alt+2" = "workspace 2"
+"alt+shift+2" = "move-to-workspace 2"
+"ctrl+alt+2" = "focus-column 2"
+"alt+3" = "workspace 3"
+"alt+shift+3" = "move-to-workspace 3"
+"ctrl+alt+3" = "focus-column 3"
+"alt+4" = "workspace 4"
+"alt+shift+4" = "move-to-workspace 4"
+"ctrl+alt+4" = "focus-column 4"
+"alt+5" = "workspace 5"
+"alt+shift+5" = "move-to-workspace 5"
+"ctrl+alt+5" = "focus-column 5"
+"alt+6" = "workspace 6"
+"alt+shift+6" = "move-to-workspace 6"
+"ctrl+alt+6" = "focus-column 6"
+"alt+7" = "workspace 7"
+"alt+shift+7" = "move-to-workspace 7"
+"ctrl+alt+7" = "focus-column 7"
+"alt+8" = "workspace 8"
+"alt+shift+8" = "move-to-workspace 8"
+"ctrl+alt+8" = "focus-column 8"
+"alt+9" = "workspace 9"
+"alt+shift+9" = "move-to-workspace 9"
+"ctrl+alt+9" = "focus-column 9"
+"alt+left" = "focus left"
+"alt+shift+left" = "move left"
+"alt+right" = "focus right"
+"alt+shift+right" = "move right"
+"alt+up" = "focus up"
+"alt+shift+up" = "move up"
+"alt+down" = "focus down"
+"alt+shift+down" = "move down"
+"alt+home" = "focus-first"
+"alt+end" = "focus-last"
+"ctrl+alt+shift+left" = "move-column left"
+"ctrl+alt+shift+right" = "move-column right"
+"ctrl+alt+home" = "move-column first"
+"ctrl+alt+end" = "move-column last"
+"alt+period" = "cycle-width next"
+"alt+comma" = "cycle-width prev"
+"alt+minus" = "resize -0.05"
+"alt+equal" = "resize +0.05"
+"alt+shift+f" = "toggle-full-width"
+"alt+enter" = "toggle-fullscreen"
+"alt+shift+space" = "toggle-floating"
+"alt+shift+b" = "balance"
+"alt+c" = "center"
+"ctrl+alt+z" = "workspace back"
+"ctrl+alt+shift+up" = "move-to-workspace prev"
+"ctrl+alt+shift+down" = "move-to-workspace next"
+"ctrl+win+tab" = "focus-monitor next"
+"alt+shift+q" = "close"
+"alt+shift+r" = "reload"
+"alt+shift+e" = "quit"

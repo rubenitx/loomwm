@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b1e2e"/>
+      <stop offset="1" stop-color="#0b0c13"/>
+    </linearGradient>
+    <linearGradient id="focus" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17fff9"/>
+      <stop offset="1" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#17fff9" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#8b5cf6" stop-opacity="0.35"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <rect x="9.5" y="9.5" width="237" height="237" rx="54.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <rect x="30" y="52" width="38" height="152" rx="12" fill="#7c86b8" fill-opacity="0.35"/>
+  <rect x="80" y="52" width="76" height="152" rx="14" fill="url(#focus)"/>
+  <rect x="168" y="52" width="58" height="70" rx="12" fill="#a78bfa" fill-opacity="0.85"/>
+  <rect x="168" y="134" width="58" height="70" rx="12" fill="#a78bfa" fill-opacity="0.5"/>
+</svg>

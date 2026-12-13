@@ -28,13 +28,17 @@ pub fn tileable_windows() -> Result<Vec<ManagedWindow>> {
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY: `lparam` is the `&mut Vec` passed by `tileable_windows`.
     let found = unsafe { &mut *(lparam.0 as *mut Vec<ManagedWindow>) };
-    if let Some(window) = unsafe { inspect(hwnd) } {
+    if let Some(window) = inspect(hwnd) {
         found.push(window);
     }
     BOOL::from(true)
 }
 
-unsafe fn inspect(hwnd: HWND) -> Option<ManagedWindow> {
+fn inspect(hwnd: HWND) -> Option<ManagedWindow> {
+    if crate::window_process::is_own(hwnd) {
+        return None;
+    }
+    // SAFETY: the queries validate the HWND and only write into the supplied buffers.
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return None;
@@ -85,6 +89,9 @@ pub fn primary_work_area() -> Result<Rect> {
 pub fn apply(placements: &[Placement]) -> Result<()> {
     for placement in placements {
         let hwnd = HWND(placement.id.0 as usize as *mut _);
+        if crate::window_process::is_own(hwnd) {
+            continue;
+        }
         let Rect { x, y, w, h } = placement.rect;
         // SAFETY: a stale HWND makes SetWindowPos fail, which we report.
         unsafe { SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) }
@@ -100,4 +107,24 @@ fn from_rect(rect: RECT) -> Rect {
         rect.right - rect.left,
         rect.bottom - rect.top,
     )
+}
+
+pub fn show_notice(title: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+    };
+    use windows::core::HSTRING;
+
+    let (title, text) = (HSTRING::from(title), HSTRING::from(text));
+    std::thread::spawn(move || {
+        // SAFETY: both strings are valid, NUL-terminated and live for the call.
+        unsafe {
+            MessageBoxW(
+                None,
+                &text,
+                &title,
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        };
+    });
 }

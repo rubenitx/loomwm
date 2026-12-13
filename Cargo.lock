@@ -2506,30 +2506,78 @@ dependencies = [
 
 [[package]]
 name = "loom-bar"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "log",
+ "loom-config",
+ "loom-core",
+ "loom-insights",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "loom-config"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "loom-core",
+ "serde",
+ "toml 0.8.23",
+ "toml_edit",
 ]
 
 [[package]]
 name = "loom-core"
-version = "0.0.1"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "loom-insights"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "loom-win32"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
+ "log",
+ "loom-config",
  "loom-core",
+ "loom-insights",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "loomc"
+version = "0.1.0"
+dependencies = [
+ "loom-win32",
+ "serde_json",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "loomwm"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
+ "embed-resource",
+ "log",
+ "loom-bar",
+ "loom-config",
  "loom-core",
+ "loom-insights",
  "loom-win32",
+ "windows 0.62.2",
 ]
 
 [[package]]

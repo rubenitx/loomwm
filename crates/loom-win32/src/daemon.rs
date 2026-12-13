@@ -72,7 +72,8 @@ impl DaemonHandle {
         std::sync::mpsc::channel().1
     }
 
-    /// Receive one notification after managed windows are restored, even if shutdown already began.
+    /// Receive one notification after managed-window restoration is submitted to Windows.
+    /// A late subscriber is notified too; foreign windows may still be processing queued moves.
     pub fn restoration(&self) -> Receiver<()> {
         #[cfg(windows)]
         return self.inner.restoration();

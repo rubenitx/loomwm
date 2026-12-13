@@ -739,6 +739,7 @@ pub(super) fn run(
             .detach();
             cx.set_global(UiMotion::default());
             let timer = cx.background_executor().clone();
+            let foreground = cx.foreground_executor().clone();
             cx.spawn(async move |cx| {
                 let mut model = None;
                 let mut readouts = Readouts::default();
@@ -992,23 +993,19 @@ pub(super) fn run(
                     "shutdown: UI window removal {} ms",
                     phase.elapsed().as_millis()
                 );
-                // Keep pumping native messages so GPUI's deferred HWND destruction runs
-                // on the owning thread before ending its message loop.
-                if had_windows {
-                    let phase = Instant::now();
-                    timer.timer(Duration::from_millis(40)).await;
-                    log::info!(
-                        "shutdown: deferred HWND destruction grace {} ms",
-                        phase.elapsed().as_millis()
-                    );
-                }
-                // A quit-started signal can get here before the WM has restored every window.
-                // The update stream still closes only after restoration is complete.
+                // Wait for the daemon while the UI dispatcher services GPUI's queued
+                // HWND destruction. No separate wall-clock grace period is needed.
+                // The stream closes once restoration has been submitted.
                 let disconnected = pending
                     .wait_for_disconnect(timer.timer(Duration::from_millis(1500)))
                     .await;
                 if !disconnected {
                     log::warn!("shutdown: update stream did not close in time; quitting UI anyway");
+                }
+                if had_windows {
+                    // Even if the stream was already closed, let previously queued GPUI
+                    // window cleanup run on the foreground executor before posting WM_QUIT.
+                    foreground.spawn(async {}).await;
                 }
                 cx.update(|cx| cx.quit());
             })

@@ -325,6 +325,16 @@ pub(super) fn border_color(rgb: &str) -> Option<u32> {
     Some((rgb & 0x0000_ff00) | ((rgb & 0xff_0000) >> 16) | ((rgb & 0xff) << 16))
 }
 
+pub(super) fn restoration_move(
+    actual: Option<Rect>,
+    preferred: Rect,
+    area: Rect,
+    reopening: bool,
+) -> Option<Rect> {
+    let target = fit_on_screen(preferred, area);
+    (reopening || actual != Some(target)).then_some(target)
+}
+
 pub(super) fn fit_on_screen(rect: Rect, area: Rect) -> Rect {
     let w = rect.w.clamp(1, area.w.max(1));
     let h = rect.h.clamp(1, area.h.max(1));
@@ -654,6 +664,23 @@ mod tests {
         ] {
             assert_eq!(border_color(invalid), None);
         }
+    }
+
+    #[test]
+    fn shutdown_restoration_skips_unchanged_geometry_but_not_parked_or_reopening_windows() {
+        let area = Rect::new(-1000, -20, 1000, 760);
+        let visible = Rect::new(-800, 0, 300, 240);
+        let parked = Rect::new(2100, 400, 400, 1200);
+        assert_eq!(restoration_move(Some(visible), visible, area, false), None);
+        assert_eq!(restoration_move(None, visible, area, false), Some(visible));
+        assert_eq!(
+            restoration_move(Some(visible), visible, area, true),
+            Some(visible)
+        );
+        assert_eq!(
+            restoration_move(Some(parked), parked, area, false),
+            Some(Rect::new(-400, -20, 400, 760))
+        );
     }
 
     #[test]

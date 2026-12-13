@@ -22,10 +22,10 @@ use windows::Win32::{
         GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetWindow, GetWindowLongW,
         GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
         HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
-        SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-        SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        SetWindowPos, ShowWindow, SystemParametersInfoW, WM_CLOSE, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
+        SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
+        SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow, SystemParametersInfoW,
+        WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
     },
 };
 use windows::core::{BOOL, PWSTR};
@@ -35,7 +35,7 @@ use super::super::{
     animation::Motion,
     decisions::{
         WindowFacts, centered_float, contains_center, entering_float_rect, fit_on_screen,
-        manageable, parking_position,
+        manageable, parking_position, restoration_move,
     },
 };
 use super::{monitors, os_error};
@@ -91,15 +91,27 @@ thread_local! {
     static ORIGINALS: RefCell<HashMap<WindowId, Tracked>> = RefCell::default();
 }
 
-/// Set once every managed window has been put back on screen.
+/// Set once every managed window has had its restoration submitted to Windows.
 pub(super) static RESTORED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 pub(super) fn restore_all() {
+    let started = Instant::now();
     let originals = ORIGINALS.with(|entries| std::mem::take(&mut *entries.borrow_mut()));
+    let total = originals.len();
     for (id, original) in originals {
+        let started = Instant::now();
         restore(id, original, true);
+        log::debug!(
+            "shutdown: restore HWND {} took {} ms",
+            id.0,
+            started.elapsed().as_millis()
+        );
     }
+    log::info!(
+        "shutdown: managed window restoration {} ms ({total} tracked)",
+        started.elapsed().as_millis()
+    );
     RESTORED.store(true, std::sync::atomic::Ordering::Release);
 }
 
@@ -130,39 +142,57 @@ pub(super) fn release(id: WindowId, restore_window: bool) {
     }
 }
 
-fn restore(id: WindowId, tracked: Tracked, restore_minimized: bool) {
+fn restore(id: WindowId, tracked: Tracked, shutdown: bool) {
     let window = hwnd(id);
-    // SAFETY: all queries accept handles from EnumWindows or a WinEvent; PID guards stale handles.
-    let iconic = unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(window, Some(&mut pid));
-        if pid != tracked.original.pid {
-            return;
-        }
-        border(id, DEFAULT_BORDER);
-        if tracked.raised {
-            let _ = set_topmost(window, false);
-        }
-        let iconic = IsIconic(window).as_bool();
-        if iconic && !restore_minimized {
-            return;
-        }
-        if iconic || (IsWindowVisible(window).as_bool() && IsZoomed(window).as_bool()) {
-            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-        }
-        iconic
-    };
-    let rect = tracked.floating.map_or(tracked.original.rect, |floating| {
+    if window_process::owner(window) != Some(tracked.original.pid) {
+        return;
+    }
+    border(id, DEFAULT_BORDER);
+    if tracked.raised && !shutdown {
+        let _ = set_topmost(window, false);
+    }
+    let iconic = minimized(id);
+    if iconic && !shutdown {
+        return;
+    }
+    // SAFETY: These calls operate on the checked HWND and borrow no Windows memory.
+    let reopening =
+        iconic || unsafe { IsWindowVisible(window).as_bool() && IsZoomed(window).as_bool() };
+    if reopening {
+        // Finish the show transition before sampling a floating rect or setting its final
+        // geometry. An asynchronous show could race with placement on the receiving thread.
+        let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    }
+    let actual = window_rect(window);
+    let preferred = tracked.floating.map_or(tracked.original.rect, |floating| {
         if tracked.quake || floating.parked || iconic {
             floating.rect
         } else {
-            window_rect(window).unwrap_or(floating.rect)
+            actual.unwrap_or(floating.rect)
         }
     });
-    let area = monitors::nearest_area(rect);
-    let rect = fit_on_screen(rect, area);
-    if let Err(error) = move_window(window, rect, false) {
-        log::warn!("could not restore a managed window: {error}");
+    let area = monitors::nearest_area(preferred);
+    let target = restoration_move(actual, preferred, area, reopening && shutdown);
+    let order = (shutdown && tracked.raised).then_some(HWND_NOTOPMOST);
+    if target.is_none() && order.is_none() {
+        return;
+    }
+    let mut flags = SWP_NOACTIVATE;
+    if order.is_none() {
+        flags |= SWP_NOZORDER;
+    }
+    if target.is_none() {
+        flags |= SWP_NOMOVE | SWP_NOSIZE;
+    }
+    if shutdown && !reopening {
+        // Do not wait on another app's input queue during quit. Submit geometry and
+        // removal of loomwm's topmost status together so they cannot race each other.
+        flags |= SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING;
+    }
+    if let Err(error) =
+        set_window_rect_with_order(window, order, target.unwrap_or(preferred), flags)
+    {
+        log::warn!("could not restore managed HWND {}: {error}", id.0);
     }
 }
 
@@ -658,8 +688,17 @@ fn set_window_rect(
     target: Rect,
     flags: SET_WINDOW_POS_FLAGS,
 ) -> windows::core::Result<()> {
-    // SAFETY: SetWindowPos validates the HWND; callers supply flags to avoid activation and reordering.
-    unsafe { SetWindowPos(window, None, target.x, target.y, target.w, target.h, flags) }
+    set_window_rect_with_order(window, None, target, flags)
+}
+
+fn set_window_rect_with_order(
+    window: HWND,
+    order: Option<HWND>,
+    target: Rect,
+    flags: SET_WINDOW_POS_FLAGS,
+) -> windows::core::Result<()> {
+    // SAFETY: SetWindowPos validates both handles; flags control activation and reordering.
+    unsafe { SetWindowPos(window, order, target.x, target.y, target.w, target.h, flags) }
 }
 
 pub(super) fn close(id: WindowId) {

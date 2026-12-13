@@ -47,7 +47,7 @@ use loom_insights::{Focus, Insights};
 
 use super::{
     Update, WindowMeta,
-    capture::{CAPTURE_TIMEOUT, end_reason},
+    capture::{CAPTURE_TIMEOUT, end_reason, start_lease},
     decisions::{
         Adoption, FocusHistory, FocusRequests, QuakeLaunch, border_color, dim_target,
         window_adoption,
@@ -980,14 +980,18 @@ impl State {
     }
 
     fn start_capture(&mut self) {
-        let deadline = Instant::now() + CAPTURE_TIMEOUT;
-        let Some(timer) = ThreadTimer::start(CAPTURE_TIMEOUT.as_millis() as u32) else {
-            log::warn!("could not arm the key capture lease; keeping its previous state");
-            return;
-        };
-        // Renew the timer with the lease, rather than waking every 250 ms to poll.
-        // If arming fails on renewal, the previous lease and its timer stay intact.
-        self.capture_timer = Some(timer);
+        let (deadline, timer) = start_lease(Instant::now(), || {
+            ThreadTimer::start(CAPTURE_TIMEOUT.as_millis() as u32)
+        });
+        if timer.is_none() {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                log::warn!(
+                    "could not arm the key capture timer; the message loop will check its deadline"
+                );
+            });
+        }
+        self.capture_timer = timer;
         if self.capture_deadline.replace(deadline).is_none() {
             self.hotkeys.replace(&self.bindings, true);
             self.input.set_capture(true);

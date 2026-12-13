@@ -2,6 +2,13 @@ use std::time::{Duration, Instant};
 
 pub(super) const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
 
+pub(super) fn start_lease<T>(
+    now: Instant,
+    arm: impl FnOnce() -> Option<T>,
+) -> (Instant, Option<T>) {
+    (now + CAPTURE_TIMEOUT, arm())
+}
+
 pub(super) fn end_reason(
     deadline: Option<Instant>,
     now: Instant,
@@ -32,6 +39,19 @@ mod tests {
         assert_eq!(end_reason(Some(renewed), initial, true), None);
         assert_eq!(
             end_reason(Some(renewed), renewed, true),
+            Some("lease expired")
+        );
+    }
+
+    #[test]
+    fn failed_timer_still_starts_a_lease_checked_by_the_message_loop() {
+        let now = Instant::now();
+        let (deadline, timer) = start_lease(now, || None::<()>);
+        assert_eq!(timer, None);
+        assert_eq!(deadline, now + CAPTURE_TIMEOUT);
+        assert_eq!(end_reason(Some(deadline), now, true), None);
+        assert_eq!(
+            end_reason(Some(deadline), now + CAPTURE_TIMEOUT, true),
             Some("lease expired")
         );
     }

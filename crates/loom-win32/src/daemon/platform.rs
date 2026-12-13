@@ -21,7 +21,7 @@ use std::{
         mpsc::{self, Receiver},
     },
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use ::windows::Win32::{
@@ -47,6 +47,7 @@ use loom_insights::{Focus, Insights};
 
 use super::{
     Update, WindowMeta,
+    capture::{CAPTURE_TIMEOUT, end_reason},
     decisions::{
         Adoption, FocusHistory, FocusRequests, QuakeLaunch, border_color, dim_target,
         window_adoption,
@@ -66,6 +67,7 @@ pub(super) enum Request {
     OverlayVisibility(bool),
     AppBarPosition(MonitorId, Option<i32>),
     CaptureKeys(bool),
+    CaptureDisconnected,
     IpcCommand(Command, mpsc::Sender<()>),
 }
 
@@ -133,10 +135,30 @@ impl Handle {
         self.sender.clone()
     }
 
-    pub fn join(mut self) -> Result<()> {
-        self.thread
+    pub fn join(self) -> Result<()> {
+        self.join_thread(None)
+    }
+
+    pub fn join_timeout(self, timeout: Duration) -> Result<()> {
+        self.join_thread(Some(timeout))
+    }
+
+    fn join_thread(mut self, timeout: Option<Duration>) -> Result<()> {
+        let thread = self
+            .thread
             .take()
-            .expect("daemon thread is owned by the handle")
+            .expect("daemon thread is owned by the handle");
+        if let Some(timeout) = timeout {
+            let result = threads::wait_for_thread(&thread, timeout);
+            if result != WAIT_OBJECT_0 {
+                let message = format!(
+                    "daemon shutdown did not finish in time (wait result {result:?}); exiting anyway"
+                );
+                log::warn!("{message}");
+                return Err(os_error(message));
+            }
+        }
+        thread
             .join()
             .map_err(|_| os_error("window-manager thread panicked"))?
     }
@@ -380,6 +402,8 @@ fn run(
         if status == 0 || events::ending_session() {
             break false;
         }
+        // Check before dispatch as well as on timer wakes: WM_TIMER has low priority.
+        state.check_capture(true);
         match message.message {
             WAKE_REQUESTS if message.hwnd.is_invalid() => {
                 let requests = lock(&channels.inbox)
@@ -453,7 +477,7 @@ fn run(
                     state.refresh(None, &channels);
                 }
             }
-            WM_HOTKEY if message.hwnd.is_invalid() && !state.capturing_keys => {
+            WM_HOTKEY if message.hwnd.is_invalid() && state.capture_deadline.is_none() => {
                 if let Some(command) = state.hotkeys.command(message.wParam.0 as i32)
                     && state.request(Request::Command(command), &channels)
                 {
@@ -534,19 +558,19 @@ impl Drop for AnimationTimer {
     }
 }
 
-struct QuakeTimer(usize);
+struct ThreadTimer(usize);
 
-impl QuakeTimer {
-    fn start() -> Option<Self> {
+impl ThreadTimer {
+    fn start(interval_ms: u32) -> Option<Self> {
         // SAFETY: this timer belongs to the WM thread and delivers WM_TIMER to its queue.
-        let id = unsafe { SetTimer(None, 0, 100, None) };
+        let id = unsafe { SetTimer(None, 0, interval_ms, None) };
         if id == 0 { None } else { Some(Self(id)) }
     }
 }
 
-impl Drop for QuakeTimer {
+impl Drop for ThreadTimer {
     fn drop(&mut self) {
-        // SAFETY: the pending launch drops its timer on the same thread that created it.
+        // SAFETY: timers are dropped on the same thread that created them.
         let _ = unsafe { KillTimer(None, self.0) };
     }
 }
@@ -554,7 +578,7 @@ impl Drop for QuakeTimer {
 struct PendingQuake {
     started: Instant,
     launch: QuakeLaunch,
-    timer: QuakeTimer,
+    timer: ThreadTimer,
 }
 
 struct State {
@@ -574,7 +598,8 @@ struct State {
     welcome_requests: u64,
     settings_requests: u64,
     shared_config: Arc<Config>,
-    capturing_keys: bool,
+    capture_deadline: Option<Instant>,
+    capture_timer: Option<ThreadTimer>,
     switcher_requests: [u64; 2],
     focus_history: FocusHistory,
     focus_requests: FocusRequests,
@@ -617,7 +642,8 @@ impl State {
             overview_requests: 0,
             welcome_requests: 0,
             settings_requests: 0,
-            capturing_keys: false,
+            capture_deadline: None,
+            capture_timer: None,
             switcher_requests: [0; 2],
             focus_history: FocusHistory::default(),
             focus_requests: FocusRequests::default(),
@@ -694,7 +720,8 @@ impl State {
                     .and_then(border_color)
             })
             .flatten();
-        self.hotkeys.replace(&self.bindings, self.capturing_keys);
+        self.hotkeys
+            .replace(&self.bindings, self.capture_deadline.is_some());
     }
 
     fn reserve_bar(&mut self) {
@@ -879,7 +906,7 @@ impl State {
                 return;
             }
         };
-        let Some(timer) = QuakeTimer::start() else {
+        let Some(timer) = ThreadTimer::start(100) else {
             log::warn!("could not start the Quake window discovery timer");
             return;
         };
@@ -945,10 +972,39 @@ impl State {
         self.world.on_focus(id);
     }
 
+    fn start_capture(&mut self) {
+        if self.capture_deadline.is_none() {
+            let Some(timer) = ThreadTimer::start(250) else {
+                log::warn!("could not start the key capture timer; capture not started");
+                return;
+            };
+            self.capture_timer = Some(timer);
+            self.hotkeys.replace(&self.bindings, true);
+            self.input.set_capture(true);
+        }
+        self.capture_deadline = Some(Instant::now() + CAPTURE_TIMEOUT);
+    }
+
+    fn stop_capture(&mut self) {
+        if self.capture_deadline.take().is_some() {
+            self.capture_timer = None;
+            self.hotkeys.replace(&self.bindings, false);
+            self.input.set_capture(false);
+        }
+    }
+
+    fn check_capture(&mut self, connected: bool) {
+        if let Some(reason) = end_reason(self.capture_deadline, Instant::now(), connected) {
+            log::info!("key capture ended: {reason}");
+            self.stop_capture();
+        }
+    }
+
     fn request(&mut self, request: Request, channels: &Channels) -> bool {
         let target = match request {
             Request::InputCommand(command) => {
-                return !self.capturing_keys && self.request(Request::Command(command), channels);
+                return self.capture_deadline.is_none()
+                    && self.request(Request::Command(command), channels);
             }
             Request::Command(command) => {
                 if let Some(insights) = &self.insights
@@ -1022,11 +1078,15 @@ impl State {
                 None
             }
             Request::CaptureKeys(capture) => {
-                if self.capturing_keys != capture {
-                    self.capturing_keys = capture;
-                    self.hotkeys.replace(&self.bindings, capture);
-                    self.input.set_capture(capture);
+                if capture {
+                    self.start_capture();
+                } else {
+                    self.stop_capture();
                 }
+                None
+            }
+            Request::CaptureDisconnected => {
+                self.check_capture(false);
                 None
             }
             Request::IpcCommand(command, accepted) => {

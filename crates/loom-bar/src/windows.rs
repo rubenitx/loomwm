@@ -772,7 +772,7 @@ pub(super) fn run(
                 );
                 let mut whats_new =
                     whatsnew::WhatsNewHost::new(state_path, actions.clone(), landing);
-                let mut capturing = false;
+                let mut capture_renewal = None;
                 let mut overlay_visible = false;
                 let mut next_model = None;
                 let mut launch_pending = true;
@@ -816,9 +816,12 @@ pub(super) fn run(
                         let tour = welcome.is_open() || welcome.pending(model);
                         whats_new.sync(cx, model, activate_window, tour).await;
                         let capture = welcome.capture.get() || settings.capture.get();
-                        if capture != capturing {
-                            capturing = capture;
-                            let _ = actions.send(BarAction::CaptureKeys(capture));
+                        let now = Instant::now();
+                        if capture && capture_renewal.is_none_or(|deadline| now >= deadline) {
+                            let _ = actions.send(BarAction::CaptureKeys(true));
+                            capture_renewal = Some(now + Duration::from_secs(5));
+                        } else if !capture && capture_renewal.take().is_some() {
+                            let _ = actions.send(BarAction::CaptureKeys(false));
                         }
                         palette.sync(cx, model, changed).await;
                         overview.sync(cx, model, changed).await;
@@ -901,6 +904,7 @@ pub(super) fn run(
                     native_changed = false;
                     let now = Instant::now();
                     let deadline = [
+                        capture_renewal,
                         clock_needed.then_some(next_clock_update),
                         stats_needed.then_some(next_stats_update),
                         (overlay_visible || switcher.needs_tick()).then(|| {
@@ -1000,7 +1004,12 @@ pub(super) fn run(
                 }
                 // A quit-started signal can get here before the WM has restored every window.
                 // The update stream still closes only after restoration is complete.
-                while poll_fn(|cx| pending.poll(cx)).await.is_ok() {}
+                let disconnected = pending
+                    .wait_for_disconnect(timer.timer(Duration::from_millis(1500)))
+                    .await;
+                if !disconnected {
+                    log::warn!("shutdown: update stream did not close in time; quitting UI anyway");
+                }
                 cx.update(|cx| cx.quit());
             })
             .detach();

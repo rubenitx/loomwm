@@ -1,4 +1,5 @@
 use std::{
+    future::{Future, poll_fn},
     rc::Rc,
     sync::Mutex,
     task::{Context, Poll, Waker},
@@ -14,6 +15,14 @@ pub(super) struct Latest<T>(Mutex<State<T>>);
 struct State<T> {
     latest: Result<Option<T>, Disconnected>,
     waiter: Option<Waker>,
+}
+
+impl<T> State<T> {
+    fn register(&mut self, waker: &Waker) {
+        if self.waiter.as_ref().is_none_or(|old| !old.will_wake(waker)) {
+            self.waiter = Some(waker.clone());
+        }
+    }
 }
 
 impl<T> Default for Latest<T> {
@@ -37,19 +46,32 @@ impl<T> Latest<T> {
         }
     }
 
+    pub async fn wait_for_disconnect(&self, timeout: impl Future<Output = ()>) -> bool {
+        let mut timeout = std::pin::pin!(timeout);
+        poll_fn(|cx| {
+            {
+                let mut state = self.0.lock().unwrap();
+                if state.latest.is_err() {
+                    return Poll::Ready(true);
+                }
+                state.register(cx.waker());
+            }
+            if timeout.as_mut().poll(cx).is_ready() {
+                Poll::Ready(false)
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
+
     pub fn poll(&self, cx: &Context<'_>) -> Poll<Result<Option<T>, Disconnected>> {
         let mut state = self.0.lock().unwrap();
         match &mut state.latest {
             Err(_) => Poll::Ready(Err(Disconnected)),
             Ok(latest) if latest.is_some() => Poll::Ready(Ok(latest.take())),
             Ok(_) => {
-                if state
-                    .waiter
-                    .as_ref()
-                    .is_none_or(|old| !old.will_wake(cx.waker()))
-                {
-                    state.waiter = Some(cx.waker().clone());
-                }
+                state.register(cx.waker());
                 Poll::Pending
             }
         }
@@ -94,6 +116,69 @@ mod tests {
         assert!(Rc::ptr_eq(current.as_ref().unwrap(), &original));
         assert!(replace_changed(&mut current, vec![2, 1]));
         assert_eq!(current.unwrap().as_slice(), [2, 1]);
+    }
+
+    #[test]
+    fn shutdown_waits_for_disconnect_but_not_past_the_deadline() {
+        use std::{
+            cell::Cell,
+            future::{pending, ready},
+        };
+
+        let feed = Latest::default();
+        let elapsed = Cell::new(false);
+        let timer = poll_fn(|_| {
+            if elapsed.get() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        });
+        let mut wait = std::pin::pin!(feed.wait_for_disconnect(timer));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+        feed.set(Ok(Some(1)));
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+        elapsed.set(true);
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(false));
+
+        let mut wait = std::pin::pin!(feed.wait_for_disconnect(pending()));
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+        feed.set(Err(Disconnected));
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(true));
+        let mut wait = std::pin::pin!(feed.wait_for_disconnect(ready(())));
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(true));
+    }
+
+    #[test]
+    fn shutdown_wait_is_woken_by_disconnect_even_with_a_buffered_snapshot() {
+        use std::{
+            future::pending,
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+            task::Wake,
+        };
+
+        #[derive(Default)]
+        struct Notified(AtomicBool);
+        impl Wake for Notified {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let feed = Latest::default();
+        feed.set(Ok(Some(1)));
+        let notified = Arc::new(Notified::default());
+        let waker = Waker::from(Arc::clone(&notified));
+        let mut cx = Context::from_waker(&waker);
+        let mut wait = std::pin::pin!(feed.wait_for_disconnect(pending()));
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+        feed.set(Err(Disconnected));
+        assert!(notified.0.load(Ordering::Relaxed));
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(true));
     }
 
     #[test]

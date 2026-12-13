@@ -77,6 +77,7 @@ thread_local! {
     static TAP_PENDING: Cell<bool> = const { Cell::new(false) };
     static HOLD_TIMER: Cell<usize> = const { Cell::new(0) };
     static HOLD_PENDING: Cell<bool> = const { Cell::new(false) };
+    static HOLD_TIMER_WARNING: Once = const { Once::new() };
 }
 
 fn shared() -> MutexGuard<'static, Option<Shared>> {
@@ -203,7 +204,10 @@ fn run(ready: &mpsc::Sender<u32>, generation: u64) {
         }
         if message.message == REAPPLY && message.hwnd.is_invalid() {
             hooks.sync();
-        } else if message.message == WM_TIMER && message.wParam.0 == HOLD_TIMER.get() {
+        } else if message.message == WM_TIMER
+            && HOLD_TIMER.get() != 0
+            && message.wParam.0 == HOLD_TIMER.get()
+        {
             hold_timeout();
         } else {
             // SAFETY: the message came from this thread's queue.
@@ -232,7 +236,7 @@ struct Hooks {
 
 impl Hooks {
     fn sync(&mut self) {
-        let (keyboard, mouse, released) = {
+        let (keyboard, mouse, released, hold) = {
             let mut guard = shared();
             let Some(shared) = guard.as_mut() else { return };
             let mut released = shared
@@ -242,7 +246,7 @@ impl Hooks {
             if let Some(capture) = shared.capture.take() {
                 released.extend(shared.engine.set_capture(capture));
             }
-            set_hold_pending(shared.engine.hold_pending());
+            let hold = sync_hold_timer(&mut shared.engine);
             TRACKED_KEYS.with(|keys| {
                 *keys.borrow_mut() = std::array::from_fn(|vk| shared.engine.tracks_key(vk as u8));
             });
@@ -255,9 +259,13 @@ impl Hooks {
                 shared.engine.wants_keyboard(),
                 shared.engine.wants_mouse(),
                 released,
+                hold,
             )
         };
         inject_releases(&released);
+        if let Some(target) = hold {
+            send_key(target, true);
+        }
         Self::set(&mut self.keyboard, keyboard, WH_KEYBOARD_LL, keyboard_proc);
         Self::set(&mut self.mouse, mouse, WH_MOUSE_LL, mouse_proc);
     }
@@ -348,6 +356,22 @@ fn set_hold_pending(pending: bool) {
             HOLD_TIMER.set(0);
         }
         _ => {}
+    }
+}
+
+fn sync_hold_timer(engine: &mut Engine) -> Option<Target> {
+    set_hold_pending(engine.hold_pending());
+    if HOLD_PENDING.get() && HOLD_TIMER.get() == 0 {
+        HOLD_TIMER_WARNING.with(|warning| {
+            warning.call_once(|| {
+                log::warn!("could not start the dual-role key timer; committing holds immediately");
+            })
+        });
+        let target = engine.commit_hold();
+        set_hold_pending(false);
+        target
+    } else {
+        None
     }
 }
 
@@ -454,22 +478,25 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
 /// Returns whether the physical event is swallowed.
 fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
-    let (result, post) = {
+    let (result, post, hold) = {
         let mut guard = shared();
         let Some(shared) = guard.as_mut() else {
             return false;
         };
         let result = shared.engine.key(event.vkCode, down, event.time);
-        set_hold_pending(shared.engine.hold_pending());
+        let hold = sync_hold_timer(&mut shared.engine);
         TAP_PENDING.set(shared.engine.tap_pending());
         let post = result.trigger.is_some().then(|| Arc::clone(&shared.post));
-        (result, post)
+        (result, post, hold)
     };
     if let (Some(command), Some(post)) = (result.trigger, post) {
         post(command);
     }
     // The lock is released first: injecting can re-enter this hook.
     if let Some(target) = result.before {
+        send_key(target, true);
+    }
+    if let Some(target) = hold {
         send_key(target, true);
     }
     if let Some(target) = result.pulse {
@@ -543,7 +570,7 @@ fn on_mouse(axis: Option<Axis>, event: &MSLLHOOKSTRUCT) -> bool {
         let Some(shared) = guard.as_mut() else {
             return false;
         };
-        let hold = shared.engine.hold_for_mouse();
+        let hold = shared.engine.commit_hold();
         set_hold_pending(shared.engine.hold_pending());
         let inverted = match axis {
             Some(axis) => shared

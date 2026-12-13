@@ -14,6 +14,8 @@ use crate::Result;
 #[cfg(any(windows, test))]
 mod animation;
 #[cfg(any(windows, test))]
+mod capture;
+#[cfg(any(windows, test))]
 mod decisions;
 #[cfg(any(windows, test))]
 mod input;
@@ -103,6 +105,12 @@ impl DaemonHandle {
         }
     }
 
+    /// Wait for restoration and teardown, detaching the daemon on timeout.
+    #[cfg(windows)]
+    pub fn join_timeout(self, timeout: std::time::Duration) -> Result<()> {
+        self.inner.join_timeout(timeout)
+    }
+
     /// Wait for the daemon to exit and for window restoration to finish.
     pub fn join(self) -> Result<()> {
         #[cfg(windows)]
@@ -133,8 +141,8 @@ impl CommandSender {
         }
     }
 
-    /// While `true` non-quit global hotkeys are released, so a UI can read shortcut chords
-    /// (practice and rebinding) instead of the daemon consuming them.
+    /// Start or renew a short capture lease, releasing all global hotkeys (including Quit)
+    /// so the UI can record them. Pass `false` to end it immediately.
     pub fn set_key_capture(&self, capture: bool) -> Result<()> {
         #[cfg(windows)]
         return self.inner.post(platform::Request::CaptureKeys(capture));
@@ -143,6 +151,12 @@ impl CommandSender {
             let _ = capture;
             Err(crate::Error::Unsupported)
         }
+    }
+
+    /// Release capture immediately when the local UI's action stream disconnects.
+    #[cfg(windows)]
+    pub fn key_capture_disconnected(&self) -> Result<()> {
+        self.inner.post(platform::Request::CaptureDisconnected)
     }
 
     /// Re-read the work area after the UI changes its AppBar registration.

@@ -98,7 +98,7 @@ impl Engine {
         self.remapper.timeout(now)
     }
 
-    pub fn hold_for_mouse(&mut self) -> Option<Target> {
+    pub fn commit_hold(&mut self) -> Option<Target> {
         self.remapper.commit_hold()
     }
 

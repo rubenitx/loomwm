@@ -208,7 +208,7 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
             }
         })?;
     run_bar(&daemon, bar, show_bar, open_welcome, path, insights);
-    daemon.join()?;
+    daemon.join_timeout(SHUTDOWN_GRACE)?;
     Ok(())
 }
 
@@ -309,6 +309,7 @@ fn run_bar(
                 log::warn!("bar action dropped: {error}");
             }
         }
+        let _ = commands.key_capture_disconnected();
         let _ = commands.set_overlay_visible(false);
     });
 

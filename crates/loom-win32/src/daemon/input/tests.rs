@@ -36,8 +36,13 @@ fn dual_role_remap_taps_or_holds_and_releases_the_target() {
     assert_eq!(engine.release_all(), [ctrl]);
 
     engine.key(CAPS, true, 3000);
-    assert_eq!(engine.hold_for_mouse(), Some(ctrl));
-    assert_eq!(engine.key(CAPS, false, 3001).replace, Some(ctrl));
+    // The mouse path and timer-failure fallback commit before the normal timeout.
+    assert_eq!(engine.commit_hold(), Some(ctrl));
+    assert!(!engine.hold_pending());
+    assert_eq!(engine.hold_timeout(3180), None);
+    let release = engine.key(CAPS, false, 3001);
+    assert_eq!(release.replace, Some(ctrl));
+    assert_eq!(release.pulse, None);
 }
 
 #[test]

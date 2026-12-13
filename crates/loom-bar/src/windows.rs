@@ -53,7 +53,7 @@ use icons::Icons;
 use motion::{QuitFlight, UiMotion};
 use native::{PerMonitorDpi, logical_window_bounds, monitor_dpi, nonactivating_window};
 use stats::{Sampler, Stats};
-use windows::Win32::{Graphics::Gdi::HMONITOR, UI::WindowsAndMessaging::IsWindow};
+use windows::Win32::Graphics::Gdi::HMONITOR;
 
 fn dp(value: f32) -> Rems {
     rems(value / 16.0)
@@ -1000,56 +1000,10 @@ pub(super) fn run(
                 log::info!("shutdown: UI farewell {} ms", start.elapsed().as_millis());
                 appbars_removed.await;
 
-                let phase = Instant::now();
-                let handles = cx.update(|cx| {
-                    cx.windows()
-                        .into_iter()
-                        .enumerate()
-                        .filter_map(|(index, handle)| {
-                            handle
-                                .update(cx, |_, window, _| {
-                                    native::window_handle(window, "closing", index as u64)
-                                })
-                                .ok()
-                                .flatten()
-                        })
-                        .collect::<Vec<_>>()
-                });
-                bars.close(cx);
-                cx.update(|cx| {
-                    for handle in cx.windows() {
-                        let _ = handle.update(cx, |_, window, _| window.remove_window());
-                    }
-                });
-                log::info!(
-                    "shutdown: GPUI window removal submitted in {} ms",
-                    phase.elapsed().as_millis()
-                );
-
-                // GPUI drops the window from its registry immediately but revokes drag/drop
-                // and destroys its HWND in a separate foreground task. Check the actual HWNDs
-                // rather than treating an empty foreground task as a destruction barrier.
-                // Keep the wait short: on the normal path the process terminates right after
-                // and its HWNDs go with it, so a long wait only delays exit (measured 536 ms).
-                let phase = Instant::now();
-                let deadline = phase + Duration::from_millis(100);
-                let mut handles = handles;
-                loop {
-                    // SAFETY: HWNDs were captured from windows on this UI thread.
-                    handles.retain(|hwnd| unsafe { IsWindow(Some(*hwnd)).as_bool() });
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if handles.is_empty() || remaining.is_zero() {
-                        break;
-                    }
-                    timer.timer(remaining.min(Duration::from_millis(10))).await;
-                }
-                if !handles.is_empty() {
-                    log::info!("shutdown: GPUI still owns HWNDs {handles:?} at quit; they end with the process");
-                }
-                log::info!(
-                    "shutdown: native window cleanup {} ms",
-                    phase.elapsed().as_millis()
-                );
+                // The farewell ends fully transparent, and on the normal path the process
+                // terminates right after the daemon finishes, taking its HWNDs with it. Removing
+                // GPUI windows here blocked the UI thread for about 0.5 s of native teardown,
+                // so leave them to GPUI's own teardown on the fallback path.
                 let phase = Instant::now();
                 let disconnected = pending
                     .wait_for_disconnect(timer.timer(Duration::from_millis(1500)))

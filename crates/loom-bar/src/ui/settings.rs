@@ -23,6 +23,7 @@ pub(crate) enum Section {
     Layout,
     Bar,
     Input,
+    Assistant,
     Taskbar,
     Insights,
     Rules,
@@ -31,13 +32,14 @@ pub(crate) enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::General,
         Self::Appearance,
         Self::Shortcuts,
         Self::Layout,
         Self::Bar,
         Self::Input,
+        Self::Assistant,
         Self::Taskbar,
         Self::Insights,
         Self::Rules,
@@ -53,6 +55,7 @@ impl Section {
             Self::Layout => "Layout",
             Self::Bar => "Bar",
             Self::Input => "Input",
+            Self::Assistant => "Assistant",
             Self::Taskbar => "Taskbar",
             Self::Insights => "Insights",
             Self::Rules => "Rules",
@@ -87,6 +90,10 @@ impl Section {
             Self::Input => (
                 "Your keyboard, your mouse.",
                 "Double-tap speed, key remaps and wheel direction.",
+            ),
+            Self::Assistant => (
+                "Make changes with a conversation.",
+                "Use your provider account. Nothing changes until you approve the preview.",
             ),
             Self::Taskbar => (
                 "Dress the Windows taskbar.",
@@ -390,6 +397,7 @@ mod tests {
                 "Layout",
                 "Bar",
                 "Input",
+                "Assistant",
                 "Taskbar",
                 "Insights",
                 "Rules",

@@ -419,11 +419,25 @@ Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down
 loomc workspace 3        # run any command
 loomc state              # current monitors, workspaces, columns and windows as JSON
 loomc subscribe          # one JSON line per change, until you stop it
-loomc mcp                # expose configuration tools to a local MCP client
+loomc mcp                # expose configuration and Logitech tools to a local MCP client
+loomc mcp --preview-only # expose the tools without granting write access
 ```
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 loomwm not running. The named-pipe protocol is
 documented in [crates/loomc/README.md](crates/loomc/README.md), along with the MCP tools.
+
+In **Settings → Assistant**, select Claude or Gemini. Use **Install** to copy the
+provider's official install command and **Sign in** to open its own console.
+Claude Code reports authentication status directly; Gemini verifies sign-in when
+it first completes a chat. Codex (ChatGPT) offers install/sign-in guidance, but
+chat is disabled until Codex's tool restrictions can be verified.
+
+The chat sends your prompt, relevant settings and device inventory to the selected
+provider. Loomwm does not read or store the CLI's sign-in tokens. The CLI can only
+preview loomwm changes. Review the diff, then click **Apply** or **Discard**;
+**Undo** is available for applied changes in the open Settings window. Logitech
+changes restart Logi Options+ and are limited to the supported app and schema
+listed in [the adapter notes](crates/loom-logi/FORMAT.md).
 
 To map generic mouse inputs without vendor software, use Settings → Input to see
 current mappings, then edit `[input.mouse_buttons]` in `config.toml` or use the

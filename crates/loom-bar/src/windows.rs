@@ -525,6 +525,17 @@ impl Bars {
         }
     }
 
+    fn update_readouts(&self, cx: &mut AsyncApp, readouts: &Readouts) {
+        for hosted in self.windows.values() {
+            let _ = hosted.view.update(cx, |bar, _, cx| {
+                if bar.readouts != *readouts {
+                    bar.readouts = readouts.clone();
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     async fn sync(
         &mut self,
         cx: &mut AsyncApp,
@@ -732,7 +743,7 @@ pub(super) fn run(
                 let mut config = config;
                 let mut modules = config.modules();
                 loop {
-                    let mut bar_changed = next_model.as_ref().is_some_and(|update: &BarModel| {
+                    let bar_changed = next_model.as_ref().is_some_and(|update: &BarModel| {
                         model.as_deref().is_none_or(|current: &BarModel| {
                             current.snapshot != update.snapshot
                                 || current.windows != update.windows
@@ -823,23 +834,23 @@ pub(super) fn run(
                             .into_iter()
                             .any(|module| modules.contains(module));
                     let now = Instant::now();
+                    let mut readouts_changed = false;
                     if clock_needed && now >= next_clock_update {
                         let (clock, date, delay) = local_time(&config.style, clock_visible);
                         next_clock_update = now + delay;
-                        bar_changed |= (clock_visible && clock != readouts.clock)
+                        readouts_changed |= (clock_visible && clock != readouts.clock)
                             || (date_visible && date != readouts.date);
                         readouts.clock = clock;
                         readouts.date = date;
                     }
                     if stats_needed && now >= next_stats_update {
                         next_stats_update = now + Duration::from_secs(2);
-                        let stats = sampler.sample();
-                        bar_changed |= (modules.contains(BarModule::Cpu)
-                            && stats.cpu != readouts.stats.cpu)
-                            || (modules.contains(BarModule::Ram)
-                                && stats.ram != readouts.stats.ram)
-                            || (modules.contains(BarModule::Battery)
-                                && stats.battery != readouts.stats.battery);
+                        let stats = sampler.sample(
+                            modules.contains(BarModule::Cpu),
+                            modules.contains(BarModule::Ram),
+                            modules.contains(BarModule::Battery),
+                        );
+                        readouts_changed |= stats != readouts.stats;
                         readouts.stats = stats;
                     }
                     if !bar_enabled {
@@ -848,6 +859,8 @@ pub(super) fn run(
                         && let Some(model) = &model
                     {
                         bars.sync(cx, model, &readouts, &config).await;
+                    } else if readouts_changed {
+                        bars.update_readouts(cx, &readouts);
                     }
                     native_changed = false;
                     let now = Instant::now();

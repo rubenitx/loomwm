@@ -45,6 +45,22 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
     }
 }
 
+/// Whether a complete reply explicitly acknowledges a request.
+pub fn reply_ok(line: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Reply {
+        ok: bool,
+    }
+
+    serde_json::from_slice::<Reply>(line).is_ok_and(|reply| reply.ok)
+}
+
+/// Try one bounded Settings handoff to an existing daemon.
+#[cfg(windows)]
+pub fn open_running_settings() -> bool {
+    crate::daemon::platform::settings_reply().is_ok_and(|reply| reply_ok(&reply))
+}
+
 pub fn ok() -> String {
     r#"{"ok":true}"#.into()
 }

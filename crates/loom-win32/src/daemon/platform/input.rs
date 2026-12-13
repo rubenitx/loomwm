@@ -75,6 +75,7 @@ fn shared() -> MutexGuard<'static, Option<Shared>> {
 pub(super) struct InputLayer {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
+    stop_posted: bool,
 }
 
 impl InputLayer {
@@ -85,7 +86,7 @@ impl InputLayer {
             pending: None,
             post: Arc::new(post),
         });
-        let (ready, started) = mpsc::sync_channel(0);
+        let (ready, started) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("loomwm-input".into())
             .spawn(move || run(&ready))
@@ -94,6 +95,7 @@ impl InputLayer {
             Ok(thread_id) => Ok(Self {
                 thread_id,
                 thread: Some(thread),
+                stop_posted: false,
             }),
             Err(_) => {
                 let _ = thread.join();
@@ -117,30 +119,41 @@ impl InputLayer {
             log::warn!("could not update the input hooks: {error}");
         }
     }
+
+    /// Wake the hook thread before restoration or any joins on the daemon thread.
+    pub fn request_stop(&mut self) {
+        let Some(thread) = &self.thread else { return };
+        if self.stop_posted || thread.is_finished() {
+            return;
+        }
+        // SAFETY: `run` returns its own thread ID only after creating its message queue.
+        match unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) } {
+            Ok(()) => self.stop_posted = true,
+            Err(error) if !thread.is_finished() => {
+                log::warn!("could not stop the input hook thread: {error}");
+            }
+            Err(_) => {}
+        }
+    }
 }
 
 impl Drop for InputLayer {
     fn drop(&mut self) {
+        self.request_stop();
         if let Some(thread) = self.thread.take() {
-            // SAFETY: the thread id belongs to the hook thread started by `start`.
-            if let Err(error) =
-                unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }
-                && !thread.is_finished()
-            {
-                log::warn!("could not stop the input hook thread: {error}");
-            }
             join_until(
                 thread,
                 Instant::now() + Duration::from_millis(250),
                 "input hook",
             );
-            // If the hook thread did not stop in time, still lift any remapped key it holds down.
+            // Unhooking doesn't inject input or take the shared engine lock. Release on the
+            // owning thread, with the same nonblocking fallback even if unhooking stalled.
             release_held_after_panic();
         }
     }
 }
 
-fn run(ready: &mpsc::SyncSender<u32>) {
+fn run(ready: &mpsc::Sender<u32>) {
     let mut message = MSG::default();
     // SAFETY: PeekMessageW creates this thread's queue and writes at most one message.
     let thread_id = unsafe {
@@ -156,7 +169,7 @@ fn run(ready: &mpsc::SyncSender<u32>) {
     loop {
         // SAFETY: the buffer receives one message and is only read after GetMessageW succeeds.
         let status = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
-        if status <= 0 {
+        if status <= 0 || message.message == WM_QUIT {
             break;
         }
         if message.message == REAPPLY && message.hwnd.is_invalid() {
@@ -245,12 +258,6 @@ impl Drop for Hooks {
             // SAFETY: each hook was installed by this thread and is removed once.
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
-        // Unhooked first, so no new key can be remapped while the held ones are released.
-        let released = shared()
-            .take()
-            .map(|mut shared| shared.engine.release_all())
-            .unwrap_or_default();
-        inject_releases(&released);
     }
 }
 

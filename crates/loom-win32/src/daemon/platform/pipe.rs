@@ -56,8 +56,8 @@ impl Server {
     pub(super) fn start(
         sender: Sender,
         updates: Arc<Mutex<Updates>>,
+        stopping: Arc<AtomicBool>,
     ) -> windows::core::Result<Self> {
-        let stopping = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopping);
         let (ready, started) = mpsc::sync_channel(0);
         let worker = thread::Builder::new()
@@ -90,13 +90,19 @@ impl Server {
     }
 }
 
+/// Stop serving immediately; close the listening instance without waiting for teardown.
+pub(super) fn stop(stopping: &AtomicBool) {
+    if !stopping.swap(true, Ordering::AcqRel) {
+        // Wake ConnectNamedPipe. A client can connect even before the listener
+        // enters that call, so there is no stop/check-to-wait gap.
+        let _ = OpenOptions::new().read(true).write(true).open(PIPE_PATH);
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stopping.store(true, Ordering::Release);
+        stop(&self.stopping);
         if let Some(worker) = self.worker.take() {
-            // Wake a synchronous ConnectNamedPipe. A client can connect even before
-            // the listener enters that call, so there is no stop/check-to-wait gap.
-            let _wake = OpenOptions::new().read(true).write(true).open(PIPE_PATH);
             join_until(worker, Instant::now() + SERVER_JOIN_TIMEOUT, "IPC listener");
         }
     }
@@ -272,6 +278,34 @@ fn connect(pipe: &File, stopping: &AtomicBool) -> windows::core::Result<()> {
     unsafe { SetNamedPipeHandleState(handle, Some(&PIPE_NOWAIT), None, None) }
 }
 
+const SHUTTING_DOWN: &str = "shutting down";
+
+pub(crate) fn settings_reply() -> io::Result<Vec<u8>> {
+    let mut pipe = OpenOptions::new().read(true).write(true).open(PIPE_PATH)?;
+    // SAFETY: this is our client handle; PIPE_NOWAIT bounds the probe even if the old daemon stalls.
+    unsafe {
+        SetNamedPipeHandleState(HANDLE(pipe.as_raw_handle()), Some(&PIPE_NOWAIT), None, None)
+    }
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    pipe.write_all(b"{\"command\":\"settings\"}\n")?;
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let mut reader = BufReader::new(pipe).take(1024);
+    let mut reply = Vec::new();
+    loop {
+        match reader.read_until(b'\n', &mut reply) {
+            Ok(_) if reply.last() == Some(&b'\n') => return Ok(reply),
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_NO_DATA.0 as i32)
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(POLL);
+            }
+            Err(error) => return Err(error),
+            Ok(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+}
+
 fn serve(pipe: File, sender: &Sender, updates: &Mutex<Updates>, stopping: &AtomicBool) {
     let mut reader = BufReader::new(pipe);
     let mut line = Vec::new();
@@ -301,23 +335,28 @@ fn serve(pipe: File, sender: &Sender, updates: &Mutex<Updates>, stopping: &Atomi
             break;
         }
 
-        let response = match protocol::parse_request(&line) {
-            Ok(IpcRequest::Command(command)) => match accept_command(sender, command, stopping) {
-                Ok(()) => protocol::ok(),
-                Err(error) => protocol::error(&error),
-            },
-            Ok(IpcRequest::State) => {
-                let latest = lock(updates).latest.clone();
-                match latest {
-                    Some(update) => protocol::state(&update),
-                    None => protocol::error("state is not available"),
+        let response = if stopping.load(Ordering::Acquire) {
+            protocol::error(SHUTTING_DOWN)
+        } else {
+            match protocol::parse_request(&line) {
+                Ok(IpcRequest::Command(command)) => match accept_command(sender, command, stopping)
+                {
+                    Ok(()) => protocol::ok(),
+                    Err(error) => protocol::error(&error),
+                },
+                Ok(IpcRequest::State) => {
+                    let latest = lock(updates).latest.clone();
+                    match latest {
+                        Some(update) => protocol::state(&update),
+                        None => protocol::error("state is not available"),
+                    }
                 }
+                Ok(IpcRequest::Subscribe) => {
+                    subscribe(reader.get_mut(), updates, stopping);
+                    return;
+                }
+                Err(error) => protocol::error(&error),
             }
-            Ok(IpcRequest::Subscribe) => {
-                subscribe(reader.get_mut(), updates, stopping);
-                return;
-            }
-            Err(error) => protocol::error(&error),
         };
         if write_line(reader.get_mut(), response, stopping).is_err() {
             break;
@@ -331,15 +370,25 @@ fn accept_command(
     command: loom_core::Command,
     stopping: &AtomicBool,
 ) -> Result<(), String> {
+    let is_quit = matches!(command, loom_core::Command::Quit);
+    if stopping.load(Ordering::Acquire) {
+        return Err(SHUTTING_DOWN.into());
+    }
     let (ack, accepted) = mpsc::channel();
     sender
         .post(Request::IpcCommand(command, ack))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            if stopping.load(Ordering::Acquire) {
+                SHUTTING_DOWN.into()
+            } else {
+                error.to_string()
+            }
+        })?;
     loop {
         match accepted.recv_timeout(POLL) {
-            Ok(()) => return Ok(()),
+            Ok(()) if is_quit || !stopping.load(Ordering::Acquire) => return Ok(()),
             Err(mpsc::RecvTimeoutError::Timeout) if !stopping.load(Ordering::Acquire) => {}
-            Err(_) => return accepted.try_recv().map_err(|_| "daemon has stopped".into()),
+            _ => return Err(SHUTTING_DOWN.into()),
         }
     }
 }

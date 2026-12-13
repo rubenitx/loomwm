@@ -77,18 +77,25 @@ fn enqueue(event: Event) {
 #[derive(Default)]
 pub(super) struct RingHook {
     hook: Option<HWINEVENTHOOK>,
-    failed: bool,
+    thread: u32,
 }
 
 impl RingHook {
     pub fn track(&mut self, target: Option<WindowId>) {
         RING_MOTION.with_borrow_mut(|motion| motion.track(target));
-        if target.is_none() {
-            if let Some(hook) = self.hook.take() {
-                // SAFETY: this thread installed the hook.
-                let _ = unsafe { UnhookWinEvent(hook) };
-            }
-        } else if self.hook.is_none() {
+        // SAFETY: querying the tracked HWND doesn't dereference it; invalid windows return zero.
+        let thread = target.map_or(0, |id| unsafe {
+            GetWindowThreadProcessId(managed_windows::hwnd(id), None)
+        });
+        if self.thread == thread {
+            return;
+        }
+        self.thread = thread;
+        if let Some(hook) = self.hook.take() {
+            // SAFETY: this thread installed the hook.
+            let _ = unsafe { UnhookWinEvent(hook) };
+        }
+        if thread != 0 {
             // SAFETY: out-of-context events are dispatched on this thread.
             let hook = unsafe {
                 SetWinEventHook(
@@ -97,15 +104,13 @@ impl RingHook {
                     None,
                     Some(on_ring_location),
                     0,
-                    0,
+                    thread,
                     WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
                 )
             };
             if !hook.is_invalid() {
                 self.hook = Some(hook);
-                self.failed = false;
-            } else if !self.failed {
-                self.failed = true;
+            } else {
                 log::warn!("could not hook window moves; the focus ring will not follow drags");
             }
         }

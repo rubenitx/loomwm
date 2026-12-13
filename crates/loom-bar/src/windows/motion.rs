@@ -39,8 +39,19 @@ pub(super) fn timing(config: &AnimationsConfig, ms: u64) -> Duration {
 /// How long the exit of a panel lasts, at most, before its window is removed regardless of frames.
 pub(super) const CLOSE_DEADLINE: Duration = Duration::from_millis(400);
 
-/// Removes the window once [`CLOSE_DEADLINE`] passed, even when it never renders a frame again
-/// (hidden, occluded, minimised). Removing an already closed window is a no-op.
+/// Enqueue window removal after the current render callback returns.
+fn remove_after_frame(window: &Window, cx: &App) {
+    // GPUI looks up the window again to finish the current frame. Removing it in
+    // render invalidates that lookup; enqueue removal on the UI executor instead.
+    window
+        .spawn(cx, async |cx| {
+            let _ = cx.update(|window, _| window.remove_window());
+        })
+        .detach();
+}
+
+/// Removes the window after [`CLOSE_DEADLINE`], even when it never renders again.
+/// Removing an already closed window is a no-op.
 pub(super) fn remove_after_deadline<V: Render + 'static>(cx: &AsyncApp, handle: WindowHandle<V>) {
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
@@ -80,6 +91,7 @@ pub(super) struct Panel {
     enter: Option<Flight>,
     close: Option<Flight>,
     rendered: bool,
+    removal_queued: bool,
     exit: Duration,
 }
 
@@ -100,6 +112,9 @@ impl Panel {
     }
 
     pub fn sample(&mut self, window: &mut Window, cx: &App) -> f32 {
+        if self.removal_queued {
+            return 0.0;
+        }
         let global = cx.global::<UiMotion>();
         if !self.rendered {
             let motion = timing(&global.config, 160);
@@ -118,7 +133,8 @@ impl Panel {
             if p < 1.0 {
                 window.request_animation_frame();
             } else if global.quit.is_none() {
-                window.remove_window();
+                self.removal_queued = true;
+                remove_after_frame(window, cx);
             }
             return 1.0 - ease(p);
         }
@@ -225,12 +241,12 @@ pub(super) struct Splash {
 }
 
 impl gpui::Render for Splash {
-    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let p = self.flight.progress();
         if p < 1.0 {
             window.request_animation_frame();
         } else {
-            window.remove_window();
+            remove_after_frame(window, cx);
         }
         splash(self.accent, p)
     }

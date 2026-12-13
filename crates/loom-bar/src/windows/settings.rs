@@ -1597,6 +1597,10 @@ impl Render for SettingsView {
                     .child(kit::keycap("Esc"))
                     .on_click(cx.listener(|this, _, window, _| this.motion.close(window))),
             );
+        if visibility == 0.0 {
+            self.page_motion = None;
+            self.replay = None;
+        }
         let slide = self.page_motion.and_then(|(old, flight)| {
             let progress = flight.progress();
             if progress < 1.0 {

@@ -205,23 +205,34 @@ fn remember_fresh_install() {
     }
 }
 
-/// Asks a running daemon to show its settings; `false` when no daemon answers.
+/// Asks a running daemon to show its settings; shutdown or a failed handoff falls through
+/// to daemon startup, which waits for the previous owner of the instance mutex.
 #[cfg(windows)]
 fn open_running_settings() -> bool {
-    use std::io::{BufRead, BufReader};
+    loom_win32::protocol::open_running_settings()
+}
 
-    let Ok(mut pipe) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(loom_win32::protocol::PIPE_PATH)
-    else {
-        return false;
-    };
-    if pipe.write_all(b"{\"command\":\"settings\"}\n").is_err() {
-        return false;
+#[cfg(test)]
+#[test]
+fn second_launch_requires_an_explicit_success_reply() {
+    for reply in ["{\"ok\":true}\n", "{ \"ok\": true }\n"] {
+        assert!(
+            loom_win32::protocol::reply_ok(reply.as_bytes()),
+            "{reply:?}"
+        );
     }
-    let mut reply = String::new();
-    BufReader::new(pipe).read_line(&mut reply).is_ok() && reply.contains("\"ok\":true")
+    for reply in [
+        "{\"ok\":false,\"error\":\"shutting down\"}\n",
+        "{\"ok\":false,\"details\":{\"ok\":true}}\n",
+        "{\"ok\":true",
+        "{\"ok\":\"true\"}\n",
+        "",
+    ] {
+        assert!(
+            !loom_win32::protocol::reply_ok(reply.as_bytes()),
+            "{reply:?}"
+        );
+    }
 }
 
 /// Runs the GPUI bar on this thread until the daemon stops publishing updates.

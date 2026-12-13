@@ -24,20 +24,27 @@ pub(super) struct Sampler {
 }
 
 impl Sampler {
-    pub(super) fn sample(&mut self) -> Stats {
-        let current = cpu_times();
+    pub(super) fn sample(&mut self, cpu: bool, ram: bool, battery: bool) -> Stats {
+        let current = cpu.then(cpu_times).flatten();
         let previous = std::mem::replace(&mut self.previous_cpu, current);
         Stats {
             cpu: previous
                 .zip(current)
                 .and_then(|(old, new)| cpu_percent(old, new)),
-            ram: self.ram_notice.sample(ram_percent(), |error| {
-                log::warn!("could not sample RAM usage: {error}");
-            }),
-            battery: self
-                .power_notice
-                .sample(battery_status(), |error| {
-                    log::warn!("could not sample battery status: {error}");
+            ram: ram
+                .then(|| {
+                    self.ram_notice.sample(ram_percent(), |error| {
+                        log::warn!("could not sample RAM usage: {error}");
+                    })
+                })
+                .flatten(),
+            battery: battery
+                .then(|| {
+                    self.power_notice
+                        .sample(battery_status(), |error| {
+                            log::warn!("could not sample battery status: {error}");
+                        })
+                        .flatten()
                 })
                 .flatten(),
         }

@@ -17,6 +17,7 @@ use std::{
     process,
     sync::{
         Arc, Mutex,
+        atomic::AtomicBool,
         mpsc::{self, Receiver},
     },
     thread::{self, JoinHandle},
@@ -46,6 +47,7 @@ use super::{
 };
 use crate::{Error, Result};
 use events::{Event, WAKE_EVENTS};
+pub(crate) use pipe::settings_reply;
 
 const WAKE_REQUESTS: u32 = WM_APP + 2;
 
@@ -166,6 +168,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct Channels {
     inbox: Arc<Mutex<Option<VecDeque<Request>>>>,
     updates: Arc<Mutex<Updates>>,
+    ipc_stopping: Arc<AtomicBool>,
 }
 
 impl Channels {
@@ -191,6 +194,7 @@ struct RestoreOnExit<'a>(&'a Channels);
 
 impl Drop for RestoreOnExit<'_> {
     fn drop(&mut self) {
+        pipe::stop(&self.0.ipc_stopping);
         lock(&self.0.inbox).take();
         windows::restore_all();
         self.0.close_updates(true);
@@ -216,6 +220,7 @@ pub(super) fn spawn(
     let channels = Channels {
         inbox: Arc::clone(&inbox),
         updates: Arc::clone(&updates),
+        ipc_stopping: Arc::default(),
     };
     let (ready, started) = mpsc::sync_channel(0);
 
@@ -247,14 +252,14 @@ struct Instance(HANDLE);
 
 impl Instance {
     fn acquire() -> Result<Self> {
-        // Ownership, not existence, decides: a daemon that died (or is stuck tearing down) leaves
-        // the mutex unowned or abandoned, and must not block a new start.
+        // A failed Settings handoff can mean the previous daemon is still tearing down.
+        // Take ownership atomically rather than checking the mutex and then racing another start.
         // SAFETY: the mutex name is a static UTF-16 string and the handle is owned by `Self`.
         unsafe {
             let handle = CreateMutexW(None, false, w!("Local\\loomwm-daemon"))
                 .map_err(|err| os_error(err.to_string()))?;
             let instance = Self(handle);
-            match WaitForSingleObject(handle, 0) {
+            match WaitForSingleObject(handle, 3_000) {
                 WAIT_OBJECT_0 => Ok(instance),
                 WAIT_ABANDONED => {
                     log::warn!("the previous loomwm daemon ended without releasing its lock");
@@ -321,6 +326,7 @@ fn run(
             inbox: Arc::clone(&channels.inbox),
         },
         Arc::clone(&channels.updates),
+        Arc::clone(&channels.ipc_stopping),
     )
     .map_err(|error| os_error(format!("could not start IPC: {error}")))?;
     log::info!("window manager started");
@@ -346,6 +352,7 @@ fn run(
                     .unwrap_or_default();
                 for request in requests {
                     if events::ending_session() || state.request(request, &channels) {
+                        state.input.request_stop();
                         return Ok(());
                     }
                 }
@@ -416,6 +423,8 @@ fn run(
         }
         animation_timer.sync();
     }
+    pipe::stop(&channels.ipc_stopping);
+    state.input.request_stop();
     log::info!("window manager stopped");
     Ok(())
 }
@@ -874,6 +883,8 @@ impl State {
                 }
                 let effects = self.world.execute(&command);
                 if effects.quit {
+                    pipe::stop(&channels.ipc_stopping);
+                    self.input.request_stop();
                     return true;
                 }
                 if let Some(id) = effects.close {

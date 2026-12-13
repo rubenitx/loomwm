@@ -208,8 +208,10 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
             }
         })?;
     run_bar(&daemon, bar, show_bar, open_welcome, path, insights);
-    daemon.join_timeout(SHUTDOWN_GRACE)?;
-    Ok(())
+    let joined = std::time::Instant::now();
+    let result = daemon.join_timeout(SHUTDOWN_GRACE);
+    log::info!("shutdown: daemon join {} ms", joined.elapsed().as_millis());
+    Ok(result?)
 }
 
 /// A first install gets the welcome tour, not a "What's new" for the version it just installed.
@@ -332,6 +334,10 @@ fn run_bar(
                 let _ = commands.send(loom_core::Command::Quit);
                 let _ = finished.recv_timeout(SHUTDOWN_GRACE);
             }
+            // Restoration is done and the daemon has finished. Dropping GPUI's renderer, text
+            // system and platform window only delays process exit, so leave right here.
+            log::info!("shutdown: exiting the process after the GPUI quit callback");
+            std::process::exit(0);
         })),
     };
     loom_bar::run_with_options(config, options, model_rx, action_tx);

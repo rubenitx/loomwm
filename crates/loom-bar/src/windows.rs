@@ -53,7 +53,7 @@ use icons::Icons;
 use motion::{QuitFlight, UiMotion};
 use native::{PerMonitorDpi, logical_window_bounds, monitor_dpi, nonactivating_window};
 use stats::{Sampler, Stats};
-use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::{Graphics::Gdi::HMONITOR, UI::WindowsAndMessaging::IsWindow};
 
 fn dp(value: f32) -> Rems {
     rems(value / 16.0)
@@ -703,6 +703,7 @@ pub(super) fn run(
         }
         if let Some(feed) = feed.upgrade() {
             feed.set(Err(Disconnected));
+            log::info!("shutdown: update stream disconnect published to UI");
         }
     });
     let quitting = Arc::new(Latest::<()>::default());
@@ -724,8 +725,15 @@ pub(super) fn run(
         .with_assets(crate::ui::icons::IconAssets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
+            let callback_started = Rc::clone(&ui_shutdown_started);
             cx.on_app_quit(move |_| {
                 let phase = Instant::now();
+                if let Some(start) = callback_started.get() {
+                    log::info!(
+                        "shutdown: GPUI quit callback entered at +{} ms",
+                        start.elapsed().as_millis()
+                    );
+                }
                 appbar::shutdown();
                 if let Some(notify) = on_quit.take() {
                     notify();
@@ -739,7 +747,6 @@ pub(super) fn run(
             .detach();
             cx.set_global(UiMotion::default());
             let timer = cx.background_executor().clone();
-            let foreground = cx.foreground_executor().clone();
             cx.spawn(async move |cx| {
                 let mut model = None;
                 let mut readouts = Readouts::default();
@@ -959,10 +966,20 @@ pub(super) fn run(
                 }
                 let start = Instant::now();
                 ui_shutdown_started.set(Some(start));
-                let (had_windows, exit) = cx.update(|cx| {
+                // ABM_REMOVE talks synchronously to Explorer. Unregister during the
+                // farewell without blocking GPUI from drawing or servicing shell messages.
+                let appbars_removed = timer.spawn(async {
+                    let phase = Instant::now();
+                    appbar::shutdown();
+                    log::info!(
+                        "shutdown: AppBar unregister {} ms",
+                        phase.elapsed().as_millis()
+                    );
+                });
+                let exit = cx.update(|cx| {
                     let windows = cx.windows();
                     if windows.is_empty() {
-                        return (false, Duration::ZERO);
+                        return Duration::ZERO;
                     }
                     let quit = QuitFlight::new(start, &cx.global::<UiMotion>().config);
                     cx.global_mut::<UiMotion>().quit = Some(quit);
@@ -974,15 +991,30 @@ pub(super) fn run(
                             window.refresh();
                         });
                     }
-                    (true, quit.flight.duration)
+                    quit.flight.duration
                 });
                 let remaining = exit.saturating_sub(start.elapsed());
                 if !remaining.is_zero() {
                     timer.timer(remaining).await;
                 }
                 log::info!("shutdown: UI farewell {} ms", start.elapsed().as_millis());
+                appbars_removed.await;
 
                 let phase = Instant::now();
+                let handles = cx.update(|cx| {
+                    cx.windows()
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(index, handle)| {
+                            handle
+                                .update(cx, |_, window, _| {
+                                    native::window_handle(window, "closing", index as u64)
+                                })
+                                .ok()
+                                .flatten()
+                        })
+                        .collect::<Vec<_>>()
+                });
                 bars.close(cx);
                 cx.update(|cx| {
                     for handle in cx.windows() {
@@ -990,23 +1022,43 @@ pub(super) fn run(
                     }
                 });
                 log::info!(
-                    "shutdown: UI window removal {} ms",
+                    "shutdown: GPUI window removal submitted in {} ms",
                     phase.elapsed().as_millis()
                 );
-                // Wait for the daemon while the UI dispatcher services GPUI's queued
-                // HWND destruction. No separate wall-clock grace period is needed.
-                // The stream closes once restoration has been submitted.
+
+                // GPUI drops the window from its registry immediately but revokes drag/drop
+                // and destroys its HWND in a separate foreground task. Check the actual HWNDs
+                // rather than treating an empty foreground task as a destruction barrier.
+                let phase = Instant::now();
+                let deadline = phase + Duration::from_millis(500);
+                let mut handles = handles;
+                loop {
+                    // SAFETY: HWNDs were captured from windows on this UI thread.
+                    handles.retain(|hwnd| unsafe { IsWindow(Some(*hwnd)).as_bool() });
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if handles.is_empty() || remaining.is_zero() {
+                        break;
+                    }
+                    timer.timer(remaining.min(Duration::from_millis(10))).await;
+                }
+                if !handles.is_empty() {
+                    log::warn!("shutdown: GPUI still owns HWNDs {handles:?} at quit");
+                }
+                log::info!(
+                    "shutdown: native window cleanup {} ms",
+                    phase.elapsed().as_millis()
+                );
+                let phase = Instant::now();
                 let disconnected = pending
                     .wait_for_disconnect(timer.timer(Duration::from_millis(1500)))
                     .await;
                 if !disconnected {
                     log::warn!("shutdown: update stream did not close in time; quitting UI anyway");
                 }
-                if had_windows {
-                    // Even if the stream was already closed, let previously queued GPUI
-                    // window cleanup run on the foreground executor before posting WM_QUIT.
-                    foreground.spawn(async {}).await;
-                }
+                log::info!(
+                    "shutdown: update stream wait {} ms; requesting GPUI quit",
+                    phase.elapsed().as_millis()
+                );
                 cx.update(|cx| cx.quit());
             })
             .detach();

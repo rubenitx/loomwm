@@ -62,8 +62,11 @@ Download and extract the Windows x64 zip from [Releases](https://github.com/rube
 
 This copies `loomwm.exe` and its sibling `loomc.exe` (if present) to `%LOCALAPPDATA%\Programs\loomwm`,
 creates a Start Menu shortcut that Windows Search and Raycast can find, and enables autostart for
-that installation. Use `install --no-autostart` to leave the sign-in registration unchanged.
-To update, run `install` from the new extracted folder, then restart loomwm.
+that installation, preserving any `--config` path from the previous registration. The installer
+prints the registered command. Use `install --no-autostart` to leave the sign-in registration unchanged.
+To update, run `install` from the new extracted folder, then restart loomwm. If the update fails,
+the installer reports which steps completed. Close any running loomwm or loomc processes and retry
+if Windows prevents replacing a binary.
 
 To build and install from source:
 

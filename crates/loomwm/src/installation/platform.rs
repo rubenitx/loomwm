@@ -1,6 +1,5 @@
 use std::{
     env,
-    error::Error,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     os::windows::ffi::OsStrExt,
@@ -24,10 +23,8 @@ use windows::{
     core::{Interface, PCWSTR},
 };
 
-use super::{CLIENT, InstallPaths, Shortcut};
+use super::{InstallActions, InstallPaths, Result, Shortcut, install_steps};
 use crate::autostart::{self, Action};
-
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn paths() -> io::Result<InstallPaths> {
     fn root(name: &str) -> io::Result<PathBuf> {
@@ -46,49 +43,40 @@ pub(crate) fn install(enable_autostart: bool, out: &mut impl Write) -> Result<()
         .parent()
         .ok_or_else(|| io::Error::other("the running executable has no parent directory"))?;
     fs::create_dir_all(&paths.dir)?;
-    let (removed, retained) = clean_old_exes(&paths.dir)?;
+    let (removed, retained) = clean_old_exes(&paths)?;
     writeln!(
         out,
         "Old executables: {removed} removed, {retained} retained for a later install."
     )?;
 
-    if source_dir.canonicalize()? == paths.dir.canonicalize()? {
-        writeln!(
-            out,
-            "Skipped copying: already running from {}",
-            paths.dir.display()
-        )?;
-    } else {
-        if let Some(old) = copy_executable(&source, &paths.executable, true)? {
-            writeln!(
-                out,
-                "Moved the previous executable to {}; restart loomwm to use the update.",
-                old.display()
-            )?;
-        }
-        writeln!(out, "Installed {}", paths.executable.display())?;
-        let client = source_dir.join(CLIENT);
-        if client.try_exists()? {
-            copy_executable(&client, &paths.client, false)?;
-            writeln!(out, "Installed {}", paths.client.display())?;
-        } else {
-            writeln!(out, "Skipped {CLIENT}: no sibling executable found.")?;
-        }
+    install_steps(
+        &Windows,
+        &paths,
+        &source,
+        source_dir.canonicalize()? == paths.dir.canonicalize()?,
+        enable_autostart,
+        out,
+    )
+}
+
+struct Windows;
+
+impl InstallActions for Windows {
+    fn client_exists(&self, source: &Path) -> io::Result<bool> {
+        source.try_exists()
     }
 
-    save_shortcut(&paths.shortcut, paths.shortcut_fields())?;
-    writeln!(
-        out,
-        "Created Start Menu shortcut: {}",
-        paths.shortcut.display()
-    )?;
-    if enable_autostart {
-        let message = autostart::run_for(Action::Enable, None, Some(&paths.executable))?;
-        writeln!(out, "{message}: {}", paths.executable.display())?;
-    } else {
-        writeln!(out, "Skipped autostart: existing registration unchanged.")?;
+    fn replace_executable(&self, source: &Path, destination: &Path) -> Result<Option<PathBuf>> {
+        copy_executable(source, destination)
     }
-    Ok(())
+
+    fn shortcut(&self, paths: &InstallPaths) -> Result<()> {
+        save_shortcut(&paths.shortcut, paths.shortcut_fields())
+    }
+
+    fn autostart(&self, executable: &Path) -> Result<String> {
+        Ok(autostart::enable_for_install(executable)?)
+    }
 }
 
 pub(crate) fn uninstall(out: &mut impl Write) -> Result<()> {
@@ -120,14 +108,27 @@ pub(crate) fn uninstall(out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-fn clean_old_exes(dir: &Path) -> io::Result<(usize, usize)> {
+fn backup_prefix(executable: &Path) -> String {
+    format!(
+        "{}.old-",
+        executable.file_stem().unwrap_or_default().to_string_lossy()
+    )
+}
+
+fn clean_old_exes(paths: &InstallPaths) -> io::Result<(usize, usize)> {
+    let prefixes = [
+        backup_prefix(&paths.executable),
+        backup_prefix(&paths.client),
+    ];
     let (mut removed, mut retained) = (0, 0);
-    for entry in fs::read_dir(dir)? {
+    for entry in fs::read_dir(&paths.dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        let old_index = name
-            .to_str()
-            .and_then(|name| name.strip_prefix("loomwm.old-")?.strip_suffix(".exe"));
+        let old_index = name.to_str().and_then(|name| {
+            prefixes
+                .iter()
+                .find_map(|prefix| name.strip_prefix(prefix)?.strip_suffix(".exe"))
+        });
         if old_index
             .is_some_and(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
             && entry.file_type()?.is_file()
@@ -159,8 +160,9 @@ fn move_without_replacing(from: &Path, to: &Path) -> windows::core::Result<()> {
 }
 
 fn displace_executable(destination: &Path) -> Result<PathBuf> {
+    let prefix = backup_prefix(destination);
     for index in 1..=u32::MAX {
-        let old = destination.with_file_name(format!("loomwm.old-{index}.exe"));
+        let old = destination.with_file_name(format!("{prefix}{index}.exe"));
         match move_without_replacing(destination, &old) {
             Ok(()) => return Ok(old),
             Err(error)
@@ -170,14 +172,10 @@ fn displace_executable(destination: &Path) -> Result<PathBuf> {
             Err(error) => return Err(error.into()),
         }
     }
-    Err(io::Error::other("no available backup name for loomwm.exe").into())
+    Err(io::Error::other("no available backup name").into())
 }
 
-fn copy_executable(
-    source: &Path,
-    destination: &Path,
-    allow_displace: bool,
-) -> Result<Option<PathBuf>> {
+fn copy_executable(source: &Path, destination: &Path) -> Result<Option<PathBuf>> {
     let staged = destination.with_extension(format!("install-{}", process::id()));
     let mut input = File::open(source)?;
     let mut output = OpenOptions::new()
@@ -188,36 +186,25 @@ fn copy_executable(
     drop(output);
     let result = copied
         .map_err(Into::into)
-        .and_then(|()| publish_executable(&staged, destination, allow_displace));
+        .and_then(|()| publish_executable(&staged, destination));
     if result.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    result.map_err(|error| {
-        io::Error::other(format!(
-            "could not install {}: {error}",
-            destination.display()
-        ))
-        .into()
-    })
+    result
 }
 
-fn publish_executable(
-    staged: &Path,
-    destination: &Path,
-    allow_displace: bool,
-) -> Result<Option<PathBuf>> {
+fn publish_executable(staged: &Path, destination: &Path) -> Result<Option<PathBuf>> {
     let error = match fs::rename(staged, destination) {
         Ok(()) => return Ok(None),
         Err(error) => error,
     };
-    if !allow_displace
-        || ![
-            ERROR_ACCESS_DENIED,
-            ERROR_SHARING_VIOLATION,
-            ERROR_LOCK_VIOLATION,
-        ]
-        .iter()
-        .any(|code| error.raw_os_error() == Some(code.0 as i32))
+    if ![
+        ERROR_ACCESS_DENIED,
+        ERROR_SHARING_VIOLATION,
+        ERROR_LOCK_VIOLATION,
+    ]
+    .iter()
+    .any(|code| error.raw_os_error() == Some(code.0 as i32))
         || !fs::symlink_metadata(destination).is_ok_and(|info| info.is_file())
     {
         return Err(error.into());

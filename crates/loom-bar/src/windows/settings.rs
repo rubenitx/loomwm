@@ -326,7 +326,9 @@ impl SettingsView {
     }
 
     pub fn on_outcome(&mut self, outcome: EditOutcome, cx: &mut Context<Self>) {
-        self.draft.finish_write(outcome.is_ok());
+        self.picker
+            .recent
+            .record_saved_edit(self.draft.finish_write(outcome.is_ok()));
         self.config = self.draft.preview(&self.published);
         self.refresh_texts();
         self.toast = Some(match outcome {
@@ -448,7 +450,7 @@ impl SettingsView {
             if self.field != next {
                 self.set_field(next);
             }
-        } else if self.picker.open.is_some() && key == "escape" {
+        } else if self.picker.state.open.is_some() && key == "escape" {
             self.dismiss_picker(window, cx);
         } else if let Some(field) = self.field {
             if key == "escape" {
@@ -458,13 +460,10 @@ impl SettingsView {
                 self.field = None;
                 self.refresh_texts();
             } else if key == "enter" {
-                if !matches!(field, Field::Accent | Field::Border)
-                    || self.typed_rgb(field).is_some()
-                {
+                if matches!(field, Field::Accent | Field::Border) {
+                    self.submit_picker_hex(field, window, cx);
+                } else {
                     self.set_field(None);
-                    if matches!(field, Field::Accent | Field::Border) {
-                        self.set_field(Some(field));
-                    }
                 }
             } else {
                 let pasted = held

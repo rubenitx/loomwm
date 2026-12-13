@@ -1,6 +1,6 @@
 //! Accent colours and hex input.
 
-use loom_config::normalize_hex_rgb;
+use loom_config::{ConfigEdit, normalize_hex_rgb};
 
 /// Name, hex and note of the swatches offered by the tour and the settings.
 pub(crate) const SWATCHES: [(&str, &str, &str); 6] = [
@@ -97,6 +97,97 @@ impl Hsv {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Surface {
+    Sv,
+    Hue,
+}
+
+pub(crate) struct PickerState<F> {
+    pub open: Option<F>,
+    drag: Option<(Surface, Hsv)>,
+    pub last: Option<Hsv>,
+}
+
+impl<F> Default for PickerState<F> {
+    fn default() -> Self {
+        Self {
+            open: None,
+            drag: None,
+            last: None,
+        }
+    }
+}
+
+impl<F: Copy + PartialEq> PickerState<F> {
+    pub fn dismiss(&mut self, field: &mut Option<F>) -> Option<F> {
+        let open = self.open?;
+        *field = None;
+        *self = Self::default();
+        Some(open)
+    }
+
+    pub fn submit_hex(field: &mut Option<F>, input: &str) -> Result<u32, &'static str> {
+        let rgb = parse_rgb(input)?;
+        *field = None;
+        Ok(rgb)
+    }
+
+    pub fn preview_drag(&self) -> Option<Hsv> {
+        self.drag.map(|(_, hsv)| hsv)
+    }
+
+    pub fn start_drag(&mut self, field: F, surface: Surface, hsv: Hsv) {
+        if self.open == Some(field) {
+            self.drag = Some((surface, hsv));
+        }
+    }
+
+    pub fn is_dragging(&self, field: F, surface: Surface) -> bool {
+        self.open == Some(field) && self.drag.is_some_and(|(active, _)| active == surface)
+    }
+
+    pub fn update_drag(&mut self, field: F, surface: Surface, x: f32, y: f32) -> bool {
+        if !self.is_dragging(field, surface) {
+            return false;
+        }
+        let (_, hsv) = self.drag.as_mut().unwrap();
+        match surface {
+            Surface::Sv => {
+                hsv.saturation = x.clamp(0.0, 1.0);
+                hsv.value = 1.0 - y.clamp(0.0, 1.0);
+            }
+            Surface::Hue => hsv.hue = x.clamp(0.0, 1.0),
+        }
+        true
+    }
+
+    pub fn cancel_drag(&mut self, field: F, surface: Surface) -> bool {
+        if !self.is_dragging(field, surface) {
+            return false;
+        }
+        self.drag = None;
+        true
+    }
+
+    pub fn release_drag(
+        &mut self,
+        field: F,
+        surface: Surface,
+        point: Option<(f32, f32)>,
+    ) -> Option<u32> {
+        if !self.is_dragging(field, surface) {
+            return None;
+        }
+        if let Some((x, y)) = point {
+            self.update_drag(field, surface, x, y);
+        }
+        let (_, hsv) = self.drag.take()?;
+        self.last = Some(hsv);
+        Some(hsv.to_rgb())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RecentColors(Vec<u32>);
 
@@ -107,6 +198,22 @@ impl RecentColors {
         self.0.retain(|&color| color != rgb);
         self.0.insert(0, rgb);
         self.0.truncate(Self::LIMIT);
+    }
+
+    pub fn record_saved_edit(&mut self, edit: Option<&ConfigEdit>) {
+        match edit {
+            Some(ConfigEdit::Accent(hex) | ConfigEdit::BorderColor(hex)) => {
+                if let Ok(rgb) = parse_rgb(hex) {
+                    self.record(rgb);
+                }
+            }
+            Some(ConfigEdit::Batch(edits)) => {
+                for edit in edits {
+                    self.record_saved_edit(Some(edit));
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn colors(&self) -> &[u32] {
@@ -223,6 +330,78 @@ mod tests {
         recent.record(4);
         recent.record(4);
         assert_eq!(recent.colors(), &[4, 7, 6, 5, 3, 2]);
+    }
+
+    #[test]
+    fn picker_drags_preview_then_release_clamps_to_the_edge_even_outside() {
+        let mut picker = PickerState {
+            open: Some("accent"),
+            ..PickerState::default()
+        };
+        let red = Hsv::from_rgb(0xff0000);
+        picker.start_drag("border", Surface::Sv, red);
+        assert!(picker.preview_drag().is_none());
+        picker.start_drag("accent", Surface::Sv, red);
+        assert_eq!(picker.preview_drag().map(Hsv::to_rgb), Some(0xff0000));
+        assert!(!picker.update_drag("accent", Surface::Hue, 0.5, 0.0));
+        assert!(picker.update_drag("accent", Surface::Sv, 0.0, 0.5));
+        assert_eq!(picker.preview_drag().map(Hsv::to_rgb), Some(0x808080));
+        assert_eq!(
+            picker.release_drag("accent", Surface::Sv, Some((-0.3, -0.8))),
+            Some(0xffffff)
+        );
+        assert!(picker.preview_drag().is_none());
+        assert_eq!(picker.release_drag("accent", Surface::Sv, None), None);
+
+        picker.start_drag("accent", Surface::Hue, red);
+        assert_eq!(
+            picker.release_drag("accent", Surface::Hue, Some((0.5, 4.0))),
+            Some(0x00ffff)
+        );
+    }
+
+    #[test]
+    fn picker_enter_leaves_valid_hex_but_keeps_invalid_hex_in_edit_mode() {
+        for field in ["accent", "border"] {
+            let mut editing = Some(field);
+            assert_eq!(
+                PickerState::submit_hex(&mut editing, "#12345"),
+                Err(INVALID_HEX)
+            );
+            assert_eq!(editing, Some(field));
+            assert_eq!(
+                PickerState::submit_hex(&mut editing, " #AbC "),
+                Ok(0xaabbcc)
+            );
+            assert_eq!(editing, None);
+        }
+    }
+
+    #[test]
+    fn picker_escape_dismisses_without_committing_the_drag_or_hex() {
+        let mut picker = PickerState {
+            open: Some("border"),
+            ..PickerState::default()
+        };
+        let mut editing = Some("border");
+        picker.start_drag("border", Surface::Sv, Hsv::default());
+        assert_eq!(picker.dismiss(&mut editing), Some("border"));
+        assert_eq!(editing, None);
+        assert_eq!(picker.open, None);
+        assert!(picker.preview_drag().is_none());
+        assert_eq!(picker.release_drag("border", Surface::Sv, None), None);
+    }
+
+    #[test]
+    fn picker_cancels_the_preview_if_the_drag_button_is_no_longer_held() {
+        let mut picker = PickerState {
+            open: Some("accent"),
+            ..PickerState::default()
+        };
+        picker.start_drag("accent", Surface::Sv, Hsv::default());
+        assert!(!picker.cancel_drag("accent", Surface::Hue));
+        assert!(picker.cancel_drag("accent", Surface::Sv));
+        assert_eq!(picker.release_drag("accent", Surface::Sv, None), None);
     }
 
     #[test]

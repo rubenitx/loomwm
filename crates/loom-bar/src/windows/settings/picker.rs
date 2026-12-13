@@ -11,12 +11,12 @@ use loom_config::ConfigEdit;
 
 use super::{Field, SettingsView, kit};
 use crate::{
-    ui::color::{self, Hsv, PICKER_PRESETS, RecentColors, hex, parse_rgb},
+    ui::color::{self, Hsv, PICKER_PRESETS, PickerState, RecentColors, Surface, hex, parse_rgb},
     windows::kit::{ButtonKind, button, field, hsla, muted, white},
 };
 
 pub(super) struct Picker {
-    pub open: Option<Field>,
+    pub state: PickerState<Field>,
     launchers: [FocusHandle; 2],
     sv: FocusHandle,
     hue: FocusHandle,
@@ -26,16 +26,14 @@ pub(super) struct Picker {
     match_accent: FocusHandle,
     pub scroll: ScrollHandle,
     reveal: Rc<Cell<bool>>,
-    recent: RecentColors,
-    drag: Option<(Surface, Hsv)>,
-    last: Option<Hsv>,
+    pub recent: RecentColors,
 }
 
 impl Picker {
     pub fn new(cx: &App) -> Self {
         let stop = || cx.focus_handle().tab_stop(true);
         Self {
-            open: None,
+            state: PickerState::default(),
             launchers: [stop(), stop()],
             sv: stop(),
             hue: stop(),
@@ -46,19 +44,15 @@ impl Picker {
             scroll: ScrollHandle::new(),
             reveal: Rc::default(),
             recent: RecentColors::default(),
-            drag: None,
-            last: None,
         }
     }
 
     pub fn reset(&mut self) {
-        self.open = None;
-        self.drag = None;
-        self.last = None;
+        self.state = PickerState::default();
     }
 
     pub fn focused_hex(&self, window: &Window) -> Option<Field> {
-        self.open.filter(|_| self.hex.is_focused(window))
+        self.state.open.filter(|_| self.hex.is_focused(window))
     }
 
     pub fn reveal_tab_stop(&self) {
@@ -95,22 +89,25 @@ impl Picker {
         .inset_0()
     }
 
-    fn launcher(&self, which: Field) -> &FocusHandle {
+    pub(super) fn launcher(&self, which: Field) -> &FocusHandle {
         &self.launchers[usize::from(which == Field::Border)]
     }
 
     fn hsv(&self, rgb: u32) -> Hsv {
-        self.drag
-            .map(|(_, hsv)| hsv)
-            .or_else(|| self.last.filter(|hsv| hsv.to_rgb() == rgb))
+        self.state
+            .preview_drag()
+            .or_else(|| self.state.last.filter(|hsv| hsv.to_rgb() == rgb))
             .unwrap_or_else(|| Hsv::from_rgb(rgb))
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Surface {
-    Sv,
-    Hue,
+fn relative_point(bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<(f32, f32)> {
+    (bounds.size.width > px(0.0) && bounds.size.height > px(0.0)).then(|| {
+        (
+            f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width),
+            f32::from(position.y - bounds.origin.y) / f32::from(bounds.size.height),
+        )
+    })
 }
 
 fn ramp(angle: f32, from: gpui::Hsla, to: gpui::Hsla) -> Background {
@@ -138,20 +135,38 @@ impl SettingsView {
         })
     }
 
-    pub(super) fn typed_rgb(&self, which: Field) -> Option<u32> {
+    fn hex_text(&self, which: Field) -> &str {
         let input = if which == Field::Border {
             &self.border_text
         } else {
             &self.accent_text
         };
-        parse_rgb(&input.text).ok()
+        &input.text
+    }
+
+    pub(super) fn typed_rgb(&self, which: Field) -> Option<u32> {
+        parse_rgb(self.hex_text(which)).ok()
+    }
+
+    pub(super) fn submit_picker_hex(
+        &mut self,
+        which: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.hex_text(which).to_owned();
+        if let Ok(rgb) = PickerState::submit_hex(&mut self.field, &text) {
+            self.choose_color(which, rgb);
+            window.focus(self.picker.launcher(which), cx);
+            self.picker.reveal_tab_stop();
+        }
     }
 
     pub(super) fn picker_preview(&self, which: Field) -> Option<u32> {
-        if self.picker.open != Some(which) {
+        if self.picker.state.open != Some(which) {
             return None;
         }
-        if let Some((_, hsv)) = self.picker.drag {
+        if let Some(hsv) = self.picker.state.preview_drag() {
             return Some(hsv.to_rgb());
         }
         (self.field == Some(which))
@@ -162,14 +177,11 @@ impl SettingsView {
     pub(super) fn choose_color(&mut self, which: Field, rgb: u32) {
         self.field = None;
         if rgb != self.color_rgb(which) {
-            let hex = hex(rgb);
+            let color_hex = hex(rgb);
             if which == Field::Border {
-                self.edit(ConfigEdit::BorderColor(hex));
+                self.edit(ConfigEdit::BorderColor(color_hex));
             } else {
-                self.set_accent(&hex);
-            }
-            if self.color_rgb(which) == rgb {
-                self.picker.recent.record(rgb);
+                self.set_accent(&color_hex);
             }
         } else {
             self.refresh_texts();
@@ -177,9 +189,7 @@ impl SettingsView {
     }
 
     pub(super) fn dismiss_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(which) = self.picker.open {
-            self.field = None;
-            self.picker.reset();
+        if let Some(which) = self.picker.state.dismiss(&mut self.field) {
             self.refresh_texts();
             window.focus(self.picker.launcher(which), cx);
             self.picker.reveal_tab_stop();
@@ -192,7 +202,7 @@ impl SettingsView {
         } else {
             ("accent-picker", "Accent colour")
         };
-        let open = self.picker.open == Some(which);
+        let open = self.picker.state.open == Some(which);
         let rgb = self
             .picker_preview(which)
             .unwrap_or_else(|| self.color_rgb(which));
@@ -229,7 +239,7 @@ impl SettingsView {
                 this.set_field(None);
                 this.picker.reset();
                 if !open {
-                    this.picker.open = Some(which);
+                    this.picker.state.open = Some(which);
                 }
                 window.focus(this.picker.launcher(which), cx);
                 cx.notify();
@@ -359,7 +369,7 @@ impl SettingsView {
                     .focus_visible(move |el| el.border_color(accent.color))
                     .when(rgb == same, |button| button.child("✓"))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.picker.last = None;
+                        this.picker.state.last = None;
                         this.choose_color(which, same);
                         cx.notify();
                     })),
@@ -401,7 +411,7 @@ impl SettingsView {
             .child(sample(rgb))
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.picker.last = None;
+                this.picker.state.last = None;
                 this.choose_color(which, rgb);
                 cx.notify();
             }))
@@ -454,32 +464,27 @@ impl SettingsView {
         let measured = Rc::clone(&bounds);
         let during_drag = Rc::clone(&bounds);
         let move_drag = cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-            if e.dragging() {
-                this.sample_drag(which, surface, during_drag.get(), e.position, cx);
-            } else if this.picker.open == Some(which)
-                && this
-                    .picker
-                    .drag
-                    .is_some_and(|(active, _)| active == surface)
-            {
-                this.picker.drag = None;
+            let state = &mut this.picker.state;
+            let changed = if e.dragging() {
+                relative_point(during_drag.get(), e.position)
+                    .is_some_and(|(x, y)| state.update_drag(which, surface, x, y))
+            } else {
+                state.cancel_drag(which, surface)
+            };
+            if changed {
                 cx.notify();
             }
         });
         let finish_drag = cx.listener(move |this, e: &MouseUpEvent, _, cx| {
             if e.button == MouseButton::Left
-                && this.picker.open == Some(which)
-                && this
-                    .picker
-                    .drag
-                    .is_some_and(|(active, _)| active == surface)
+                && let Some(rgb) = this.picker.state.release_drag(
+                    which,
+                    surface,
+                    relative_point(measured.get(), e.position),
+                )
             {
-                this.sample_drag(which, surface, measured.get(), e.position, cx);
-                if let Some((_, hsv)) = this.picker.drag.take() {
-                    this.picker.last = Some(hsv);
-                    this.choose_color(which, hsv.to_rgb());
-                    cx.notify();
-                }
+                this.choose_color(which, rgb);
+                cx.notify();
             }
         });
         // Listen outside the hitbox too, so Windows mouse capture can finish the drag at an edge.
@@ -540,18 +545,22 @@ impl SettingsView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
-                    if this.picker.open != Some(which) {
+                    if this.picker.state.open != Some(which) {
                         return;
                     }
                     this.set_field(None);
                     window.focus(&focus_on_press, cx);
-                    this.picker.drag = Some((surface, this.picker.hsv(this.color_rgb(which))));
-                    this.sample_drag(which, surface, down.get(), e.position, cx);
+                    let hsv = this.picker.hsv(this.color_rgb(which));
+                    this.picker.state.start_drag(which, surface, hsv);
+                    if let Some((x, y)) = relative_point(down.get(), e.position) {
+                        this.picker.state.update_drag(which, surface, x, y);
+                    }
+                    cx.notify();
                 }),
             )
             .on_key_down(
                 cx.listener(move |this, e: &gpui::KeyDownEvent, window, cx| {
-                    if this.picker.open != Some(which) {
+                    if this.picker.state.open != Some(which) {
                         return;
                     }
                     let mut hsv = this.picker.hsv(this.color_rgb(which));
@@ -576,41 +585,12 @@ impl SettingsView {
                         (Surface::Sv, "down") => hsv.value = (hsv.value - step).max(0.0),
                         _ => return,
                     }
-                    this.picker.last = Some(hsv);
+                    this.picker.state.last = Some(hsv);
                     this.choose_color(which, hsv.to_rgb());
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
-    }
-
-    fn sample_drag(
-        &mut self,
-        which: Field,
-        surface: Surface,
-        bounds: Bounds<Pixels>,
-        position: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.picker.open != Some(which) {
-            return;
-        }
-        let Some((active, hsv)) = &mut self.picker.drag else {
-            return;
-        };
-        if *active != surface || bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
-            return;
-        }
-        let x = f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width);
-        match surface {
-            Surface::Sv => {
-                let y = f32::from(position.y - bounds.origin.y) / f32::from(bounds.size.height);
-                hsv.saturation = x.clamp(0.0, 1.0);
-                hsv.value = 1.0 - y.clamp(0.0, 1.0);
-            }
-            Surface::Hue => hsv.hue = x.clamp(0.0, 1.0),
-        }
-        cx.notify();
     }
 }

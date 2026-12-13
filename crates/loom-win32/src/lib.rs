@@ -41,6 +41,8 @@ pub mod daemon;
 #[cfg(windows)]
 pub use activity::clock as activity_clock;
 pub mod protocol;
+#[cfg(windows)]
+pub mod raw_input;
 
 #[cfg(windows)]
 mod imp;

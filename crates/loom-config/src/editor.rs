@@ -11,8 +11,8 @@ use loom_core::{Command, LayoutKind};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, Value};
 
 use crate::{
-    BarModules, BarZone, Binding, ClockFormat, Config, DateFormat, Error, Hotkey, RemapKey,
-    TaskbarStyle, WorkspaceLabel, default_bindings, normalize_hex_rgb,
+    BarModules, BarZone, Binding, ClockFormat, Config, DateFormat, Error, Hotkey, MouseAction,
+    MouseButton, RemapKey, TaskbarStyle, WorkspaceLabel, default_bindings, normalize_hex_rgb,
 };
 
 /// A boolean setting of the `[bar]` table.
@@ -84,6 +84,7 @@ pub enum ConfigEdit {
         hold: RemapKey,
     },
     ClearRemap(String),
+    SetMouseButton(MouseButton, Option<MouseAction>),
     TaskbarStyle(TaskbarStyle),
     /// `[taskbar] color`, as `#rrggbb` or `#rrggbbaa`.
     TaskbarColor(String),
@@ -177,6 +178,13 @@ impl Config {
                     self.input.remap.retain(|remap| remap.from != from);
                 }
             }
+            SetMouseButton(button, action) => {
+                if let Some(action) = action {
+                    self.input.mouse_buttons.insert(*button, action.clone());
+                } else {
+                    self.input.mouse_buttons.remove(button);
+                }
+            }
             TaskbarStyle(style) => self.taskbar.style = *style,
             TaskbarColor(color) => self.taskbar.color = color.trim().to_owned(),
             TaskbarHide(on) => self.taskbar.hide = *on,
@@ -230,6 +238,11 @@ impl ConfigEditor {
         Config::from_str(&doc.to_string())?;
         self.doc = doc;
         Ok(())
+    }
+
+    /// Returns one top-level item as TOML, without reformatting the file.
+    pub fn section(&self, name: &str) -> Option<String> {
+        self.doc.get(name).map(ToString::to_string)
     }
 
     pub fn text(&self) -> String {
@@ -402,6 +415,17 @@ fn apply(doc: &mut DocumentMut, edit: &ConfigEdit) -> Result<(), Error> {
             let remap = table(table(root, "input")?, "remap")?;
             if let Some(key) = find_key(remap, from, |name| name.parse::<RemapKey>().ok()) {
                 remap.remove(&key);
+            }
+        }
+        SetMouseButton(button, action) => {
+            let buttons = table(table(root, "input")?, "mouse_buttons")?;
+            if let Some(action) = action {
+                let (field, text) = action.field();
+                let mut value = InlineTable::new();
+                value.insert(field, text.into());
+                set(buttons, button.name(), Value::InlineTable(value));
+            } else {
+                buttons.remove(button.name());
             }
         }
         TaskbarStyle(style) => set(table(root, "taskbar")?, "style", style.as_str().into()),

@@ -27,25 +27,26 @@ use ::windows::Win32::{
     },
     UI::{
         Input::KeyboardAndMouse::{
-            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL,
-            MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
+            KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+            MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput,
+            VIRTUAL_KEY,
         },
         WindowsAndMessaging::{
             CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
             KillTimer, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
             SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
             WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-            WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
-            WM_TIMER, WM_XBUTTONDOWN,
+            WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+            WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
         },
     },
 };
-use loom_config::Config;
+use loom_config::{Config, MouseButton};
 use loom_core::Command;
 
 use super::{
-    super::input::{Axis, Engine, Target},
+    super::input::{Axis, Engine, MouseResult, Target},
     os_error,
     threads::join_until,
 };
@@ -74,6 +75,7 @@ thread_local! {
     // Routing and the engines are swapped on the hook thread, between callbacks.
     static TRACKED_KEYS: std::cell::RefCell<[bool; 256]> = const { std::cell::RefCell::new([false; 256]) };
     static WHEEL: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
+    static MOUSE_REMAPS: Cell<bool> = const { Cell::new(false) };
     static TAP_PENDING: Cell<bool> = const { Cell::new(false) };
     static HOLD_TIMER: Cell<usize> = const { Cell::new(0) };
     static HOLD_PENDING: Cell<bool> = const { Cell::new(false) };
@@ -255,6 +257,7 @@ impl Hooks {
                 shared.engine.inverts(Axis::Horizontal),
             ]);
             TAP_PENDING.set(shared.engine.tap_pending());
+            MOUSE_REMAPS.set(shared.engine.wants_mouse_remaps());
             (
                 shared.engine.wants_keyboard(),
                 shared.engine.wants_mouse(),
@@ -408,6 +411,10 @@ fn send(inputs: &[INPUT]) {
 }
 
 fn send_key(target: Target, down: bool) {
+    send(&[key_input(target, down)]);
+}
+
+fn key_input(target: Target, down: bool) -> INPUT {
     let mut flags = KEYBD_EVENT_FLAGS(0);
     if !down {
         flags |= KEYEVENTF_KEYUP;
@@ -417,7 +424,7 @@ fn send_key(target: Target, down: bool) {
     }
     // SAFETY: MapVirtualKeyW only reads its arguments.
     let scan = unsafe { MapVirtualKeyW(u32::from(target.vk), MAPVK_VK_TO_VSC) };
-    send(&[INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -428,7 +435,41 @@ fn send_key(target: Target, down: bool) {
                 dwExtraInfo: MARKER,
             },
         },
-    }]);
+    }
+}
+
+fn send_mouse_keys(keys: [Option<Target>; 5], hold: Option<Target>) {
+    fn pressed(vk: u8) -> bool {
+        // SAFETY: this reads the current virtual key state.
+        (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0
+    }
+
+    let [ctrl, alt, shift, win, Some(key)] = keys else {
+        return;
+    };
+    if hold == Some(key) || pressed(key.vk) {
+        return;
+    }
+    let [ctrl, alt, shift, win] = [ctrl, alt, shift, win].map(|target| {
+        target.filter(|key| {
+            let right = key.vk + 1;
+            !hold.is_some_and(|hold| hold.vk == key.vk || hold.vk == right)
+                && !pressed(key.vk)
+                && !pressed(right)
+        })
+    });
+    let mut inputs = [INPUT::default(); 10];
+    let mut count = 0;
+    for (targets, down) in [
+        ([ctrl, alt, shift, win, Some(key)], true),
+        ([Some(key), win, shift, alt, ctrl], false),
+    ] {
+        for target in targets.into_iter().flatten() {
+            inputs[count] = key_input(target, down);
+            count += 1;
+        }
+    }
+    send(&inputs[..count]);
 }
 
 fn send_wheel(axis: Axis, delta: i32) {
@@ -535,26 +576,21 @@ fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        let route = match wparam.0 as u32 {
-            WM_MOUSEWHEEL if WHEEL.get()[0] || TAP_PENDING.get() || HOLD_PENDING.get() => {
-                Some(Some(Axis::Vertical))
-            }
-            WM_MOUSEHWHEEL if WHEEL.get()[1] || TAP_PENDING.get() || HOLD_PENDING.get() => {
-                Some(Some(Axis::Horizontal))
-            }
-            // Ctrl+click and similar chords must cancel a pending tap. There is no
-            // corresponding keyboard event, so keep only these button-down messages.
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-                if TAP_PENDING.get() || HOLD_PENDING.get() =>
-            {
-                Some(None)
-            }
+        let pending = TAP_PENDING.get() || HOLD_PENDING.get();
+        let remaps = MOUSE_REMAPS.get();
+        let message = wparam.0 as u32;
+        let route = match message {
+            WM_MOUSEWHEEL if WHEEL.get()[0] || pending => Some(Some(Axis::Vertical)),
+            WM_MOUSEHWHEEL if WHEEL.get()[1] || pending || remaps => Some(Some(Axis::Horizontal)),
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN if pending => Some(None),
+            WM_MBUTTONDOWN | WM_XBUTTONDOWN if pending || remaps => Some(None),
+            WM_MBUTTONUP | WM_XBUTTONUP if remaps => Some(None),
             _ => None,
         };
         if let Some(axis) = route {
             // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT valid during this call.
             let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            if event.dwExtraInfo != MARKER && guarded(|| on_mouse(axis, event)) {
+            if event.dwExtraInfo != MARKER && guarded(|| on_mouse(axis, message, event)) {
                 return LRESULT(1);
             }
         }
@@ -563,38 +599,62 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+fn mouse_button(message: u32, data: u32) -> Option<MouseButton> {
+    let high = (data >> 16) as i16;
+    match (message, high) {
+        (WM_MBUTTONDOWN | WM_MBUTTONUP, _) => Some(MouseButton::Middle),
+        (WM_XBUTTONDOWN | WM_XBUTTONUP, 1) => Some(MouseButton::X1),
+        (WM_XBUTTONDOWN | WM_XBUTTONUP, 2) => Some(MouseButton::X2),
+        (WM_MOUSEHWHEEL, 1..) => Some(MouseButton::TiltRight),
+        (WM_MOUSEHWHEEL, ..=-1) => Some(MouseButton::TiltLeft),
+        _ => None,
+    }
+}
+
 /// Returns whether the physical event is swallowed.
-fn on_mouse(axis: Option<Axis>, event: &MSLLHOOKSTRUCT) -> bool {
-    let (inverted, hold) = {
+fn on_mouse(axis: Option<Axis>, message: u32, event: &MSLLHOOKSTRUCT) -> bool {
+    let up = matches!(message, WM_MBUTTONUP | WM_XBUTTONUP);
+    let (result, inverted, hold, post) = {
         let mut guard = shared();
         let Some(shared) = guard.as_mut() else {
             return false;
         };
-        let hold = shared.engine.commit_hold();
-        set_hold_pending(shared.engine.hold_pending());
+        let engine = &mut shared.engine;
+        let result = mouse_button(message, event.mouseData)
+            .map_or(MouseResult::Pass, |button| engine.mouse_remap(button, !up));
+        let hold = (!up).then(|| engine.commit_hold()).flatten();
+        set_hold_pending(engine.hold_pending());
         let inverted = match axis {
-            Some(axis) => shared
-                .engine
+            Some(axis) if result == MouseResult::Pass => engine
                 .wheel(axis, event.mouseData, event.time)
                 .map(|delta| (axis, delta)),
-            None => {
-                shared.engine.mouse_button(event.time);
+            _ => {
+                if !up {
+                    engine.mouse_button(event.time);
+                }
                 None
             }
         };
-        TAP_PENDING.set(shared.engine.tap_pending());
-        (inverted, hold)
+        TAP_PENDING.set(engine.tap_pending());
+        MOUSE_REMAPS.set(engine.wants_mouse_remaps());
+        let post = matches!(result, MouseResult::Command(_)).then(|| Arc::clone(&shared.post));
+        (result, inverted, hold, post)
     };
     if let Some(target) = hold {
         send_key(target, true);
     }
-    match inverted {
-        Some((axis, delta)) => {
-            send_wheel(axis, delta);
-            true
+    match (result, inverted) {
+        (MouseResult::Keys(keys), _) => send_mouse_keys(keys, hold),
+        (MouseResult::Command(command), _) => {
+            if let Some(post) = post {
+                post(command);
+            }
         }
-        None => false,
+        (MouseResult::Swallow, _) => {}
+        (MouseResult::Pass, Some((axis, delta))) => send_wheel(axis, delta),
+        (MouseResult::Pass, None) => return false,
     }
+    true
 }
 
 #[cfg(test)]

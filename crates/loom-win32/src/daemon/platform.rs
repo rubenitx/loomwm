@@ -385,6 +385,7 @@ fn run(
         },
         Arc::clone(&channels.updates),
         Arc::clone(&channels.ipc_stopping),
+        state.reload_path.clone(),
     )
     .map_err(|error| os_error(format!("could not start IPC: {error}")))?;
     log::info!("window manager started");

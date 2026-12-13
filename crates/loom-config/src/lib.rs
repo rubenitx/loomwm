@@ -20,7 +20,8 @@ pub use appearance::{BarModule, BarModules, BarZone, ClockFormat, DateFormat, Wo
 pub use editor::{BarToggle, ConfigEdit, ConfigEditor, bound_command};
 pub use hotkey::{Hotkey, Key, Modifiers, ParseHotkeyError};
 pub use input::{
-    DUAL_ROLE_HOLD_MS, DoubleTapBinding, DoubleTapModifier, InputConfig, Remap, RemapKey,
+    DUAL_ROLE_HOLD_MS, DoubleTapBinding, DoubleTapModifier, InputConfig, MouseAction, MouseButton,
+    Remap, RemapKey,
 };
 pub use taskbar::{TaskbarConfig, TaskbarStyle};
 

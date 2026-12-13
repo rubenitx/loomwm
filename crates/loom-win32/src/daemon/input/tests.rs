@@ -71,6 +71,83 @@ fn capture_releases_held_remaps_and_suspends_keyboard_effects_through_reload() {
 }
 
 #[test]
+fn mouse_button_config_requests_a_hook() {
+    let source = "
+        [input.remap]
+        capslock = 'ctrl'
+        [input.mouse_buttons]
+        x1 = { key = 'ctrl+tab' }
+        x2 = { command = 'workspace back' }
+        middle = { key = 'escape' }
+        tilt-left = { command = 'focus left' }
+        tilt-right = { command = 'focus right' }
+    ";
+    let config = source
+        .parse::<Config>()
+        .expect("valid mouse button configuration");
+    let mut engine = Engine::new(&config);
+    assert!(engine.wants_mouse());
+    use MouseButton::*;
+    use MouseResult::*;
+    let ctrl_tab = Keys([
+        Some(Target::of(RemapKey::LCtrl)),
+        None,
+        None,
+        None,
+        Some(Target::of("tab".parse().unwrap())),
+    ]);
+    assert_eq!(engine.mouse_remap(X1, false), Pass);
+    assert_eq!(engine.mouse_remap(X1, true), ctrl_tab);
+    assert_eq!(engine.mouse_remap(X1, true), Swallow);
+    assert_eq!(engine.mouse_remap(X1, false), Swallow);
+    assert_eq!(
+        engine.mouse_remap(X2, true),
+        Command(loom_core::Command::WorkspaceBack)
+    );
+    assert_eq!(
+        engine.mouse_remap(Middle, true),
+        Keys([
+            None,
+            None,
+            None,
+            None,
+            Some(Target::of("escape".parse().unwrap()))
+        ])
+    );
+    for (button, dir) in [
+        (TiltLeft, loom_core::Direction::Left),
+        (TiltRight, loom_core::Direction::Right),
+    ] {
+        for _ in 0..2 {
+            assert_eq!(
+                engine.mouse_remap(button, true),
+                Command(loom_core::Command::Focus(dir))
+            );
+        }
+    }
+    engine.set_capture(true);
+    assert_eq!(engine.mouse_remap(X2, false), Swallow);
+    assert_eq!(engine.mouse_remap(X2, true), Pass);
+    engine.set_capture(false);
+    engine.replace(Engine::new(&Config::default()));
+    assert_eq!(engine.mouse_remap(Middle, false), Swallow);
+    assert!(!engine.wants_mouse());
+    assert_eq!(engine.mouse_remap(X1, true), Pass);
+    for invalid in [
+        "left = { key = 'tab' }",
+        "x1 = { key = 'ctrl+ctrl+tab' }",
+        "x1 = { command = 'exec calc.exe' }",
+        "x1 = { key = 'tab', command = 'focus left' }",
+    ] {
+        assert!(
+            format!("[input.mouse_buttons]\n{invalid}")
+                .parse::<Config>()
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn a_default_config_installs_nothing() {
     let engine = Engine::new(&Config::default());
     assert!(!engine.wants_keyboard());

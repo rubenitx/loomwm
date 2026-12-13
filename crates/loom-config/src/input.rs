@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use serde::Deserialize;
 
-use crate::{Error, Key, hotkey::parse_key};
+use crate::{Error, Hotkey, Key, hotkey::parse_key};
 
 /// A modifier that can be double-tapped. Left and right keys count as the same modifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -184,13 +184,90 @@ pub struct Remap {
     pub tap: Option<RemapKey>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Generic mouse input reported by the low-level Win32 hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MouseButton {
+    X1,
+    X2,
+    Middle,
+    TiltLeft,
+    TiltRight,
+}
+
+impl MouseButton {
+    pub const ALL: [Self; 5] = [
+        Self::X1,
+        Self::X2,
+        Self::Middle,
+        Self::TiltLeft,
+        Self::TiltRight,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::X1 => "x1",
+            Self::X2 => "x2",
+            Self::Middle => "middle",
+            Self::TiltLeft => "tilt-left",
+            Self::TiltRight => "tilt-right",
+        }
+    }
+
+    pub const fn is_tilt(self) -> bool {
+        matches!(self, Self::TiltLeft | Self::TiltRight)
+    }
+}
+
+impl FromStr for MouseButton {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|button| button.name() == name)
+            .ok_or_else(|| Error(format!("invalid mouse button: {name:?}")))
+    }
+}
+
+/// A button or tilt emits one key press, one chord, or one window-manager command.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MouseAction {
+    Key(RemapKey),
+    Chord(Hotkey),
+    Command(loom_core::Command),
+}
+
+impl MouseAction {
+    pub fn parse_key(text: &str) -> Result<Self, Error> {
+        if text.contains('+') {
+            text.parse()
+                .map(Self::Chord)
+                .map_err(|error: crate::ParseHotkeyError| Error(error.to_string()))
+        } else {
+            text.parse()
+                .map(Self::Key)
+                .map_err(|error: ParseRemapKeyError| Error(error.to_string()))
+        }
+    }
+
+    /// The field and value used by the TOML editor and MCP.
+    pub fn field(&self) -> (&'static str, String) {
+        match self {
+            Self::Key(key) => ("key", key.name()),
+            Self::Chord(chord) => ("key", chord.to_string()),
+            Self::Command(command) => ("command", command.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct InputConfig {
     /// Maximum time between the two presses of a double-tap.
     pub double_tap_ms: u32,
     pub invert_wheel: bool,
     pub invert_horizontal_wheel: bool,
     pub remap: Vec<Remap>,
+    pub mouse_buttons: BTreeMap<MouseButton, MouseAction>,
 }
 
 impl Default for InputConfig {
@@ -200,6 +277,7 @@ impl Default for InputConfig {
             invert_wheel: false,
             invert_horizontal_wheel: false,
             remap: Vec::new(),
+            mouse_buttons: BTreeMap::new(),
         }
     }
 }
@@ -240,11 +318,29 @@ impl InputConfig {
             };
             remap.push(Remap { from, to, tap });
         }
+        let mut mouse_buttons = BTreeMap::new();
+        for (name, action) in raw.mouse_buttons {
+            let button = name.parse::<MouseButton>()?;
+            let action = match action {
+                RawMouseAction::Key { key } => MouseAction::parse_key(&key)?,
+                RawMouseAction::Command { command } => {
+                    let parsed = command
+                        .parse::<loom_core::Command>()
+                        .map_err(|error| Error(error.to_string()))?;
+                    if matches!(parsed, loom_core::Command::Exec(_)) {
+                        return Err(Error("exec cannot be bound to a mouse button".into()));
+                    }
+                    MouseAction::Command(parsed)
+                }
+            };
+            mouse_buttons.insert(button, action);
+        }
         Ok(Self {
             double_tap_ms: raw.double_tap_ms,
             invert_wheel: raw.invert_wheel,
             invert_horizontal_wheel: raw.invert_horizontal_wheel,
             remap,
+            mouse_buttons,
         })
     }
 }
@@ -256,6 +352,14 @@ pub(crate) struct RawInput {
     invert_wheel: bool,
     invert_horizontal_wheel: bool,
     remap: BTreeMap<String, toml::Value>,
+    mouse_buttons: BTreeMap<String, RawMouseAction>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum RawMouseAction {
+    Key { key: String },
+    Command { command: String },
 }
 
 #[derive(Deserialize)]
@@ -278,6 +382,7 @@ impl Default for RawInput {
             invert_wheel,
             invert_horizontal_wheel,
             remap: BTreeMap::new(),
+            mouse_buttons: BTreeMap::new(),
         }
     }
 }

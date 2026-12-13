@@ -3,6 +3,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     mem::size_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -57,6 +58,7 @@ impl Server {
         sender: Sender,
         updates: Arc<Mutex<Updates>>,
         stopping: Arc<AtomicBool>,
+        reload_path: Option<PathBuf>,
     ) -> windows::core::Result<Self> {
         let stop = Arc::clone(&stopping);
         let (ready, started) = mpsc::sync_channel(0);
@@ -70,7 +72,14 @@ impl Server {
                 match setup {
                     Ok((security, pipe)) => {
                         if ready.send(Ok(())).is_ok() {
-                            accept(&security, pipe, &sender, &updates, &stop);
+                            accept(
+                                &security,
+                                pipe,
+                                &sender,
+                                &updates,
+                                &stop,
+                                reload_path.map(Arc::new),
+                            );
                         }
                     }
                     Err(error) => {
@@ -208,6 +217,7 @@ fn accept(
     sender: &Sender,
     updates: &Arc<Mutex<Updates>>,
     stopping: &Arc<AtomicBool>,
+    reload_path: Option<Arc<PathBuf>>,
 ) {
     let mut clients: Vec<JoinHandle<()>> = Vec::new();
     while !stopping.load(Ordering::Acquire) {
@@ -234,10 +244,18 @@ fn accept(
                 let sender = sender.clone();
                 let updates = Arc::clone(updates);
                 let stopping = Arc::clone(stopping);
+                let reload_path = reload_path.clone();
                 match thread::Builder::new()
                     .name("loomwm-ipc-client".into())
-                    .spawn(move || serve(pipe, &sender, &updates, &stopping))
-                {
+                    .spawn(move || {
+                        serve(
+                            pipe,
+                            &sender,
+                            &updates,
+                            &stopping,
+                            reload_path.as_deref().map(PathBuf::as_path),
+                        )
+                    }) {
                     Ok(worker) => clients.push(worker),
                     Err(error) => log::warn!("could not start IPC client thread: {error}"),
                 }
@@ -308,7 +326,13 @@ pub(crate) fn settings_reply() -> io::Result<Vec<u8>> {
     }
 }
 
-fn serve(pipe: File, sender: &Sender, updates: &Mutex<Updates>, stopping: &AtomicBool) {
+fn serve(
+    pipe: File,
+    sender: &Sender,
+    updates: &Mutex<Updates>,
+    stopping: &AtomicBool,
+    reload_path: Option<&Path>,
+) {
     let mut reader = BufReader::new(pipe);
     let mut line = Vec::new();
     while !stopping.load(Ordering::Acquire) {
@@ -352,6 +376,11 @@ fn serve(pipe: File, sender: &Sender, updates: &Mutex<Updates>, stopping: &Atomi
                         Some(update) => protocol::state(&update),
                         None => protocol::error("state is not available"),
                     }
+                }
+                Ok(IpcRequest::ConfigPath) => {
+                    let path = reload_path.and_then(|path| path.canonicalize().ok());
+                    serde_json::json!({"ok": true, "path": path.as_deref().and_then(Path::to_str)})
+                        .to_string()
                 }
                 Ok(IpcRequest::Subscribe) => {
                     subscribe(reader.get_mut(), updates, stopping);

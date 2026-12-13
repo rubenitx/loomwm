@@ -1029,8 +1029,10 @@ pub(super) fn run(
                 // GPUI drops the window from its registry immediately but revokes drag/drop
                 // and destroys its HWND in a separate foreground task. Check the actual HWNDs
                 // rather than treating an empty foreground task as a destruction barrier.
+                // Keep the wait short: on the normal path the process terminates right after
+                // and its HWNDs go with it, so a long wait only delays exit (measured 536 ms).
                 let phase = Instant::now();
-                let deadline = phase + Duration::from_millis(500);
+                let deadline = phase + Duration::from_millis(100);
                 let mut handles = handles;
                 loop {
                     // SAFETY: HWNDs were captured from windows on this UI thread.
@@ -1042,7 +1044,7 @@ pub(super) fn run(
                     timer.timer(remaining.min(Duration::from_millis(10))).await;
                 }
                 if !handles.is_empty() {
-                    log::warn!("shutdown: GPUI still owns HWNDs {handles:?} at quit");
+                    log::info!("shutdown: GPUI still owns HWNDs {handles:?} at quit; they end with the process");
                 }
                 log::info!(
                     "shutdown: native window cleanup {} ms",

@@ -2,8 +2,6 @@
 
 use loom_config::{Remap, RemapKey};
 
-use crate::daemon::decisions::virtual_key;
-
 /// The key to inject in place of a remapped one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::daemon) struct Target {
@@ -14,7 +12,7 @@ pub(in crate::daemon) struct Target {
 
 impl Target {
     pub fn of(key: RemapKey) -> Self {
-        let vk = vk_of(key);
+        let vk = key.virtual_key();
         Self {
             vk,
             extended: matches!(
@@ -32,63 +30,73 @@ impl Target {
     }
 }
 
-fn vk_of(key: RemapKey) -> u8 {
-    match key {
-        // Every configurable key has a virtual-key code below 0xff.
-        RemapKey::Key(key) => virtual_key(key) as u8,
-        RemapKey::CapsLock => 0x14,
-        RemapKey::LShift => 0xa0,
-        RemapKey::RShift => 0xa1,
-        RemapKey::LCtrl => 0xa2,
-        RemapKey::RCtrl => 0xa3,
-        RemapKey::LAlt => 0xa4,
-        RemapKey::RAlt => 0xa5,
-        RemapKey::LWin => 0x5b,
-        RemapKey::RWin => 0x5c,
-        RemapKey::Apps => 0x5d,
-        RemapKey::Insert => 0x2d,
-        RemapKey::Delete => 0x2e,
-        RemapKey::PrintScreen => 0x2c,
-        RemapKey::ScrollLock => 0x91,
-        RemapKey::Pause => 0x13,
-        RemapKey::NumLock => 0x90,
-    }
+pub(in crate::daemon) const HOLD_MS: u32 = 180;
+
+#[derive(Debug, Clone, Copy)]
+struct Mapping {
+    target: Target,
+    tap: Option<Target>,
 }
 
-/// Source virtual key to target, precomputed so the hook callback does one array lookup.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    vk: u8,
+    at: u32,
+    mapping: Mapping,
+}
+
+#[derive(Default)]
+pub(in crate::daemon) struct Remapped {
+    pub before: Option<Target>,
+    pub replace: Option<Target>,
+    pub pulse: Option<Target>,
+    pub suppressed: bool,
+}
+
+/// Precomputed routes indexed by the physical virtual key.
 #[derive(Debug, Clone)]
 pub(in crate::daemon) struct RemapTable {
-    targets: Box<[Option<Target>; 256]>,
+    targets: Box<[Option<Mapping>; 256]>,
     len: usize,
+    dual_role: bool,
 }
 
 impl RemapTable {
     pub fn new(remaps: &[Remap]) -> Self {
         let mut targets = Box::new([None; 256]);
-        let mut len = 0;
         for remap in remaps {
-            let slot = &mut targets[usize::from(vk_of(remap.from))];
-            len += usize::from(slot.is_none());
-            *slot = Some(Target::of(remap.to));
+            targets[usize::from(remap.from.virtual_key())] = Some(Mapping {
+                target: Target::of(remap.to),
+                tap: remap.tap.map(Target::of),
+            });
         }
-        Self { targets, len }
+        Self {
+            targets,
+            len: remaps.len(),
+            dual_role: remaps.iter().any(|remap| remap.tap.is_some()),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    #[cfg(test)]
     fn lookup(&self, vk: u8) -> Option<Target> {
+        self.mapping(vk).map(|mapping| mapping.target)
+    }
+
+    fn mapping(&self, vk: u8) -> Option<Mapping> {
         self.targets[usize::from(vk)]
     }
 }
 
-/// Applies a table and remembers which remapped keys are down, so each one is released with
-/// the target it was pressed with, and every one can be released at once on shutdown.
+/// Keeps the target each key went down with, so no injected modifier stays held at shutdown.
 #[derive(Debug)]
 pub(in crate::daemon) struct Remapper {
     table: RemapTable,
     held: Box<[Option<Target>; 256]>,
+    pending: Option<Pending>,
 }
 
 impl Remapper {
@@ -96,33 +104,92 @@ impl Remapper {
         Self {
             table,
             held: Box::new([None; 256]),
+            pending: None,
         }
     }
 
-    /// For a physical key event, the injection that replaces it, or `None` to let it through.
-    pub fn translate(&mut self, vk: u8, down: bool) -> Option<Target> {
+    /// One undecided source at a time: pressing another key commits its hold first.
+    pub fn key(&mut self, vk: u8, down: bool, time: u32) -> Remapped {
+        let mut result = Remapped::default();
+        if let Some(pending) = self.pending {
+            if pending.vk == vk {
+                result.suppressed = true;
+                if !down {
+                    self.pending = None;
+                    result.pulse = if time.wrapping_sub(pending.at) < HOLD_MS {
+                        pending.mapping.tap
+                    } else {
+                        Some(pending.mapping.target)
+                    };
+                }
+                return result;
+            }
+            if down {
+                result.before = self.commit_hold();
+            }
+        }
         let held = &mut self.held[usize::from(vk)];
-        if down {
-            // Autorepeat keeps the target the key went down with.
-            let target = held.or_else(|| self.table.lookup(vk))?;
-            *held = Some(target);
-            Some(target)
+        if !down {
+            result.replace = held.take();
+        } else if let Some(target) = *held {
+            result.replace = Some(target);
+        } else if let Some(mapping) = self.table.mapping(vk) {
+            if mapping.tap.is_some() {
+                self.pending = Some(Pending {
+                    vk,
+                    at: time,
+                    mapping,
+                });
+                result.suppressed = true;
+            } else {
+                *held = Some(mapping.target);
+                result.replace = Some(mapping.target);
+            }
+        }
+        result
+    }
+
+    #[cfg(test)]
+    fn translate(&mut self, vk: u8, down: bool) -> Option<Target> {
+        self.key(vk, down, 0).replace
+    }
+
+    pub fn commit_hold(&mut self) -> Option<Target> {
+        let pending = self.pending.take()?;
+        let target = pending.mapping.target;
+        self.held[usize::from(pending.vk)] = Some(target);
+        Some(target)
+    }
+
+    pub fn timeout(&mut self, now: u32) -> Option<Target> {
+        if self
+            .pending
+            .is_some_and(|p| now.wrapping_sub(p.at) >= HOLD_MS)
+        {
+            self.commit_hold()
         } else {
-            // A key that went down before it was remapped must come up unchanged.
-            held.take()
+            None
         }
     }
 
-    pub fn maps(&self, vk: u8) -> bool {
-        self.table.lookup(vk).is_some()
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn has_dual_role(&self) -> bool {
+        self.table.dual_role
     }
 
     pub fn is_active(&self) -> bool {
         !self.table.is_empty()
     }
 
-    /// Forget every held key and return the targets to release.
+    pub fn maps(&self, vk: u8) -> bool {
+        self.table.mapping(vk).is_some()
+    }
+
     pub fn release_all(&mut self) -> Vec<Target> {
+        self.pending = None;
         self.held.iter_mut().filter_map(Option::take).collect()
     }
 }
@@ -142,6 +209,7 @@ mod tests {
         RemapTable::new(&[Remap {
             from: RemapKey::CapsLock,
             to: RemapKey::LCtrl,
+            tap: None,
         }])
     }
 
@@ -151,14 +219,17 @@ mod tests {
             Remap {
                 from: RemapKey::CapsLock,
                 to: RemapKey::LCtrl,
+                tap: None,
             },
             Remap {
                 from: RemapKey::Key(Key::Letter('a')),
                 to: RemapKey::RAlt,
+                tap: None,
             },
             Remap {
                 from: RemapKey::Insert,
                 to: RemapKey::Key(Key::Function(13)),
+                tap: None,
             },
         ]);
         assert!(!table.is_empty());
@@ -228,10 +299,12 @@ mod tests {
             Remap {
                 from: RemapKey::CapsLock,
                 to: RemapKey::LCtrl,
+                tap: None,
             },
             Remap {
                 from: RemapKey::Insert,
                 to: RemapKey::RWin,
+                tap: None,
             },
         ]));
         remapper.translate(CAPS, true);

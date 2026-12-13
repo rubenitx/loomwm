@@ -61,6 +61,7 @@ const WAKE_REQUESTS: u32 = WM_APP + 2;
 
 pub(super) enum Request {
     Command(Command),
+    InputCommand(Command),
     Focus(WindowId),
     OverlayVisibility(bool),
     AppBarPosition(MonitorId, Option<i32>),
@@ -335,7 +336,7 @@ fn run(
         inbox: Arc::clone(&channels.inbox),
     };
     let mut state = State::new(config, reload_path, no_bar, insights, move |command| {
-        let _ = commands.post(Request::Command(command));
+        let _ = commands.post(Request::InputCommand(command));
     })?;
     // On unwind, flush and restore before waiting on IPC/input teardown.
     let pipe;
@@ -446,7 +447,7 @@ fn run(
                     state.refresh(None, &channels);
                 }
             }
-            WM_HOTKEY if message.hwnd.is_invalid() => {
+            WM_HOTKEY if message.hwnd.is_invalid() && !state.capturing_keys => {
                 if let Some(command) = state.hotkeys.command(message.wParam.0 as i32)
                     && state.request(Request::Command(command), &channels)
                 {
@@ -940,6 +941,9 @@ impl State {
 
     fn request(&mut self, request: Request, channels: &Channels) -> bool {
         let target = match request {
+            Request::InputCommand(command) => {
+                return !self.capturing_keys && self.request(Request::Command(command), channels);
+            }
             Request::Command(command) => {
                 if let Some(insights) = &self.insights
                     && !matches!(command, Command::Quit)
@@ -1015,6 +1019,7 @@ impl State {
                 if self.capturing_keys != capture {
                     self.capturing_keys = capture;
                     self.hotkeys.replace(&self.bindings, capture);
+                    self.input.set_capture(capture);
                 }
                 None
             }

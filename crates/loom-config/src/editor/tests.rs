@@ -211,7 +211,8 @@ fn remaps_are_set_replaced_and_cleared_by_meaning() {
         config.input.remap,
         [Remap {
             from: "lctrl".parse().unwrap(),
-            to: "capslock".parse().unwrap()
+            to: "capslock".parse().unwrap(),
+            tap: None,
         }]
     );
     let mut editor = ConfigEditor::parse(text).unwrap();
@@ -226,6 +227,20 @@ fn remaps_are_set_replaced_and_cleared_by_meaning() {
             .input
             .remap
             .is_empty()
+    );
+}
+
+#[test]
+fn legacy_and_dual_role_remaps_survive_an_unrelated_edit() {
+    let source = "[input.remap]\nCapsLock = { tap = \"escape\", hold = \"ctrl\" }\nrctrl = \"f13\" # keep this\n";
+    let config: Config = source.parse().unwrap();
+    let mut editor = ConfigEditor::parse(source).unwrap();
+    editor.apply(&ConfigEdit::InvertWheel(true)).unwrap();
+    let saved = editor.text();
+    assert!(saved.contains("rctrl = \"f13\" # keep this"));
+    assert_eq!(
+        saved.parse::<Config>().unwrap().input.remap,
+        config.input.remap
     );
 }
 

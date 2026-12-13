@@ -46,6 +46,61 @@ pub struct Hotkey {
 }
 
 impl Key {
+    /// The Win32 virtual key used by both shortcut registration and input remapping.
+    pub fn virtual_key(self) -> u8 {
+        match self {
+            Self::Letter(letter) => letter.to_ascii_uppercase() as u8,
+            Self::Digit(digit) => b'0' + digit,
+            Self::Function(number) => 0x6f + number,
+            key => {
+                Self::NAMED
+                    .iter()
+                    .find(|(_, named)| *named == key)
+                    .unwrap()
+                    .0
+            }
+        }
+    }
+
+    pub fn from_virtual_key(vk: u8) -> Option<Self> {
+        match vk {
+            b'A'..=b'Z' => Some(Self::Letter(char::from(vk.to_ascii_lowercase()))),
+            b'0'..=b'9' => Some(Self::Digit(vk - b'0')),
+            0x70..=0x87 => Some(Self::Function(vk - 0x6f)),
+            _ => Self::NAMED
+                .iter()
+                .find(|&&(code, _)| code == vk)
+                .map(|&(_, key)| key),
+        }
+    }
+
+    const NAMED: &[(u8, Self)] = &[
+        (0x25, Self::Left),
+        (0x27, Self::Right),
+        (0x26, Self::Up),
+        (0x28, Self::Down),
+        (0x24, Self::Home),
+        (0x23, Self::End),
+        (0x0d, Self::Enter),
+        (0x20, Self::Space),
+        (0x09, Self::Tab),
+        (0x1b, Self::Escape),
+        (0x08, Self::Backspace),
+        (0xbd, Self::Minus),
+        (0xbb, Self::Equal),
+        (0xbc, Self::Comma),
+        (0xbe, Self::Period),
+        (0xc0, Self::Backquote),
+        (0xbf, Self::Slash),
+        (0xba, Self::Semicolon),
+        (0xde, Self::Quote),
+        (0xdb, Self::BracketLeft),
+        (0xdd, Self::BracketRight),
+        (0xdc, Self::Backslash),
+        (0x21, Self::PageUp),
+        (0x22, Self::PageDown),
+    ];
+
     /// The name the configuration file uses for this key, e.g. `left` or `f5`.
     pub fn name(self) -> String {
         use Key::*;

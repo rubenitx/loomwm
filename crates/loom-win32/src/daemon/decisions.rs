@@ -298,36 +298,7 @@ pub(super) fn virtual_hotkey(hotkey: Hotkey) -> (u32, u32) {
 
 /// The Win32 virtual-key code of a configured key.
 pub(super) fn virtual_key(key: Key) -> u32 {
-    use Key::*;
-    match key {
-        Letter(c) => u32::from(c.to_ascii_uppercase()),
-        Digit(n) => 0x30 + u32::from(n),
-        Function(n) => 0x6f + u32::from(n),
-        Left => 0x25,
-        Right => 0x27,
-        Up => 0x26,
-        Down => 0x28,
-        Home => 0x24,
-        End => 0x23,
-        Enter => 0x0d,
-        Space => 0x20,
-        Tab => 0x09,
-        Escape => 0x1b,
-        Backspace => 0x08,
-        Minus => 0xbd,
-        Equal => 0xbb,
-        Comma => 0xbc,
-        Period => 0xbe,
-        Backquote => 0xc0,
-        Slash => 0xbf,
-        Semicolon => 0xba,
-        Quote => 0xde,
-        BracketLeft => 0xdb,
-        BracketRight => 0xdd,
-        Backslash => 0xdc,
-        PageUp => 0x21,
-        PageDown => 0x22,
-    }
+    u32::from(key.virtual_key())
 }
 
 /// Orders monitors the way workspace `monitor` indexes count them: the primary

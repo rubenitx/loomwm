@@ -486,7 +486,11 @@ fn parses_the_input_table_and_remaps() {
     .unwrap();
     assert_eq!(config.input.double_tap_ms, 250);
     assert!(config.input.invert_wheel && config.input.invert_horizontal_wheel);
-    let remap = |from, to| Remap { from, to };
+    let remap = |from, to| Remap {
+        from,
+        to,
+        tap: None,
+    };
     assert_eq!(
         config.input.remap,
         [

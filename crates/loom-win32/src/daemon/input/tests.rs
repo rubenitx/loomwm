@@ -13,6 +13,59 @@ fn tap(engine: &mut Engine, vk: u32, at: u32) -> Option<Command> {
 }
 
 #[test]
+fn dual_role_remap_taps_or_holds_and_releases_the_target() {
+    let mut engine = engine("[input.remap]\ncapslock = { tap = 'escape', hold = 'ctrl' }");
+    let ctrl = Target::of(loom_config::RemapKey::LCtrl);
+    let escape = Target::of("escape".parse().unwrap());
+    assert!(engine.wants_keyboard() && engine.wants_mouse());
+    assert!(engine.key(CAPS, true, 0).suppressed);
+    assert!(engine.hold_pending());
+    assert_eq!(engine.hold_timeout(179), None);
+    assert_eq!(engine.key(CAPS, false, 179).pulse, Some(escape));
+    assert!(!engine.hold_pending());
+    assert!(engine.release_all().is_empty());
+
+    engine.key(CAPS, true, 1000);
+    assert_eq!(engine.hold_timeout(1180), Some(ctrl));
+    assert_eq!(engine.key(CAPS, false, 1181).replace, Some(ctrl));
+    engine.key(CAPS, true, 2000);
+    let companion = engine.key(u32::from(b'A'), true, 2001);
+    assert_eq!(companion.before, Some(ctrl));
+    assert_eq!(companion.replace, None);
+    assert!(!companion.suppressed);
+    assert_eq!(engine.release_all(), [ctrl]);
+
+    engine.key(CAPS, true, 3000);
+    assert_eq!(engine.hold_for_mouse(), Some(ctrl));
+    assert_eq!(engine.key(CAPS, false, 3001).replace, Some(ctrl));
+}
+
+#[test]
+fn capture_releases_held_remaps_and_suspends_keyboard_effects_through_reload() {
+    let source =
+        "[input.remap]\ncapslock = 'ctrl'\n[keybindings]\n'double-ctrl' = 'toggle-palette'";
+    let mut engine = engine(source);
+    let ctrl = Target::of(loom_config::RemapKey::LCtrl);
+    assert_eq!(engine.key(CAPS, true, 0).replace, Some(ctrl));
+    assert_eq!(engine.set_capture(true), [ctrl]);
+    assert!(!engine.wants_keyboard());
+    assert!(!engine.tracks_key(CAPS as u8));
+    assert!(
+        engine
+            .replace(Engine::new(&source.parse().unwrap()))
+            .is_empty()
+    );
+    assert_eq!(engine.key(CAPS, true, 20), KeyResult::default());
+    assert_eq!(tap(&mut engine, LCTRL, 100), None);
+    assert_eq!(tap(&mut engine, LCTRL, 200), None);
+    assert!(engine.set_capture(false).is_empty());
+    assert!(engine.wants_keyboard());
+    assert_eq!(engine.key(CAPS, false, 250).replace, None);
+    assert_eq!(tap(&mut engine, LCTRL, 300), None);
+    assert_eq!(tap(&mut engine, LCTRL, 400), Some(Command::TogglePalette));
+}
+
+#[test]
 fn a_default_config_installs_nothing() {
     let engine = Engine::new(&Config::default());
     assert!(!engine.wants_keyboard());

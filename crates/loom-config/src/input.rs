@@ -69,6 +69,46 @@ pub enum RemapKey {
 }
 
 impl RemapKey {
+    pub fn virtual_key(self) -> u8 {
+        match self {
+            Self::Key(key) => key.virtual_key(),
+            key => {
+                Self::PHYSICAL
+                    .iter()
+                    .find(|(_, physical)| *physical == key)
+                    .unwrap()
+                    .0
+            }
+        }
+    }
+
+    pub fn from_virtual_key(vk: u8) -> Option<Self> {
+        Self::PHYSICAL
+            .iter()
+            .find(|&&(code, _)| code == vk)
+            .map(|&(_, key)| key)
+            .or_else(|| Key::from_virtual_key(vk).map(Self::Key))
+    }
+
+    const PHYSICAL: &[(u8, Self)] = &[
+        (0x14, Self::CapsLock),
+        (0xa0, Self::LShift),
+        (0xa1, Self::RShift),
+        (0xa2, Self::LCtrl),
+        (0xa3, Self::RCtrl),
+        (0xa4, Self::LAlt),
+        (0xa5, Self::RAlt),
+        (0x5b, Self::LWin),
+        (0x5c, Self::RWin),
+        (0x5d, Self::Apps),
+        (0x2d, Self::Insert),
+        (0x2e, Self::Delete),
+        (0x2c, Self::PrintScreen),
+        (0x91, Self::ScrollLock),
+        (0x13, Self::Pause),
+        (0x90, Self::NumLock),
+    ];
+
     /// The name the configuration file uses for this key.
     pub fn name(self) -> String {
         match self {
@@ -136,7 +176,9 @@ impl FromStr for RemapKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Remap {
     pub from: RemapKey,
+    /// Immediate target, or the held target when `tap` is set.
     pub to: RemapKey,
+    pub tap: Option<RemapKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,7 +214,7 @@ impl InputConfig {
             )));
         }
         let mut remap = Vec::new();
-        for (from_name, to_name) in raw.remap {
+        for (from_name, target) in raw.remap {
             let key = |name: &str| {
                 name.parse::<RemapKey>()
                     .map_err(|error| Error(format!("input.remap {from_name:?}: {error}")))
@@ -183,10 +225,11 @@ impl InputConfig {
                     "input.remap {from_name:?}: key is remapped twice"
                 )));
             }
-            remap.push(Remap {
-                from,
-                to: key(&to_name)?,
-            });
+            let (to, tap) = match target {
+                RawTarget::Key(to) => (key(&to)?, None),
+                RawTarget::TapHold(TapHold { tap, hold }) => (key(&hold)?, Some(key(&tap)?)),
+            };
+            remap.push(Remap { from, to, tap });
         }
         Ok(Self {
             double_tap_ms: raw.double_tap_ms,
@@ -203,7 +246,21 @@ pub(crate) struct RawInput {
     double_tap_ms: u32,
     invert_wheel: bool,
     invert_horizontal_wheel: bool,
-    remap: BTreeMap<String, String>,
+    remap: BTreeMap<String, RawTarget>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawTarget {
+    Key(String),
+    TapHold(TapHold),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TapHold {
+    tap: String,
+    hold: String,
 }
 
 impl Default for RawInput {

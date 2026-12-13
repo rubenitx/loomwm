@@ -23,6 +23,9 @@ pub(super) struct KeyResult {
     pub replace: Option<Target>,
     /// A double-tap trigger completed on this event.
     pub trigger: Option<Command>,
+    pub before: Option<Target>,
+    pub pulse: Option<Target>,
+    pub suppressed: bool,
 }
 
 #[derive(Debug)]
@@ -31,6 +34,8 @@ pub(super) struct Engine {
     double_tap: DoubleTap,
     remapper: Remapper,
     wheel: WheelInversion,
+    double_tap_ms: u32,
+    capturing: bool,
 }
 
 impl Engine {
@@ -42,6 +47,8 @@ impl Engine {
         Self {
             double_taps,
             double_tap: DoubleTap::new(config.input.double_tap_ms),
+            double_tap_ms: config.input.double_tap_ms,
+            capturing: false,
             remapper: Remapper::new(RemapTable::new(&config.input.remap)),
             wheel: WheelInversion {
                 vertical: config.input.invert_wheel,
@@ -52,23 +59,47 @@ impl Engine {
 
     /// Switch to a new configuration; returns the remapped keys that were held and must be
     /// released before the new tables take over.
-    pub fn replace(&mut self, new: Self) -> Vec<Target> {
+    pub fn replace(&mut self, mut new: Self) -> Vec<Target> {
         let released = self.remapper.release_all();
+        new.capturing = self.capturing;
         *self = new;
         released
     }
 
+    pub fn set_capture(&mut self, capturing: bool) -> Vec<Target> {
+        if self.capturing == capturing {
+            return Vec::new();
+        }
+        self.capturing = capturing;
+        self.double_tap = DoubleTap::new(self.double_tap_ms);
+        self.release_all()
+    }
+
     pub fn wants_keyboard(&self) -> bool {
-        self.has_double_taps() || self.has_remaps()
+        !self.capturing && (self.has_double_taps() || self.has_remaps())
     }
 
     pub fn wants_mouse(&self) -> bool {
-        self.has_double_taps() || self.wheel.is_active()
+        (!self.capturing && (self.has_double_taps() || self.remapper.has_dual_role()))
+            || self.wheel.is_active()
     }
 
     pub fn tracks_key(&self, vk: u8) -> bool {
-        self.remapper.maps(vk)
-            || (self.has_double_taps() && matches!(classify(vk), Input::Modifier { .. }))
+        !self.capturing
+            && (self.remapper.maps(vk)
+                || (self.has_double_taps() && matches!(classify(vk), Input::Modifier { .. })))
+    }
+
+    pub fn hold_pending(&self) -> bool {
+        self.remapper.pending()
+    }
+
+    pub fn hold_timeout(&mut self, now: u32) -> Option<Target> {
+        self.remapper.timeout(now)
+    }
+
+    pub fn hold_for_mouse(&mut self) -> Option<Target> {
+        self.remapper.commit_hold()
     }
 
     pub fn tap_pending(&self) -> bool {
@@ -95,22 +126,32 @@ impl Engine {
         let Ok(vk) = u8::try_from(vk) else {
             return KeyResult::default();
         };
-        let replace = self.remapper.translate(vk, down);
+        if self.capturing {
+            return KeyResult::default();
+        }
+        let remap = self.remapper.key(vk, down, time);
         let trigger = if self.has_double_taps() {
             // Remapped keys count as what they became, so "capslock" = "ctrl" can double-tap.
-            let effective = replace.map_or(vk, |target| target.vk);
+            // A dual-role key used as a hold is not a double-tap gesture.
+            let effective = remap.replace.map_or(vk, |target| target.vk);
             self.double_tap
                 .event(classify(effective), down, time)
                 .and_then(|modifier| self.double_taps[modifier.index()].clone())
         } else {
             None
         };
-        KeyResult { replace, trigger }
+        KeyResult {
+            replace: remap.replace,
+            before: remap.before,
+            pulse: remap.pulse,
+            suppressed: remap.suppressed,
+            trigger,
+        }
     }
 
     /// A mouse button press: it turns a modifier tap into a chord.
     pub fn mouse_button(&mut self, time: u32) {
-        if self.has_double_taps() {
+        if !self.capturing && self.has_double_taps() {
             self.double_tap.event(Input::Other, true, time);
         }
     }

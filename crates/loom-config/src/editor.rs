@@ -8,7 +8,7 @@ use std::{
 };
 
 use loom_core::{Command, LayoutKind};
-use toml_edit::{DocumentMut, Item, Table, Value};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, Value};
 
 use crate::{
     BarModules, BarZone, Binding, ClockFormat, Config, DateFormat, Error, Hotkey, RemapKey,
@@ -77,6 +77,11 @@ pub enum ConfigEdit {
     SetRemap {
         from: String,
         to: String,
+    },
+    SetTapHold {
+        from: RemapKey,
+        tap: RemapKey,
+        hold: RemapKey,
     },
     ClearRemap(String),
     TaskbarStyle(TaskbarStyle),
@@ -152,8 +157,20 @@ impl Config {
             SetRemap { from, to } => {
                 if let (Ok(from), Ok(to)) = (from.parse::<RemapKey>(), to.parse::<RemapKey>()) {
                     self.input.remap.retain(|remap| remap.from != from);
-                    self.input.remap.push(crate::Remap { from, to });
+                    self.input.remap.push(crate::Remap {
+                        from,
+                        to,
+                        tap: None,
+                    });
                 }
+            }
+            SetTapHold { from, tap, hold } => {
+                self.input.remap.retain(|remap| remap.from != *from);
+                self.input.remap.push(crate::Remap {
+                    from: *from,
+                    to: *hold,
+                    tap: Some(*tap),
+                });
             }
             ClearRemap(from) => {
                 if let Ok(from) = from.parse::<RemapKey>() {
@@ -373,13 +390,13 @@ fn apply(doc: &mut DocumentMut, edit: &ConfigEdit) -> Result<(), Error> {
             );
         }
         SetRemap { from, to } => {
-            let remap = table(table(root, "input")?, "remap")?;
-            let key = find_key(remap, from, |name| name.parse::<RemapKey>().ok());
-            set(
-                remap,
-                &key.unwrap_or_else(|| from.to_ascii_lowercase()),
-                to.to_ascii_lowercase().into(),
-            );
+            set_remap(root, from, to.to_ascii_lowercase().into())?;
+        }
+        SetTapHold { from, tap, hold } => {
+            let mut value = InlineTable::new();
+            value.insert("tap", tap.name().into());
+            value.insert("hold", hold.name().into());
+            set_remap(root, &from.name(), Value::InlineTable(value))?;
         }
         ClearRemap(from) => {
             let remap = table(table(root, "input")?, "remap")?;
@@ -410,6 +427,17 @@ fn apply(doc: &mut DocumentMut, edit: &ConfigEdit) -> Result<(), Error> {
         InsightsEnabled(on) => set(table(root, "insights")?, "enabled", (*on).into()),
         Batch(_) => unreachable!("handled above"),
     }
+    Ok(())
+}
+
+fn set_remap(root: &mut Table, from: &str, value: Value) -> Result<(), Error> {
+    let remap = table(table(root, "input")?, "remap")?;
+    let key = find_key(remap, from, |name| name.parse::<RemapKey>().ok());
+    set(
+        remap,
+        &key.unwrap_or_else(|| from.to_ascii_lowercase()),
+        value,
+    );
     Ok(())
 }
 

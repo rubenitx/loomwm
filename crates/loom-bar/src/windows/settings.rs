@@ -1,7 +1,9 @@
 //! The settings window (S17): every change is written to `config.toml` at once.
 
 mod customization;
+mod keyboard;
 mod picker;
+mod shortcuts;
 
 use std::{
     cell::Cell,
@@ -13,18 +15,17 @@ use std::{
 
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Context, DisplayId, FocusHandle, FontWeight,
-    KeyDownEvent, Stateful, Window, WindowControlArea, WindowHandle, div, prelude::*, px, svg,
+    KeyDownEvent, Stateful, Subscription, Window, WindowControlArea, WindowHandle, div, prelude::*,
+    px, svg,
 };
-use loom_config::{Config, ConfigEdit, Hotkey, Modifiers, TaskbarStyle};
+use loom_config::{Config, ConfigEdit, Modifiers, TaskbarStyle};
 use loom_core::{Command, LayoutKind};
 use loom_insights::{Insights, Summary, changelog::Release};
 
 use super::{
     charts,
     edit::{EditSink, Target, Toast, fit_to_display},
-    kit::{
-        self, Accent, ButtonKind, button, choice, chord, eyebrow, field, heading, muted, toggle_row,
-    },
+    kit::{self, Accent, ButtonKind, button, choice, eyebrow, field, heading, muted, toggle_row},
     native::{ActivateWindow, documents_dir, interactive_desktop, open_file, raise},
     settings_preview,
     welcome::window_options,
@@ -33,13 +34,10 @@ use super::{
 use crate::{
     BarAction, BarModel, EditOutcome,
     ui::{
-        chord as chords, color,
+        color,
         icons::section_icon_path,
         insights::{self as stats, Range},
-        settings::{
-            self, Draft, Section, ShortcutRow, filter_shortcuts, remap_edit, remap_rows,
-            rule_summary, shortcut_rows, step_double_tap, step_gap, taskbar_tint,
-        },
+        settings::{Draft, Section, rule_summary, step_gap, taskbar_tint},
         text::TextInput,
         window_request::WindowRequest,
     },
@@ -54,8 +52,7 @@ enum Field {
     Accent,
     Border,
     TaskbarColor,
-    RemapFrom,
-    RemapTo,
+    RemapSearch,
 }
 
 /// What the window opens with: the statistics to show, the page to start on and the shared
@@ -82,13 +79,15 @@ pub(super) struct SettingsView {
     toast: Option<Toast>,
     field: Option<Field>,
     search: TextInput,
+    shortcut_actions: Vec<Command>,
     accent_text: TextInput,
     border_text: TextInput,
     picker: picker::Picker,
     tint_text: TextInput,
-    remap_from: TextInput,
-    remap_to: TextInput,
-    recording: Option<Hotkey>,
+    keyboard: keyboard::Keyboard,
+    recording: Option<shortcuts::Recording>,
+    conflict: Option<shortcuts::Conflict>,
+    _activation: Subscription,
     record_error: Option<String>,
     capture: Rc<Cell<bool>>,
     version: &'static str,
@@ -114,6 +113,12 @@ impl SettingsView {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.stop_capture();
+                cx.notify();
+            }
+        });
         let mut view = Self {
             motion: Default::default(),
             focus,
@@ -129,13 +134,15 @@ impl SettingsView {
             toast: None,
             field: None,
             search: TextInput::default(),
+            shortcut_actions: Vec::new(),
             accent_text: TextInput::default(),
             border_text: TextInput::default(),
             picker: picker::Picker::new(cx),
             tint_text: TextInput::default(),
-            remap_from: TextInput::default(),
-            remap_to: TextInput::default(),
+            keyboard: keyboard::Keyboard::default(),
             recording: None,
+            conflict: None,
+            _activation: activation,
             record_error: None,
             capture: launch.capture,
             version: env!("CARGO_PKG_VERSION"),
@@ -160,7 +167,8 @@ impl SettingsView {
         self.set_field(None);
         self.picker.reset();
         window.focus(&self.focus, cx);
-        self.set_recording(None);
+        self.stop_capture();
+        self.keyboard = Default::default();
         self.confirm_clear = false;
         let duration = super::motion::timing(&self.config.animations, 160);
         self.page_motion = (!duration.is_zero()).then(|| {
@@ -263,6 +271,16 @@ impl SettingsView {
         changed
     }
 
+    fn set_shortcut_actions(&mut self, model: &BarModel) {
+        self.shortcut_actions = crate::palette::rows(model, &[])
+            .into_iter()
+            .filter_map(|row| match row.action {
+                BarAction::Run(command) => Some(command),
+                _ => None,
+            })
+            .collect();
+    }
+
     fn set_monitors(&mut self, model: &BarModel) -> bool {
         let monitors = &model.snapshot.monitors;
         if self.monitors.len() == monitors.len()
@@ -325,10 +343,20 @@ impl SettingsView {
         }
     }
 
-    fn set_recording(&mut self, recording: Option<Hotkey>) {
-        self.recording = recording;
+    fn update_capture(&self) {
+        let capture = self.recording.is_some() || self.keyboard.listening.is_some();
+        if self.capture.replace(capture) != capture {
+            // The bar's model loop may be sleeping. Request the transition at the interaction.
+            let _ = self.actions.send(BarAction::CaptureKeys(capture));
+        }
+    }
+
+    fn stop_capture(&mut self) {
+        self.recording = None;
+        self.conflict = None;
         self.record_error = None;
-        self.capture.set(recording.is_some());
+        self.keyboard.listening = None;
+        self.update_capture();
     }
 
     fn set_field(&mut self, next: Option<Field>) {
@@ -349,8 +377,7 @@ impl SettingsView {
             Field::Accent => &mut self.accent_text,
             Field::Border => &mut self.border_text,
             Field::TaskbarColor => &mut self.tint_text,
-            Field::RemapFrom => &mut self.remap_from,
-            Field::RemapTo => &mut self.remap_to,
+            Field::RemapSearch => &mut self.keyboard.search,
         })
     }
 
@@ -366,7 +393,7 @@ impl SettingsView {
                 Ok(hex) => self.edit(ConfigEdit::TaskbarColor(hex)),
                 Err(error) => self.reject(error),
             },
-            Field::Search | Field::RemapFrom | Field::RemapTo => {}
+            Field::Search | Field::RemapSearch => {}
         }
         self.field = None;
         self.refresh_texts();
@@ -390,18 +417,26 @@ impl SettingsView {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let held = event.keystroke.modifiers;
-        if let Some(old) = self.recording {
+        if self.recording.is_some() {
             if key == "escape" {
-                self.set_recording(None);
-            } else {
+                self.stop_capture();
+            } else if !event.is_held {
                 let mods = Modifiers {
                     alt: held.alt,
                     ctrl: held.control,
                     shift: held.shift,
                     win: held.platform,
                 };
-                self.record(old, mods, key);
+                self.record_shortcut(mods, key);
             }
+        } else if self.keyboard.listening.is_some() {
+            if key == "escape" {
+                self.stop_capture();
+            } else if !event.is_held {
+                self.record_remap(key);
+            }
+        } else if self.conflict.is_some() && key == "escape" {
+            self.stop_capture();
         } else if self.section == Section::Appearance && key == "tab" {
             if held.shift {
                 window.focus_prev(cx);
@@ -442,37 +477,16 @@ impl SettingsView {
                 }
             }
         } else if key == "escape" {
-            self.motion.close(window);
+            if self.keyboard.source.take().is_none() {
+                self.stop_capture();
+                self.motion.close(window);
+            }
         } else {
             return;
         }
         cx.stop_propagation();
         window.prevent_default();
         cx.notify();
-    }
-
-    fn record(&mut self, old: Hotkey, mods: Modifiers, key: &str) {
-        let hotkey = match chords::capture(mods, key) {
-            Ok(hotkey) => hotkey,
-            Err(error) => {
-                self.record_error = Some(error.to_string());
-                return;
-            }
-        };
-        let Some(command) = loom_config::bound_command(&self.config.keybindings, old).cloned()
-        else {
-            self.set_recording(None);
-            return;
-        };
-        match settings::rebind(&self.config.keybindings, old, hotkey, &command) {
-            Ok(edit) => {
-                self.set_recording(None);
-                if let Some(edit) = edit {
-                    self.edit(edit);
-                }
-            }
-            Err(message) => self.record_error = Some(message),
-        }
     }
 
     fn preview(&self, splash: Option<f32>, cx: &Context<Self>) -> Stateful<gpui::Div> {
@@ -1161,271 +1175,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn input_page(&self, cx: &Context<Self>) -> impl IntoElement {
-        let accent = self.accent();
-        let input = &self.config.input;
-        let remaps = remap_rows(&self.config);
-        let rows = remaps.into_iter().enumerate().map(|(index, (from, to))| {
-            let clear = ConfigEdit::ClearRemap(from.clone());
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .min_h(px(44.0))
-                .border_b_1()
-                .border_color(kit::white(0.08))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(kit::keycap(from))
-                        .child(muted("→"))
-                        .child(kit::keycap(to)),
-                )
-                .child(
-                    button(("unmap", index), "Remove", ButtonKind::Ghost, accent, true).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.edit(clear.clone());
-                            cx.notify();
-                        }),
-                    ),
-                )
-        });
-        let add = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(
-                field(
-                    "remap-from",
-                    &self.remap_from,
-                    "capslock",
-                    self.field == Some(Field::RemapFrom),
-                    false,
-                    accent,
-                )
-                .w(px(150.0))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.set_field(Some(Field::RemapFrom));
-                    cx.notify();
-                })),
-            )
-            .child(muted("→"))
-            .child(
-                field(
-                    "remap-to",
-                    &self.remap_to,
-                    "ctrl",
-                    self.field == Some(Field::RemapTo),
-                    false,
-                    accent,
-                )
-                .w(px(150.0))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.set_field(Some(Field::RemapTo));
-                    cx.notify();
-                })),
-            )
-            .child(
-                button("remap-add", "Add remap", ButtonKind::Outline, accent, true).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        match remap_edit(&this.remap_from.text, &this.remap_to.text) {
-                            Ok(edit) => {
-                                this.edit(edit);
-                                this.remap_from = TextInput::default();
-                                this.remap_to = TextInput::default();
-                                this.field = None;
-                            }
-                            Err(message) => this.reject(message),
-                        }
-                        cx.notify();
-                    }),
-                ),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(22.0))
-            .child(Self::group(
-                "Double-tap speed",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.0))
-                    .child(self.stepper(
-                        cx,
-                        "tap",
-                        format!("{} ms", input.double_tap_ms),
-                        |this, direction| {
-                            let ms = step_double_tap(this.config.input.double_tap_ms, direction);
-                            this.edit(ConfigEdit::DoubleTapMs(ms));
-                        },
-                    ))
-                    .child(
-                        muted("Bind \"double-ctrl\" and friends in [keybindings].")
-                            .text_size(px(12.0)),
-                    ),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(self.toggle(
-                        cx,
-                        "wheel",
-                        "Invert the scroll wheel",
-                        "Natural vertical scrolling.",
-                        input.invert_wheel,
-                        ConfigEdit::InvertWheel,
-                    ))
-                    .child(self.toggle(
-                        cx,
-                        "hwheel",
-                        "Invert horizontal scrolling",
-                        "Natural sideways scrolling.",
-                        input.invert_horizontal_wheel,
-                        ConfigEdit::InvertHorizontalWheel,
-                    )),
-            )
-            .child(Self::group(
-                "Key remaps",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(div().flex().flex_col().children(rows))
-                    .child(add)
-                    .child(
-                        muted("Elevated apps do not see remaps unless loomwm runs elevated too.")
-                            .text_size(px(12.0)),
-                    ),
-            ))
-    }
-
-    fn shortcuts(&self, cx: &Context<Self>) -> impl IntoElement {
-        let accent = self.accent();
-        let rows = shortcut_rows(&self.config.keybindings);
-        let shown = filter_shortcuts(&rows, &self.search.text);
-        let search = div()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .child(
-                field(
-                    "search",
-                    &self.search,
-                    "Search actions or keys",
-                    self.field == Some(Field::Search),
-                    false,
-                    accent,
-                )
-                .flex_1()
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.set_field(Some(Field::Search));
-                    cx.notify();
-                })),
-            )
-            .child(muted(format!("{} of {} shown", shown.len(), rows.len())).text_size(px(12.0)))
-            .when(!self.search.text.is_empty(), |el| {
-                el.child(
-                    button("clear-search", "Clear", ButtonKind::Ghost, accent, true).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.search = TextInput::default();
-                            cx.notify();
-                        }),
-                    ),
-                )
-            });
-        let list = if shown.is_empty() {
-            div()
-                .py(px(24.0))
-                .child(heading(
-                    format!("No matches for “{}”", self.search.text.trim()),
-                    18.0,
-                ))
-                .child(muted("Search an action or key, or clear the search."))
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .children(
-                    shown
-                        .into_iter()
-                        .map(|index| self.shortcut_row(cx, index, &rows[index])),
-                )
-                .into_any_element()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(search)
-            .child(list)
-    }
-
-    fn shortcut_row(&self, cx: &Context<Self>, index: usize, row: &ShortcutRow) -> gpui::Div {
-        let accent = self.accent();
-        let hotkey = row.hotkey;
-        let listening = self.recording == Some(hotkey);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .py(px(9.0))
-            .border_b_1()
-            .border_color(kit::white(0.08))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(div().child(row.title.clone()))
-                            .child(muted(row.group).text_size(px(12.0))),
-                    )
-                    .child(
-                        button(
-                            ("rebind", index),
-                            if listening { "Listening…" } else { "" },
-                            ButtonKind::Outline,
-                            accent,
-                            true,
-                        )
-                        .when(listening, |el| el.border_color(accent.color))
-                        .when(!listening, |el| el.child(chord(&row.caps)))
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.set_field(None);
-                                this.set_recording(
-                                    (this.recording != Some(hotkey)).then_some(hotkey),
-                                );
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .when(listening, |el| {
-                el.child(muted("Press new keys together. Esc cancels.").text_size(px(12.5)))
-            })
-            .when_some(
-                self.record_error.clone().filter(|_| listening),
-                |el, error| {
-                    el.child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(kit::text_color(kit::WARNING))
-                            .child(error),
-                    )
-                },
-            )
-    }
-
     fn rail(&self, cx: &Context<Self>) -> gpui::Div {
         let accent = self.accent();
         div()
@@ -1531,7 +1280,10 @@ impl Render for SettingsView {
             .child(
                 button("close", "Close", ButtonKind::Ghost, accent, true)
                     .child(kit::keycap("Esc"))
-                    .on_click(cx.listener(|this, _, window, _| this.motion.close(window))),
+                    .on_click(cx.listener(|this, _, window, _| {
+                        this.stop_capture();
+                        this.motion.close(window);
+                    })),
             );
         if visibility == 0.0 {
             self.page_motion = None;
@@ -1623,6 +1375,7 @@ impl Render for SettingsView {
             .id("settings")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
+            .on_modifiers_changed(cx.listener(Self::record_remap_modifier))
             .child(kit::shell(
                 accent,
                 div()
@@ -1690,7 +1443,9 @@ impl SettingsHost {
 
     fn closed(&mut self) {
         self.handle = None;
-        self.capture.set(false);
+        if self.capture.replace(false) {
+            let _ = self.actions.send(BarAction::CaptureKeys(false));
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -1718,6 +1473,7 @@ impl SettingsHost {
                     cx.notify();
                 }
                 if view.set_published(&model.config) | view.set_monitors(model) {
+                    view.set_shortcut_actions(model);
                     cx.notify();
                 }
                 view.tick(cx);
@@ -1765,6 +1521,7 @@ impl SettingsHost {
                                 SettingsView::new(config, sink, actions, path, launch, window, cx);
                             view.generation = generation;
                             view.set_monitors(&preview_model);
+                            view.set_shortcut_actions(&preview_model);
                             view
                         })
                     },

@@ -20,6 +20,7 @@ use ::windows::Win32::{
     Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM},
     System::{
         LibraryLoader::GetModuleHandleW,
+        SystemInformation::GetTickCount,
         Threading::{
             GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
         },
@@ -31,11 +32,12 @@ use ::windows::Win32::{
             MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG,
-            MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-            TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN,
-            WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT,
-            WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
+            CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
+            KillTimer, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+            SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+            WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+            WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
+            WM_TIMER, WM_XBUTTONDOWN,
         },
     },
 };
@@ -58,6 +60,7 @@ type Post = Arc<dyn Fn(Command) + Send + Sync>;
 struct Shared {
     engine: Engine,
     pending: Option<Engine>,
+    capture: Option<bool>,
     post: Post,
 }
 
@@ -72,6 +75,8 @@ thread_local! {
     static TRACKED_KEYS: std::cell::RefCell<[bool; 256]> = const { std::cell::RefCell::new([false; 256]) };
     static WHEEL: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
     static TAP_PENDING: Cell<bool> = const { Cell::new(false) };
+    static HOLD_TIMER: Cell<usize> = const { Cell::new(0) };
+    static HOLD_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn shared() -> MutexGuard<'static, Option<Shared>> {
@@ -93,6 +98,7 @@ impl InputLayer {
         *shared() = Some(Shared {
             engine: Engine::new(config),
             pending: None,
+            capture: None,
             post: Arc::new(post),
         });
         let (ready, started) = mpsc::channel();
@@ -121,6 +127,17 @@ impl InputLayer {
         if let Some(shared) = shared().as_mut() {
             shared.pending = Some(engine);
         }
+        self.wake();
+    }
+
+    pub fn set_capture(&self, capture: bool) {
+        if let Some(shared) = shared().as_mut() {
+            shared.capture = Some(capture);
+        }
+        self.wake();
+    }
+
+    fn wake(&self) {
         // SAFETY: the hook thread's queue exists once `start` returned; failure means it died.
         if let Err(error) =
             unsafe { PostThreadMessageW(self.thread_id, REAPPLY, WPARAM(0), LPARAM(0)) }
@@ -186,6 +203,8 @@ fn run(ready: &mpsc::Sender<u32>, generation: u64) {
         }
         if message.message == REAPPLY && message.hwnd.is_invalid() {
             hooks.sync();
+        } else if message.message == WM_TIMER && message.wParam.0 == HOLD_TIMER.get() {
+            hold_timeout();
         } else {
             // SAFETY: the message came from this thread's queue.
             unsafe {
@@ -195,6 +214,7 @@ fn run(ready: &mpsc::Sender<u32>, generation: u64) {
         }
     }
 
+    set_hold_pending(false);
     // Sending key-ups from another thread can wait for this thread to pump messages.
     if GENERATION.load(Ordering::Acquire) == generation {
         STOPPING.store(true, Ordering::Release);
@@ -215,10 +235,14 @@ impl Hooks {
         let (keyboard, mouse, released) = {
             let mut guard = shared();
             let Some(shared) = guard.as_mut() else { return };
-            let released = shared
+            let mut released = shared
                 .pending
                 .take()
                 .map_or_else(Vec::new, |engine| shared.engine.replace(engine));
+            if let Some(capture) = shared.capture.take() {
+                released.extend(shared.engine.set_capture(capture));
+            }
+            set_hold_pending(shared.engine.hold_pending());
             TRACKED_KEYS.with(|keys| {
                 *keys.borrow_mut() = std::array::from_fn(|vk| shared.engine.tracks_key(vk as u8));
             });
@@ -311,6 +335,36 @@ fn install_panic_release() {
     });
 }
 
+fn set_hold_pending(pending: bool) {
+    HOLD_PENDING.set(pending);
+    match (pending, HOLD_TIMER.get()) {
+        (true, 0) => {
+            // SAFETY: this is the hook thread, which receives the timer messages.
+            HOLD_TIMER.set(unsafe { SetTimer(None, 0, 15, None) });
+        }
+        (false, timer) if timer != 0 => {
+            // SAFETY: the timer belongs to this thread and is only killed once.
+            let _ = unsafe { KillTimer(None, timer) };
+            HOLD_TIMER.set(0);
+        }
+        _ => {}
+    }
+}
+
+fn hold_timeout() {
+    let target = {
+        let mut guard = shared();
+        let Some(shared) = guard.as_mut() else { return };
+        // SAFETY: GetTickCount takes no arguments and shares the hook event time base.
+        let target = shared.engine.hold_timeout(unsafe { GetTickCount() });
+        set_hold_pending(shared.engine.hold_pending());
+        target
+    };
+    if let Some(target) = target {
+        send_key(target, true);
+    }
+}
+
 fn inject_releases(targets: &[Target]) {
     for &target in targets {
         send_key(target, false);
@@ -385,7 +439,8 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         };
         if let Some(down) = down
             && event.dwExtraInfo != MARKER
-            && (TAP_PENDING.get()
+            && (HOLD_PENDING.get()
+                || TAP_PENDING.get()
                 || event.vkCode < 256
                     && TRACKED_KEYS.with(|keys| keys.borrow()[event.vkCode as usize]))
             && guarded(|| on_key(event, down))
@@ -405,6 +460,7 @@ fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
             return false;
         };
         let result = shared.engine.key(event.vkCode, down, event.time);
+        set_hold_pending(shared.engine.hold_pending());
         TAP_PENDING.set(shared.engine.tap_pending());
         let post = result.trigger.is_some().then(|| Arc::clone(&shared.post));
         (result, post)
@@ -413,24 +469,56 @@ fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         post(command);
     }
     // The lock is released first: injecting can re-enter this hook.
-    match result.replace {
-        Some(target) => {
-            send_key(target, down);
-            true
-        }
-        None => false,
+    if let Some(target) = result.before {
+        send_key(target, true);
+    }
+    if let Some(target) = result.pulse {
+        send_key(target, true);
+        send_key(target, false);
+    }
+    if let Some(target) = result.replace {
+        send_key(target, down);
+        true
+    } else if result.suppressed {
+        true
+    } else if result.before.is_some() {
+        // Preserve the hardware scan code and put the companion behind the injected hold.
+        let flags = if event.flags.0 & 1 != 0 {
+            KEYEVENTF_EXTENDEDKEY
+        } else {
+            KEYBD_EVENT_FLAGS(0)
+        };
+        send(&[INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(event.vkCode as u16),
+                    wScan: event.scanCode as u16,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: MARKER,
+                },
+            },
+        }]);
+        true
+    } else {
+        false
     }
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let route = match wparam.0 as u32 {
-            WM_MOUSEWHEEL if WHEEL.get()[0] || TAP_PENDING.get() => Some(Some(Axis::Vertical)),
-            WM_MOUSEHWHEEL if WHEEL.get()[1] || TAP_PENDING.get() => Some(Some(Axis::Horizontal)),
+            WM_MOUSEWHEEL if WHEEL.get()[0] || TAP_PENDING.get() || HOLD_PENDING.get() => {
+                Some(Some(Axis::Vertical))
+            }
+            WM_MOUSEHWHEEL if WHEEL.get()[1] || TAP_PENDING.get() || HOLD_PENDING.get() => {
+                Some(Some(Axis::Horizontal))
+            }
             // Ctrl+click and similar chords must cancel a pending tap. There is no
             // corresponding keyboard event, so keep only these button-down messages.
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-                if TAP_PENDING.get() =>
+                if TAP_PENDING.get() || HOLD_PENDING.get() =>
             {
                 Some(None)
             }
@@ -450,11 +538,13 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
 /// Returns whether the physical event is swallowed.
 fn on_mouse(axis: Option<Axis>, event: &MSLLHOOKSTRUCT) -> bool {
-    let inverted = {
+    let (inverted, hold) = {
         let mut guard = shared();
         let Some(shared) = guard.as_mut() else {
             return false;
         };
+        let hold = shared.engine.hold_for_mouse();
+        set_hold_pending(shared.engine.hold_pending());
         let inverted = match axis {
             Some(axis) => shared
                 .engine
@@ -466,8 +556,11 @@ fn on_mouse(axis: Option<Axis>, event: &MSLLHOOKSTRUCT) -> bool {
             }
         };
         TAP_PENDING.set(shared.engine.tap_pending());
-        inverted
+        (inverted, hold)
     };
+    if let Some(target) = hold {
+        send_key(target, true);
+    }
     match inverted {
         Some((axis, delta)) => {
             send_wheel(axis, delta);

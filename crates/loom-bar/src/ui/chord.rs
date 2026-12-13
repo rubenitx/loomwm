@@ -25,6 +25,7 @@ impl fmt::Display for ChordError {
 
 /// The shortcut key named by GPUI's lowercase key string, such as `a`, `3`, `left` or `\``.
 pub(crate) fn key_from_name(name: &str) -> Option<Key> {
+    let name = name.trim();
     let mut chars = name.chars();
     if let (Some(only), None) = (chars.next(), chars.next()) {
         return Some(match only {
@@ -46,14 +47,29 @@ pub(crate) fn key_from_name(name: &str) -> Option<Key> {
         });
     }
     // Named keys share the configuration file's spelling (left, enter, f5, pageup...).
-    format!("alt+{name}")
+    format!("alt+{}", name.to_ascii_lowercase())
         .parse::<Hotkey>()
         .ok()
         .map(|hotkey| hotkey.key)
 }
 
 /// A shortcut needs at least one modifier, so ordinary typing never triggers it.
-pub(crate) fn capture(mods: Modifiers, key: &str) -> Result<Hotkey, ChordError> {
+pub(crate) fn capture(mut mods: Modifiers, key: &str) -> Result<Hotkey, ChordError> {
+    // GPUI reports shifted US punctuation as the symbol, with Shift cleared.
+    let key = key.trim();
+    let key = if key.len() == 1 {
+        let shifted = "~!@#$%^&*()_+{}|:\"<>?";
+        let base = "`1234567890-=[]\\;',./";
+        shifted
+            .find(key)
+            .map(|index| {
+                mods.shift = true;
+                &base[index..index + 1]
+            })
+            .unwrap_or(key)
+    } else {
+        key
+    };
     let key = key_from_name(key).ok_or(ChordError::UnsupportedKey)?;
     if !(mods.alt || mods.ctrl || mods.shift || mods.win) {
         return Err(ChordError::NeedsModifier);
@@ -100,6 +116,22 @@ mod tests {
         assert_eq!(
             capture(mods(true, false, false, false), "f5"),
             Ok("alt+f5".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn recorded_names_are_normalized_before_chord_validation() {
+        let chord = capture(mods(true, true, true, false), "  F24 ").unwrap();
+        assert_eq!(chord.to_string(), "ctrl+alt+shift+f24");
+        assert_eq!(
+            capture(mods(false, true, false, false), "+")
+                .unwrap()
+                .to_string(),
+            "ctrl+shift+equal"
+        );
+        assert_eq!(
+            capture(mods(false, false, false, false), " a "),
+            Err(ChordError::NeedsModifier)
         );
     }
 

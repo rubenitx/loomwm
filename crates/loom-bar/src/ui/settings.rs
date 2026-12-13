@@ -5,6 +5,8 @@ mod draft;
 #[cfg(windows)]
 pub(crate) use draft::Draft;
 
+#[cfg(any(windows, test))]
+use loom_config::RemapKey;
 use loom_config::{Binding, Config, ConfigEdit, Hotkey, bound_command};
 use loom_core::Command;
 
@@ -110,7 +112,7 @@ impl Section {
 /// One line of the shortcut list: a hotkey and what it runs.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ShortcutRow {
-    pub hotkey: Hotkey,
+    pub hotkey: Option<Hotkey>,
     pub command: Command,
     pub title: String,
     pub group: &'static str,
@@ -119,17 +121,32 @@ pub(crate) struct ShortcutRow {
 
 const GROUPS: [&str; 4] = ["Windows", "Workspaces", "Layout", "Tools"];
 
-pub(crate) fn shortcut_rows(bindings: &[Binding]) -> Vec<ShortcutRow> {
+pub(crate) fn shortcut_rows(bindings: &[Binding], actions: &[Command]) -> Vec<ShortcutRow> {
     let mut rows: Vec<_> = bindings
         .iter()
         .map(|binding| ShortcutRow {
-            hotkey: binding.hotkey,
+            hotkey: Some(binding.hotkey),
             command: binding.command.clone(),
             title: command_title(&binding.command),
             group: command_group(&binding.command),
             caps: caps(binding.hotkey),
         })
         .collect();
+    for command in builtin_bindings()
+        .iter()
+        .map(|binding| &binding.command)
+        .chain(actions)
+    {
+        if rows.iter().all(|row| row.command != *command) {
+            rows.push(ShortcutRow {
+                hotkey: None,
+                command: command.clone(),
+                title: command_title(command),
+                group: command_group(command),
+                caps: vec![],
+            });
+        }
+    }
     rows.sort_by_key(|row| {
         (
             GROUPS.iter().position(|group| *group == row.group),
@@ -149,7 +166,8 @@ pub(crate) fn filter_shortcuts(rows: &[ShortcutRow], query: &str) -> Vec<usize> 
                 "{} {} {} {}",
                 row.title,
                 row.group,
-                row.hotkey,
+                row.hotkey
+                    .map_or_else(String::new, |hotkey| hotkey.to_string()),
                 row.caps.join(" ")
             )
             .to_lowercase();
@@ -165,7 +183,7 @@ pub(crate) fn filter_shortcuts(rows: &[ShortcutRow], query: &str) -> Vec<usize> 
         .collect()
 }
 
-/// What to tell the user when `hotkey` already runs `other`.
+/// What to tell the Welcome recorder when a shortcut is already taken.
 pub(crate) fn conflict_message(hotkey: Hotkey, other: &Command) -> String {
     format!(
         "{} is already used by {}. Press other keys, or Esc to cancel.",
@@ -174,27 +192,56 @@ pub(crate) fn conflict_message(hotkey: Hotkey, other: &Command) -> String {
     )
 }
 
-/// Moves `command` from `old` to `new`, or explains the conflict. Rebinding to the same keys
-/// changes nothing.
-pub(crate) fn rebind(
+#[derive(Debug, PartialEq)]
+pub(crate) struct ShortcutConflict {
+    pub hotkey: Hotkey,
+    pub owner: Command,
+}
+
+pub(crate) fn change_shortcut(
     bindings: &[Binding],
-    old: Hotkey,
-    new: Hotkey,
     command: &Command,
-) -> Result<Option<ConfigEdit>, String> {
-    if new == old {
+    old: Option<Hotkey>,
+    new: Hotkey,
+    replace: bool,
+) -> Result<Option<ConfigEdit>, ShortcutConflict> {
+    if old == Some(new) {
         return Ok(None);
     }
-    if let Some(other) = bound_command(bindings, new) {
-        return Err(conflict_message(new, other));
+    let owner = bound_command(bindings, new);
+    if let Some(owner) = owner
+        && owner != command
+        && !replace
+    {
+        return Err(ShortcutConflict {
+            hotkey: new,
+            owner: owner.clone(),
+        });
     }
-    Ok(Some(ConfigEdit::Batch(vec![
-        ConfigEdit::UnsetKeybinding(old),
-        ConfigEdit::SetKeybinding {
+
+    let mut edits = Vec::new();
+    if let Some(old) = old.filter(|old| bound_command(bindings, *old) == Some(command)) {
+        edits.push(ConfigEdit::UnsetKeybinding(old));
+    }
+    if owner != Some(command) {
+        edits.push(ConfigEdit::SetKeybinding {
             hotkey: new,
             command: command.clone(),
-        },
-    ])))
+        });
+    }
+    Ok((!edits.is_empty()).then_some(ConfigEdit::Batch(edits)))
+}
+
+fn builtin_bindings() -> &'static [Binding] {
+    static DEFAULTS: std::sync::OnceLock<Vec<Binding>> = std::sync::OnceLock::new();
+    DEFAULTS.get_or_init(|| Config::default().keybindings)
+}
+
+pub(crate) fn default_shortcut(command: &Command) -> Option<Hotkey> {
+    builtin_bindings()
+        .iter()
+        .find(|binding| binding.command == *command)
+        .map(|binding| binding.hotkey)
 }
 
 pub(crate) const MIN_DOUBLE_TAP_MS: u32 = 50;
@@ -222,26 +269,65 @@ pub(crate) fn taskbar_tint(text: &str) -> Result<String, &'static str> {
     Ok(format!("#{}", hex.to_ascii_lowercase()))
 }
 
-/// An `[input.remap]` edit from two text fields.
-pub(crate) fn remap_edit(from: &str, to: &str) -> Result<ConfigEdit, &'static str> {
-    let (from, to) = (from.trim(), to.trim());
-    if from.is_empty() || to.is_empty() {
-        return Err("Type both keys, for example capslock and ctrl.");
-    }
-    Ok(ConfigEdit::SetRemap {
-        from: from.to_owned(),
-        to: to.to_owned(),
-    })
+#[derive(Clone, Copy)]
+pub(crate) enum RemapPreset {
+    CapsCtrl,
+    CapsDual,
+    CapsEsc,
+    SwapAltWin,
 }
 
-/// `(from, to)` names of every configured remap.
-pub(crate) fn remap_rows(config: &Config) -> Vec<(String, String)> {
-    config
-        .input
-        .remap
-        .iter()
-        .map(|remap| (remap.from.name(), remap.to.name()))
-        .collect()
+impl RemapPreset {
+    pub const ALL: [Self; 4] = [
+        Self::CapsCtrl,
+        Self::CapsDual,
+        Self::CapsEsc,
+        Self::SwapAltWin,
+    ];
+
+    pub fn rules(self) -> Vec<(RemapKey, RemapKey, Option<RemapKey>)> {
+        use RemapKey::{CapsLock, LAlt, LCtrl, LWin};
+        let escape = RemapKey::Key(loom_config::Key::Escape);
+        match self {
+            Self::CapsCtrl => vec![(CapsLock, LCtrl, None)],
+            Self::CapsDual => vec![(CapsLock, LCtrl, Some(escape))],
+            Self::CapsEsc => vec![(CapsLock, escape, None)],
+            Self::SwapAltWin => vec![(LAlt, LWin, None), (LWin, LAlt, None)],
+        }
+    }
+
+    pub fn edit(self) -> ConfigEdit {
+        ConfigEdit::Batch(
+            self.rules()
+                .into_iter()
+                .map(|(from, to, tap)| remap_change(from, to, tap))
+                .collect(),
+        )
+    }
+
+    pub fn active(self, config: &Config) -> bool {
+        self.rules().iter().all(|&(from, to, tap)| {
+            config
+                .input
+                .remap
+                .iter()
+                .any(|rule| rule.from == from && rule.to == to && rule.tap == tap)
+        })
+    }
+}
+
+pub(crate) fn remap_change(from: RemapKey, to: RemapKey, tap: Option<RemapKey>) -> ConfigEdit {
+    match tap {
+        Some(tap) => ConfigEdit::SetTapHold {
+            from,
+            tap,
+            hold: to,
+        },
+        None => ConfigEdit::SetRemap {
+            from: from.name(),
+            to: to.name(),
+        },
+    }
 }
 
 /// A one-line description of a rule for the read-only list.
@@ -285,7 +371,7 @@ mod tests {
     use super::*;
 
     fn rows() -> Vec<ShortcutRow> {
-        shortcut_rows(&Config::default().keybindings)
+        shortcut_rows(&Config::default().keybindings, &[])
     }
 
     fn hotkey(text: &str) -> Hotkey {
@@ -357,44 +443,61 @@ mod tests {
     }
 
     #[test]
-    fn rebinding_moves_the_command_and_same_keys_are_a_no_op() {
-        let bindings = Config::default().keybindings;
-        let command: Command = "toggle-palette".parse().unwrap();
+    fn shortcut_conflicts_do_not_mutate_config_and_can_be_replaced() {
+        let mut config = Config::default();
+        let original = config.clone();
+        let command = Command::TogglePalette;
+        let old = default_shortcut(&command).unwrap();
+        let new = hotkey("alt+1");
+        let conflict =
+            change_shortcut(&config.keybindings, &command, Some(old), new, false).unwrap_err();
+        assert_eq!(conflict.hotkey, new);
+        assert_eq!(command_title(&conflict.owner), "Switch to workspace 1");
+        assert_eq!(config, original);
+        let edits = change_shortcut(&config.keybindings, &command, Some(old), new, true)
+            .unwrap()
+            .unwrap();
+        config.apply_edit(&edits);
+        assert_eq!(bound_command(&config.keybindings, old), None);
+        assert_eq!(bound_command(&config.keybindings, new), Some(&command));
         assert_eq!(
-            rebind(
-                &bindings,
-                hotkey("ctrl+alt+space"),
-                hotkey("ctrl+alt+p"),
-                &command
-            ),
-            Ok(Some(ConfigEdit::Batch(vec![
-                ConfigEdit::UnsetKeybinding(hotkey("ctrl+alt+space")),
-                ConfigEdit::SetKeybinding {
-                    hotkey: hotkey("ctrl+alt+p"),
-                    command: command.clone()
-                },
-            ])))
-        );
-        assert_eq!(
-            rebind(
-                &bindings,
-                hotkey("ctrl+alt+space"),
-                hotkey("ctrl+alt+space"),
-                &command
-            ),
+            change_shortcut(&config.keybindings, &command, Some(new), new, false),
             Ok(None)
+        );
+        let rows = shortcut_rows(&config.keybindings, &[Command::Settings]);
+        assert!(
+            rows.iter()
+                .any(|row| row.command == conflict.owner && row.hotkey.is_none())
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.command == Command::Settings && row.hotkey.is_none())
         );
     }
 
     #[test]
-    fn rebinding_onto_a_used_hotkey_names_the_command_that_owns_it() {
-        let bindings = Config::default().keybindings;
-        let command: Command = "toggle-palette".parse().unwrap();
-        assert_eq!(
-            rebind(&bindings, hotkey("ctrl+alt+space"), hotkey("alt+1"), &command),
-            Err("Alt+1 is already used by Switch to workspace 1. Press other keys, or Esc to cancel."
-                .into())
-        );
+    fn add_remove_and_reset_shortcuts_keep_other_bindings_and_persist() {
+        let mut editor = loom_config::ConfigEditor::parse("").unwrap();
+        let mut config = Config::default();
+        let command = Command::Close;
+        let default = default_shortcut(&command).unwrap();
+        let extra = hotkey("ctrl+alt+q");
+        let add = change_shortcut(&config.keybindings, &command, None, extra, false)
+            .unwrap()
+            .unwrap();
+        editor.apply(&add).unwrap();
+        config = editor.text().parse().unwrap();
+        assert_eq!(bound_command(&config.keybindings, default), Some(&command));
+        assert_eq!(bound_command(&config.keybindings, extra), Some(&command));
+        editor.apply(&ConfigEdit::UnsetKeybinding(default)).unwrap();
+        config = editor.text().parse().unwrap();
+        assert_eq!(bound_command(&config.keybindings, default), None);
+        let reset = change_shortcut(&config.keybindings, &command, Some(extra), default, false)
+            .unwrap()
+            .unwrap();
+        editor.apply(&reset).unwrap();
+        config = editor.text().parse().unwrap();
+        assert_eq!(config.keybindings, Config::default().keybindings);
     }
 
     #[test]
@@ -419,30 +522,61 @@ mod tests {
     }
 
     #[test]
-    fn remap_fields_need_both_keys() {
-        assert_eq!(
-            remap_edit(" capslock ", "ctrl"),
-            Ok(ConfigEdit::SetRemap {
-                from: "capslock".into(),
-                to: "ctrl".into()
-            })
-        );
-        assert!(remap_edit("capslock", "  ").is_err());
-        assert!(remap_edit("", "ctrl").is_err());
+    fn every_remap_preset_is_atomic_and_round_trips_alongside_legacy_keys() {
+        let text = "[input.remap]\nrctrl = \"f13\" # keep\n";
+        for (preset, expected) in RemapPreset::ALL.into_iter().zip([
+            [("capslock", "lctrl", None)].as_slice(),
+            &[("capslock", "lctrl", Some("escape"))],
+            &[("capslock", "escape", None)],
+            &[("lalt", "lwin", None), ("lwin", "lalt", None)],
+        ]) {
+            let mut editor = loom_config::ConfigEditor::parse(text).unwrap();
+            let mut preview: Config = text.parse().unwrap();
+            let edit = preset.edit();
+            preview.apply_edit(&edit);
+            editor.apply(&edit).unwrap();
+            let saved = editor.text();
+            assert!(saved.contains("rctrl = \"f13\" # keep"));
+            let parsed: Config = saved.parse().unwrap();
+            assert!(preset.active(&parsed));
+            for &(from, to, tap) in expected {
+                let rule = parsed
+                    .input
+                    .remap
+                    .iter()
+                    .find(|rule| rule.from.name() == from)
+                    .unwrap();
+                assert_eq!(rule.to.name(), to);
+                assert_eq!(rule.tap.map(RemapKey::name).as_deref(), tap);
+                assert!(preview.input.remap.contains(rule));
+                editor.apply(&ConfigEdit::ClearRemap(from.into())).unwrap();
+            }
+            assert_eq!(
+                editor.text().parse::<Config>().unwrap().input.remap,
+                text.parse::<Config>().unwrap().input.remap
+            );
+        }
     }
 
     #[test]
-    fn configured_remaps_are_listed_by_name() {
-        let config: Config = "[input.remap]\n\"capslock\" = \"ctrl\"\n\"rctrl\" = \"f13\"\n"
-            .parse()
-            .unwrap();
-        assert_eq!(
-            remap_rows(&config),
-            [
-                ("capslock".to_owned(), "lctrl".to_owned()),
-                ("rctrl".to_owned(), "f13".to_owned())
-            ]
-        );
+    fn supported_virtual_keys_round_trip_by_config_name_without_alias_collisions() {
+        for (vk, name) in [
+            (0x14, "capslock"),
+            (0xa2, "lctrl"),
+            (0x5b, "lwin"),
+            (0xa4, "lalt"),
+            (0x87, "f24"),
+            (0xba, "semicolon"),
+            (0x41, "a"),
+        ] {
+            assert_eq!(RemapKey::from_virtual_key(vk).unwrap().name(), name);
+        }
+        assert_eq!(RemapKey::from_virtual_key(0), None);
+        for vk in 0..=u8::MAX {
+            if let Some(key) = RemapKey::from_virtual_key(vk) {
+                assert_eq!(key.name().parse::<RemapKey>().unwrap().virtual_key(), vk);
+            }
+        }
     }
 
     #[test]

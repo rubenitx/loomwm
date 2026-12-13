@@ -52,6 +52,7 @@ invert_horizontal_wheel = false
 [input.remap]
 # "capslock" = "ctrl"
 # "rctrl" = "f13"
+# "capslock" = { tap = "escape", hold = "ctrl" } # Hold for 180 ms or use with another key
 
 [welcome]
 done = false # the first-run tour sets this to true

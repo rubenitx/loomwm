@@ -34,6 +34,9 @@ const WIDTH: f32 = 1000.0;
 const HEIGHT: f32 = 680.0;
 
 pub(super) struct WelcomeView {
+    motion: super::motion::Panel,
+    thumbnail_motion: std::time::Duration,
+    desktop_motion: std::time::Duration,
     focus: FocusHandle,
     state: Welcome,
     sink: Rc<EditSink>,
@@ -57,6 +60,9 @@ impl WelcomeView {
         window.focus(&focus, cx);
         let state = Welcome::new(config);
         Self {
+            motion: Default::default(),
+            thumbnail_motion: super::motion::timing(&config.animations, 420),
+            desktop_motion: super::motion::timing(&config.animations, 360),
             focus,
             hex: TextInput::new(state.accent_text.clone()),
             state,
@@ -109,7 +115,7 @@ impl WelcomeView {
                 if open_settings {
                     let _ = self.actions.send(BarAction::Run(Command::Settings));
                 }
-                window.remove_window();
+                self.motion.close(window);
             }
             (Ok(()), None) => self.toast = Some(Toast::saved()),
             (Err(error), _) => self.toast = Some(Toast::error(error)),
@@ -157,7 +163,7 @@ impl WelcomeView {
             }
         } else if key == "escape" {
             match self.state.screen {
-                Screen::Skipped => window.remove_window(),
+                Screen::Skipped => self.motion.close(window),
                 Screen::Step(_) if self.state.practice.close_overlay() => {}
                 Screen::Step(_) => self.skip(cx),
             }
@@ -214,7 +220,7 @@ impl WelcomeView {
                     )
                     .child(muted(tag.to_owned())),
             )
-            .child(kit::mock_desktop(&self.mock(None)))
+            .child(kit::mock_desktop(&self.mock(None), self.desktop_motion))
             .child(
                 div()
                     .flex()
@@ -351,7 +357,7 @@ impl WelcomeView {
                         let selected = self.state.layout == layout;
                         choice(("layout", index), title, note, selected, accent)
                             .flex_1()
-                            .child(kit::layout_thumb(layout, selected, accent))
+                            .child(kit::layout_thumb(layout, selected, accent, self.thumbnail_motion))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.state.layout = layout;
                                 cx.notify();
@@ -691,10 +697,10 @@ impl WelcomeView {
                         .gap(px(10.0))
                         .child(
                             button("open-settings", "Open settings  →", ButtonKind::Primary, accent, true)
-                                .on_click(move |_, window, _| {
+                                .on_click(cx.listener(move |this, _, window, _| {
                                     let _ = actions.send(BarAction::Run(Command::Settings));
-                                    window.remove_window();
-                                }),
+                                    this.motion.close(window);
+                                })),
                         )
                         .child(
                             button("restart", "Start the tour", ButtonKind::Outline, accent, true)
@@ -712,6 +718,7 @@ impl WelcomeView {
 
 impl Render for WelcomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visibility = self.motion.sample(window, cx);
         let stage = stage(f32::from(window.viewport_size().width));
         let accent = self.accent();
         let step = self.state.step();
@@ -751,7 +758,7 @@ impl Render for WelcomeView {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.skip(cx)))
                     .into_any_element(),
                 None => button("close", "Close", ButtonKind::Ghost, accent, true)
-                    .on_click(|_, window, _| window.remove_window())
+                    .on_click(cx.listener(|this, _, window, _| this.motion.close(window)))
                     .into_any_element(),
             });
         let body = match step {
@@ -875,7 +882,7 @@ impl Render for WelcomeView {
                 .py(px(26.0))
                 .child(Self::stage_view(None, self.skipped(stage, cx))),
         };
-        div()
+        let content = div()
             .size_full()
             .id("welcome")
             .track_focus(&self.focus)
@@ -894,7 +901,8 @@ impl Render for WelcomeView {
                             .as_ref()
                             .map(|toast| kit::toast(&toast.text, toast.error)),
                     ),
-            ))
+            ));
+        super::motion::panel(window, visibility, content)
     }
 }
 

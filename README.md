@@ -223,10 +223,19 @@ optionally, `layout` on individual `[[workspaces]]` entries. Restart to apply th
 to existing workspaces. In `loomc state`, each workspace reports its `layout`; in Dwindle,
 `columns` lists one window per column in tree order.
 
+## Motion
+
+Loomwm animates its startup logo, bar and panels. Use **Replay motion** in Settings to
+preview the launch without restarting. `[animations] enabled` and `speed` apply to the UI
+and window movement; Windows' animation preference takes precedence. Tiled windows retain
+their native styles, so opening one does not change it into a layered window.
+
 ## Configuration
 
 The first run writes a documented default file to `%APPDATA%\loomwm\config.toml`
-([source](crates/loom-config/default.toml)). The main sections: If the file has an error, loomwm
+([source](crates/loom-config/default.toml)). Legacy `layout.gap` values outside 0–200 are clamped,
+and an invalid `border.color` falls back to the default. Both are logged without rewriting the file.
+If the file has an error, loomwm
 starts with the last configuration that worked (or the defaults) and shows a message instead of exiting;
 `loomwm --dry-run` checks a file and prints the exact error.
 

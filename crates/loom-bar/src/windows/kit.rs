@@ -115,7 +115,7 @@ pub(super) fn button(
     let label = label.into();
     let styled = styled.when(!label.is_empty(), |el| el.child(label));
     if enabled {
-        styled.cursor_pointer()
+        styled.cursor_pointer().active(|style| style.opacity(0.79))
     } else {
         styled.opacity(0.45)
     }
@@ -181,6 +181,8 @@ pub(super) fn switch(id: impl Into<ElementId>, on: bool, accent: Accent) -> Stat
         .bg(if on { accent.color } else { hsla(0x272933) })
         .cursor_pointer()
         .when(on, |el| el.justify_end())
+        .hover(|style| style.border_color(accent.color.opacity(0.78)))
+        .active(|style| style.opacity(0.79))
         .child(
             div()
                 .size(px(16.0))
@@ -369,7 +371,12 @@ pub(super) fn choice(
 }
 
 /// A small animated preview of a layout, replayed whenever the choice changes.
-pub(super) fn layout_thumb(layout: LayoutKind, selected: bool, accent: Accent) -> impl IntoElement {
+pub(super) fn layout_thumb(
+    layout: LayoutKind,
+    selected: bool,
+    accent: Accent,
+    duration: Duration,
+) -> impl IntoElement {
     let tile = |lit: bool| {
         div().flex_1().rounded(px(4.0)).bg(if lit && selected {
             accent.color.opacity(0.65)
@@ -402,22 +409,33 @@ pub(super) fn layout_thumb(layout: LayoutKind, selected: bool, accent: Accent) -
             ),
         ),
     };
-    body.with_animation(
-        (name, usize::from(selected)),
-        Animation::new(Duration::from_millis(420)).with_easing(ease_out_quint()),
-        |el, t| el.opacity(0.4 + 0.6 * t),
-    )
+    if duration.is_zero() {
+        body.into_any_element()
+    } else {
+        body.with_animation(
+            (name, usize::from(selected)),
+            Animation::new(duration).with_easing(ease_out_quint()),
+            |el, t| el.opacity(0.4 + 0.6 * t),
+        )
+        .into_any_element()
+    }
 }
 
 /// The brand mark: three columns, the focused one lit.
 pub(super) fn logo(size: f32) -> Div {
-    let column = |left: f32, width: f32, top: f32, height: f32, tone: Hsla| {
+    animated_logo(size, hsla(0x17fff9), 1.0)
+}
+
+pub(super) fn animated_logo(size: f32, accent: Hsla, progress: f32) -> Div {
+    let column = |index: f32, left: f32, width: f32, top: f32, height: f32, tone: Hsla| {
+        let p = crate::ui::motion::ease((progress - index * 0.075) / 0.30);
         div()
             .absolute()
             .left(px(size * left))
-            .top(px(size * top))
+            .top(px(size * (top + (1.0 - p) * 0.19)))
             .w(px(size * width))
-            .h(px(size * height))
+            .h(px(size * height * p))
+            .opacity(p)
             .rounded(px(size * 0.05))
             .bg(tone)
     };
@@ -427,16 +445,37 @@ pub(super) fn logo(size: f32) -> Div {
         .size(px(size))
         .rounded(px(size * 0.22))
         .border_1()
-        .border_color(hsla(0x17fff9).opacity(0.4))
+        .border_color(accent.opacity(0.4))
         .bg(linear_gradient(
             135.0,
             linear_color_stop(hsla(0x1b1e2e), 0.0),
             linear_color_stop(hsla(0x0b0c13), 1.0),
         ))
-        .child(column(0.12, 0.15, 0.2, 0.6, hsla(0x7c86b8).opacity(0.35)))
-        .child(column(0.31, 0.3, 0.2, 0.6, hsla(0x17fff9)))
-        .child(column(0.66, 0.22, 0.2, 0.27, hsla(0xa78bfa).opacity(0.85)))
-        .child(column(0.66, 0.22, 0.53, 0.27, hsla(0xa78bfa).opacity(0.5)))
+        .child(column(
+            0.0,
+            0.12,
+            0.15,
+            0.2,
+            0.6,
+            hsla(0x7c86b8).opacity(0.35),
+        ))
+        .child(column(1.0, 0.31, 0.3, 0.2, 0.6, accent))
+        .child(column(
+            2.0,
+            0.66,
+            0.22,
+            0.2,
+            0.27,
+            hsla(0xa78bfa).opacity(0.85),
+        ))
+        .child(column(
+            3.0,
+            0.66,
+            0.22,
+            0.53,
+            0.27,
+            hsla(0xa78bfa).opacity(0.5),
+        ))
 }
 
 pub(super) fn toast(message: &str, error: bool) -> Div {
@@ -559,7 +598,7 @@ fn tile(app: App, focused: bool, border: Hsla, dim: bool) -> Div {
 }
 
 /// The bar and the tiles of a pretend desktop, drawn with the user's own colours.
-pub(super) fn mock_desktop(mock: &Mock<'_>) -> Div {
+pub(super) fn mock_desktop(mock: &Mock<'_>, duration: Duration) -> Div {
     let accent = hsla(mock.accent);
     let border = hsla(mock.border);
     let chips = (1..=3u8).map(|number| {
@@ -643,11 +682,17 @@ pub(super) fn mock_desktop(mock: &Mock<'_>) -> Div {
         ))
         .text_color(text_color(TEXT))
         .child(bar)
-        .child(tiles.with_animation(
-            (name, usize::from(mock.workspace)),
-            Animation::new(Duration::from_millis(360)).with_easing(ease_out_quint()),
-            |el, t| el.opacity(0.35 + 0.65 * t),
-        ))
+        .child(if duration.is_zero() {
+            tiles.into_any_element()
+        } else {
+            tiles
+                .with_animation(
+                    (name, usize::from(mock.workspace)),
+                    Animation::new(duration).with_easing(ease_out_quint()),
+                    |el, t| el.opacity(0.35 + 0.65 * t),
+                )
+                .into_any_element()
+        })
         .when(mock.overlay, |el| {
             el.child(
                 div()

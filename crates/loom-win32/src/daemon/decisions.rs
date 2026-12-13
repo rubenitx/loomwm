@@ -18,6 +18,63 @@ fn filters_accessibility_children_and_events_without_a_window() {
 }
 
 #[derive(Default)]
+pub(super) struct RingMotion {
+    target: Option<WindowId>,
+    pending: bool,
+}
+
+impl RingMotion {
+    pub fn track(&mut self, target: Option<WindowId>) {
+        if self.target != target {
+            self.target = target;
+            self.pending = false;
+        }
+    }
+
+    pub fn accepts(&self, id: WindowId) -> bool {
+        !self.pending && self.target == Some(id)
+    }
+
+    pub fn location(&mut self, id: WindowId) -> bool {
+        if !self.accepts(id) {
+            return false;
+        }
+        self.pending = true;
+        true
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
+    pub fn frame(&mut self) {
+        self.pending = false;
+    }
+}
+
+#[test]
+fn ring_motion_only_wakes_once_per_frame_and_discards_old_targets() {
+    let (a, b) = (WindowId(1), WindowId(2));
+    let mut motion = RingMotion::default();
+    assert!(!motion.location(a));
+    motion.track(Some(a));
+    assert!(!motion.location(b));
+    assert!(motion.location(a));
+    assert!(!motion.location(a));
+    assert!(motion.pending());
+    motion.frame();
+    assert!(!motion.pending());
+    assert!(motion.location(a));
+    motion.track(Some(b));
+    assert!(!motion.pending());
+    assert!(!motion.location(a));
+    assert!(motion.location(b));
+    motion.track(None);
+    assert!(!motion.pending());
+    assert!(!motion.location(b));
+}
+
+#[derive(Default)]
 pub(super) struct FocusHistory(Vec<WindowId>);
 
 impl FocusHistory {

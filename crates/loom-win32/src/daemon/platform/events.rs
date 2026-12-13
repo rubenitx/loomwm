@@ -23,7 +23,7 @@ use windows::core::{BOOL, w};
 
 use super::{os_error, windows as managed_windows};
 use crate::Result;
-use crate::daemon::decisions::is_window_event;
+use crate::daemon::decisions::{RingMotion, is_window_event};
 
 pub(super) const WAKE_EVENTS: u32 = WM_APP + 1;
 
@@ -41,6 +41,7 @@ pub(super) enum Event {
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+    static RING_MOTION: RefCell<RingMotion> = RefCell::default();
     static ENDING_SESSION: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -71,6 +72,82 @@ fn enqueue(event: Event) {
         }
         events.push_back(event);
     });
+}
+
+#[derive(Default)]
+pub(super) struct RingHook(Option<HWINEVENTHOOK>);
+
+impl RingHook {
+    pub fn track(&mut self, target: Option<WindowId>) {
+        RING_MOTION.with_borrow_mut(|motion| motion.track(target));
+        if target.is_none() {
+            if let Some(hook) = self.0.take() {
+                // SAFETY: this thread installed the hook.
+                let _ = unsafe { UnhookWinEvent(hook) };
+            }
+        } else if self.0.is_none() {
+            // SAFETY: out-of-context events are dispatched on this thread.
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    None,
+                    Some(on_ring_location),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            if !hook.is_invalid() {
+                self.0 = Some(hook);
+            }
+        }
+    }
+}
+
+impl Drop for RingHook {
+    fn drop(&mut self) {
+        self.track(None);
+    }
+}
+
+pub(super) fn ring_pending() -> bool {
+    RING_MOTION.with_borrow(RingMotion::pending)
+}
+
+pub(super) fn ring_frame() {
+    RING_MOTION.with_borrow_mut(RingMotion::frame);
+}
+
+unsafe extern "system" fn on_ring_location(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    if !is_window_event(!hwnd.is_invalid(), object, child) {
+        return;
+    }
+    let id = managed_windows::id(hwnd);
+    if !RING_MOTION.with_borrow(|motion| motion.accepts(id)) {
+        return;
+    }
+    // SAFETY: these functions read the current foreground HWND and wake this thread's queue.
+    unsafe {
+        if hwnd == GetForegroundWindow()
+            && RING_MOTION.with_borrow_mut(|motion| motion.location(id))
+        {
+            let _ = PostThreadMessageW(
+                ::windows::Win32::System::Threading::GetCurrentThreadId(),
+                WAKE_EVENTS,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
 }
 
 pub(super) struct Hooks(Vec<HWINEVENTHOOK>);

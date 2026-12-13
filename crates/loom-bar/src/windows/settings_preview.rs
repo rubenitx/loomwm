@@ -1,9 +1,4 @@
-use std::time::Duration;
-
-use gpui::{
-    Animation, AnimationExt, Div, FontWeight, Hsla, div, ease_out_quint, linear_color_stop,
-    linear_gradient, prelude::*, px, rgb,
-};
+use gpui::{Div, FontWeight, Hsla, div, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 use loom_config::{BarModule, BarZone, Config, WorkspaceLabel};
 use loom_core::LayoutKind;
 
@@ -11,14 +6,14 @@ use super::{
     clock::preview_time,
     kit::{self, Accent, muted},
 };
-use crate::ui::color;
+use crate::ui::{color, preview_bar::RowMetrics};
 
 pub(super) fn desktop(
     config: &Config,
     monitor: usize,
     accent: Accent,
     border: Hsla,
-    replay: usize,
+    splash: Option<f32>,
 ) -> Div {
     let bar = &config.bar;
     let outer = config.layout.perimeter_gap() as f32 * 0.18;
@@ -84,7 +79,8 @@ pub(super) fn desktop(
                 .child(tile("Terminal", false))
         });
     let (clock, date) = preview_time(bar);
-    let icon_size = bar.icon_size as f32 * 0.75;
+    let row = RowMetrics::new(bar);
+    let icon_size = row.icon;
     let icon = |glyph, background| {
         div()
             .flex_none()
@@ -98,66 +94,75 @@ pub(super) fn desktop(
             .child(glyph)
     };
     let workspaces = || {
-        div().flex().gap(px(2.0)).items_center().children(
-            [
-                ("1", "Web", true, false),
-                ("2", "Code", false, false),
-                ("3", "Chat", false, true),
-            ]
-            .into_iter()
-            .filter(|&(_, _, _, empty)| !empty || !bar.hide_empty_workspaces)
-            .map(|(number, name, focused, empty)| {
-                let label = if !bar.show_labels {
-                    if empty { "·" } else { "" }.to_owned()
-                } else {
-                    match bar.workspace_label {
-                        WorkspaceLabel::Number => number.to_owned(),
-                        WorkspaceLabel::Name => name.to_owned(),
-                        WorkspaceLabel::Both => format!("{number} {name}"),
-                    }
-                };
-                let icons = if bar.show_app_icons && !empty {
-                    bar.max_icons.unwrap_or(3)
-                } else {
-                    0
-                };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(3.0))
-                    .px(px(3.0))
-                    .rounded(px(3.0))
-                    .border_1()
-                    .border_color(if focused {
-                        accent.color
-                    } else {
-                        kit::white(0.0)
-                    })
-                    .when(empty, |el| el.opacity(0.5))
-                    .child(label)
-                    .children(
-                        [("W", 0x287a96), ("E", 0x8054ad), ("T", 0x4c7555)]
-                            .into_iter()
-                            .take(icons)
-                            .map(|(glyph, bg)| icon(glyph, bg)),
-                    )
-            }),
-        )
-    };
-    let module = |module| match module {
-        BarModule::FocusedTitle => div()
+        div()
             .flex()
+            .gap(px(2.0))
             .items_center()
-            .min_w_0()
-            .gap(px(3.0))
-            .child(icon("W", 0x287a96))
-            .child(div().truncate().child("Browser")),
-        BarModule::Workspaces => workspaces(),
-        BarModule::Cpu => div().child("CPU 14%"),
-        BarModule::Ram => div().child("RAM 42%"),
-        BarModule::Battery => div().child("▣ 86%"),
-        BarModule::Clock => div().child(clock.clone()),
-        BarModule::Date => div().child(date.clone()),
+            .overflow_hidden()
+            .children(
+                [
+                    ("1", "Web", true, false),
+                    ("2", "Code", false, false),
+                    ("3", "Chat", false, true),
+                ]
+                .into_iter()
+                .filter(|&(_, _, _, empty)| !empty || !bar.hide_empty_workspaces)
+                .map(|(number, name, focused, empty)| {
+                    let label = if !bar.show_labels {
+                        if empty { "·" } else { "" }.to_owned()
+                    } else {
+                        match bar.workspace_label {
+                            WorkspaceLabel::Number => number.to_owned(),
+                            WorkspaceLabel::Name => name.to_owned(),
+                            WorkspaceLabel::Both => format!("{number} {name}"),
+                        }
+                    };
+                    let icons = if bar.show_app_icons && !empty {
+                        bar.max_icons.unwrap_or(3)
+                    } else {
+                        0
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.0))
+                        .px(px(3.0))
+                        .rounded(px(3.0))
+                        .border_1()
+                        .border_color(if focused {
+                            accent.color
+                        } else {
+                            kit::white(0.0)
+                        })
+                        .when(empty, |el| el.opacity(0.5))
+                        .child(label)
+                        .children(
+                            [("W", 0x287a96), ("E", 0x8054ad), ("T", 0x4c7555)]
+                                .into_iter()
+                                .take(icons)
+                                .map(|(glyph, bg)| icon(glyph, bg)),
+                        )
+                }),
+            )
+    };
+    let module = |module| {
+        (match module {
+            BarModule::FocusedTitle => div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(px(3.0))
+                .child(icon("W", 0x287a96))
+                .child(div().truncate().child("Browser")),
+            BarModule::Workspaces => workspaces(),
+            BarModule::Cpu => div().child("CPU 14%"),
+            BarModule::Ram => div().child("RAM 42%"),
+            BarModule::Battery => div().child("▣ 86%"),
+            BarModule::Clock => div().child(clock.clone()),
+            BarModule::Date => div().child(date.clone()),
+        })
+        .min_w_0()
+        .truncate()
     };
     let modules = bar.modules();
     let sample_bar = div()
@@ -166,36 +171,37 @@ pub(super) fn desktop(
         .justify_between()
         .gap(px(3.0))
         .p(px(3.0))
-        .min_h(px(bar.height as f32 * 0.68))
-        .text_size(px(bar.font_size as f32 * 0.73))
+        .h(px(row.height))
+        .overflow_hidden()
+        .items_center()
+        .text_size(px(row.font))
+        .line_height(px(row.font))
         .when(bar.blur, |el| el.bg(rgb(0x414067)))
-        .children(BarZone::ALL.map(|zone| {
-            let items = modules.zone(zone);
-            let group = div().flex().min_w_0().items_center();
-            let group = match zone {
-                BarZone::Left => group.flex_1(),
-                BarZone::Center => group,
-                BarZone::Right => group.flex_1().justify_end(),
-            };
-            group.when(!items.is_empty() || zone == BarZone::Left, |el| {
-                el.child(
+        .children(
+            BarZone::ALL
+                .into_iter()
+                .zip(row.weights)
+                .filter(|&(_, weight)| weight > 0.0)
+                .map(|(zone, weight)| {
                     div()
                         .flex()
-                        .flex_wrap()
+                        .flex_basis(px(0.0))
+                        .flex_grow(weight)
                         .min_w_0()
+                        .overflow_hidden()
                         .items_center()
-                        .gap(px(3.0))
-                        .px(px(4.0))
-                        .py(px(2.0))
+                        .gap(px(2.0))
+                        .px(px(2.0))
                         .rounded(px(bar.radius as f32 * 0.7))
                         .border_1()
                         .border_color(kit::white(0.08))
                         .bg(kit::hsla(kit::GLASS).opacity(bar.background_opacity))
-                        .when(zone == BarZone::Left, |el| el.child(kit::logo(icon_size)))
-                        .children(items.iter().copied().map(module)),
-                )
-            })
-        }));
+                        .when(zone == BarZone::Left, |el| {
+                            el.child(div().flex_none().child(kit::logo(icon_size)))
+                        })
+                        .children(modules.zone(zone).iter().copied().map(module))
+                }),
+        );
     div()
         .flex()
         .flex_col()
@@ -209,23 +215,23 @@ pub(super) fn desktop(
             linear_color_stop(kit::hsla(0x161b2c), 1.0),
         ))
         .when(bar.monitor_enabled(monitor), |el| el.child(sample_bar))
-        .child(div().h(px(134.0)).flex().flex_col().child(
-            if config.animations.enabled && config.animations.duration_ms > 0 {
-                let duration = Duration::from_secs_f64(
-                    f64::from(config.animations.duration_ms)
-                        / (1000.0 * f64::from(config.animations.speed)),
-                );
-                tiles
-                    .with_animation(
-                        ("layout-motion", replay),
-                        Animation::new(duration).with_easing(ease_out_quint()),
-                        |el, fraction| el.opacity(0.25 + 0.75 * fraction),
-                    )
-                    .into_any_element()
-            } else {
-                tiles.into_any_element()
-            },
-        ))
+        .child(
+            div()
+                .relative()
+                .h(px(134.0))
+                .flex()
+                .flex_col()
+                .child(tiles)
+                .children(splash.map(|progress| {
+                    div()
+                        .absolute()
+                        .top(px(12.0))
+                        .bottom(px(12.0))
+                        .left(px(28.0))
+                        .right(px(28.0))
+                        .child(super::motion::splash(accent.color, progress))
+                })),
+        )
         .child(
             div()
                 .px(px(8.0))

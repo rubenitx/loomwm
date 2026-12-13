@@ -39,6 +39,7 @@ fn held(key: VIRTUAL_KEY) -> bool {
 }
 
 struct Switcher {
+    motion: super::motion::Panel,
     monitor: MonitorId,
     monitor_bounds: Rect,
     hwnd: HWND,
@@ -65,7 +66,7 @@ impl Switcher {
             self.closing = true;
             self.pending.set(target);
             self.thumbnails.borrow_mut().clear();
-            window.remove_window();
+            self.motion.close(window);
         }
     }
 
@@ -247,6 +248,7 @@ impl Switcher {
 
 impl Render for Switcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visibility = self.motion.sample(window, cx);
         let available = f32::from(window.viewport_size().width).round() as i32;
         let cards =
             layout(available, self.ids.len(), self.selected).map_or_else(Vec::new, |strip| {
@@ -278,7 +280,7 @@ impl Render for Switcher {
             .collect();
         let hwnd = self.hwnd;
         let thumbnails = self.thumbnails.clone();
-        div()
+        let content = div()
             .id("window-switcher")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -297,6 +299,10 @@ impl Render for Switcher {
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
+                        if visibility < 1.0 {
+                            thumbnails.borrow_mut().clear();
+                            return;
+                        }
                         if thumbnails.borrow_mut().sync(
                             hwnd,
                             bounds,
@@ -311,7 +317,8 @@ impl Render for Switcher {
                 .top(px(0.0))
                 .left(px(0.0))
                 .size_full(),
-            )
+            );
+        super::motion::panel(window, visibility, content)
     }
 }
 
@@ -441,6 +448,7 @@ impl SwitcherHost {
                                     }
                                 });
                             Switcher {
+                                motion: Default::default(),
                                 monitor: monitor_id,
                                 monitor_bounds,
                                 hwnd,

@@ -139,11 +139,13 @@ fn run(options: Options, out: &mut impl Write) -> Result<(), Box<dyn std::error:
     if !options.dry_run && open_running_settings() {
         return Ok(());
     }
+    if !options.dry_run {
+        startup::init_log()?;
+    }
     let (config, path, notice) = startup::config(options.config, options.dry_run)?;
     if options.dry_run {
         return dry_run(config.layout, out);
     }
-    startup::init_log()?;
     let notice_free = notice.is_none();
     match notice {
         Some(notice) => {

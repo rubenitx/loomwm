@@ -379,6 +379,7 @@ fn run(
             }
             WM_TIMER if message.hwnd.is_invalid() && animation_timer.matches(message.wParam) => {
                 windows::animate_frame(Instant::now(), false);
+                events::ring_frame();
                 state.sync_border();
             }
             WM_TIMER if message.hwnd.is_invalid() && state.quake_timer_matches(message.wParam) => {
@@ -416,7 +417,7 @@ impl AnimationTimer {
     }
 
     fn sync(&mut self) {
-        if events::ending_session() || !windows::animations_active() {
+        if events::ending_session() || !(windows::animations_active() || events::ring_pending()) {
             self.stop();
         } else if self.0.is_none() {
             // SAFETY: this WM thread owns the queue. With no callback, ticks arrive as WM_TIMER.
@@ -424,6 +425,7 @@ impl AnimationTimer {
             if id == 0 {
                 log::warn!("could not start the animation timer; placing windows immediately");
                 windows::animate_frame(Instant::now(), true);
+                events::ring_frame();
             } else {
                 self.0 = Some(id);
             }

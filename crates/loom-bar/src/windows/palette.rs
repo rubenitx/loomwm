@@ -23,6 +23,7 @@ const VISIBLE_ROWS: usize = 9;
 const ROW_HEIGHT: f32 = 34.0;
 
 struct Palette {
+    motion: super::motion::Panel,
     focus: FocusHandle,
     _activation: Subscription,
     opened: Instant,
@@ -53,12 +54,13 @@ impl Palette {
             if window.is_window_active() {
                 this.activated = true;
             } else if this.activated {
-                window.remove_window();
+                this.motion.close(window);
             }
         });
         let rows = rows(model, &model.bindings);
         let matches = ranked(&rows, "");
         Self {
+            motion: Default::default(),
             focus,
             _activation: activation,
             opened: Instant::now(),
@@ -107,7 +109,7 @@ impl Palette {
                     self.choose(row, window);
                 }
             }
-            "escape" => window.remove_window(),
+            "escape" => self.motion.close(window),
             "a" if key.modifiers.control && !key.modifiers.alt => {
                 self.selection = 0..self.query.encode_utf16().count();
                 window.notify_text_selection_changed(&self.focus);
@@ -134,11 +136,11 @@ impl Palette {
         window.prevent_default();
     }
 
-    fn choose(&self, index: usize, window: &mut Window) {
+    fn choose(&mut self, index: usize, window: &mut Window) {
         let action = self.rows[index].action.clone();
         // A toggle from the palette itself closes it through the same handshake as the hotkey.
         if action != BarAction::Run(Command::TogglePalette) {
-            window.remove_window();
+            self.motion.close(window);
         }
         let _ = self.actions.send(action);
     }
@@ -269,6 +271,7 @@ impl EntityInputHandler for Palette {
 
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visibility = self.motion.sample(window, cx);
         let focus = self.focus.clone();
         let entity = cx.entity();
         let muted = rgb(0x8996ad);
@@ -282,7 +285,7 @@ impl Render for Palette {
         } else {
             &self.query
         };
-        div()
+        let content = div()
             .size_full()
             .flex()
             .flex_col()
@@ -399,7 +402,8 @@ impl Render for Palette {
                                     .child(row.detail.clone()),
                             )
                     }),
-            )
+            );
+        super::motion::panel(window, visibility, content)
     }
 }
 
@@ -432,7 +436,11 @@ impl PaletteHost {
         self.requests = model.palette_requests;
         if let Some(open) = self.handle {
             let result = open.update(cx, |palette, window, cx| {
-                if toggle || (!palette.activated && palette.opened.elapsed().as_secs() >= 1) {
+                if toggle {
+                    palette.motion.close(window);
+                    return false;
+                }
+                if !palette.activated && palette.opened.elapsed().as_secs() >= 1 {
                     window.remove_window();
                     return true;
                 }

@@ -31,10 +31,19 @@ use windows::{
 use super::{monitors, windows as managed};
 
 #[derive(Default)]
-pub(super) struct Border(Option<Ring>);
+pub(super) struct Border(Option<Ring>, super::events::RingHook);
 
 impl Border {
     pub fn sync(&mut self, target: Option<(WindowId, u32, i32)>) {
+        self.place(target);
+        self.1.track(
+            self.0
+                .as_ref()
+                .and_then(|ring| ring.shown.map(|shown| shown.0)),
+        );
+    }
+
+    fn place(&mut self, target: Option<(WindowId, u32, i32)>) {
         let geometry = target.and_then(|(id, color, width)| {
             let hwnd = managed::hwnd(id);
             let mut frame = RECT::default();

@@ -33,6 +33,7 @@ const PREVIEW_PAD: i32 = 8;
 const FOOTER: i32 = 30;
 
 struct Overview {
+    motion: super::motion::Panel,
     monitor: MonitorId,
     monitor_bounds: Rect,
     hwnd: Option<HWND>,
@@ -102,7 +103,7 @@ impl Overview {
         self.closing = true;
         self.thumbnails.borrow_mut().clear();
         self.pending_focus.set(target);
-        window.remove_window();
+        self.motion.close(window);
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -353,6 +354,7 @@ impl EntityInputHandler for Overview {
 
 impl Render for Overview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visibility = self.motion.sample(window, cx);
         let size = window.viewport_size();
         let viewport = [
             f32::from(size.width) as i32,
@@ -401,7 +403,7 @@ impl Render for Overview {
         let (focus, entity) = (self.focus.clone(), cx.entity());
         let (hwnd, thumbnails) = (self.hwnd, Rc::clone(&self.thumbnails));
         let muted = rgb(0xa6b1c6);
-        div()
+        let content = div()
             .id("overview")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -508,6 +510,10 @@ impl Render for Overview {
                         canvas(
                             |_, _, _| {},
                             move |bounds, _, window, _| {
+                                if visibility < 1.0 {
+                                    thumbnails.borrow_mut().clear();
+                                    return;
+                                }
                                 if let Some(hwnd) = hwnd
                                     && thumbnails.borrow_mut().sync(
                                         hwnd,
@@ -525,7 +531,8 @@ impl Render for Overview {
                         .left(px(0.0))
                         .size_full(),
                     ),
-            )
+            );
+        super::motion::panel(window, visibility, content)
     }
 }
 
@@ -653,6 +660,7 @@ impl OverviewHost {
                                     }
                                 });
                             Overview {
+                                motion: Default::default(),
                                 monitor: id,
                                 monitor_bounds: rect,
                                 hwnd,

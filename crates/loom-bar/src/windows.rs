@@ -3,6 +3,7 @@ mod clock;
 mod edit;
 mod icons;
 mod kit;
+mod motion;
 mod native;
 mod overview;
 mod palette;
@@ -12,6 +13,7 @@ mod stats;
 mod switcher;
 mod thumbnails;
 mod welcome;
+mod workspace_motion;
 
 use std::{
     cell::RefCell,
@@ -34,6 +36,7 @@ use gpui::{
 use loom_config::{BarModule, BarZone};
 use loom_core::{Command, MonitorId, bar::top_bar_rect};
 use windows::Win32::Foundation::HWND;
+use workspace_motion::WorkspaceMotion;
 
 use crate::{
     BarAction, BarConfig, BarModel, UiOptions,
@@ -44,6 +47,7 @@ use crate::{
 use clock::local_time;
 use edit::{EditSink, Target};
 use icons::Icons;
+use motion::{Flight, UiMotion};
 use native::{PerMonitorDpi, logical_window_bounds, monitor_dpi, nonactivating_window};
 use stats::{Sampler, Stats};
 use windows::Win32::Graphics::Gdi::HMONITOR;
@@ -65,6 +69,7 @@ struct Bar {
     config: BarConfig,
     model: Rc<BarModel>,
     readouts: Readouts,
+    workspace_motion: WorkspaceMotion,
     actions: Sender<BarAction>,
     icons: Rc<RefCell<Icons>>,
 }
@@ -84,8 +89,8 @@ impl Bar {
             .bg(Hsla::from(rgb(0x0f1117)).opacity(self.config.background_opacity.clamp(0.0, 1.0)))
     }
 
-    fn image(&self, icon: &Icon<'_>, cx: &mut App) -> AnyElement {
-        let size = dp(self.config.style.icon_size as f32);
+    fn image(&self, icon: &Icon<'_>, scale: f32, cx: &mut App) -> AnyElement {
+        let size = dp(self.config.style.icon_size as f32 * scale);
         let image = icon
             .meta
             .and_then(|meta| self.icons.borrow_mut().get(&meta.process_path, cx));
@@ -108,13 +113,17 @@ impl Bar {
         &self,
         chip: Chip<'_>,
         accent: Hsla,
+        transition: Option<(Option<&Chip<'_>>, f32)>,
         cx: &mut App,
     ) -> impl IntoElement + use<> {
         let action = BarAction::SwitchWorkspace(chip.name.to_owned());
         let actions = self.actions.clone();
         let name_text = chip.name_text;
+        let slot_width = (self.config.style.icon_size as f32 + 6.0).max(24.0);
+        let current_icons = &chip.icons;
         div()
             .id(gpui::SharedString::from(chip.name.to_owned()))
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -125,15 +134,10 @@ impl Bar {
             .px(dp(4.0))
             .rounded(dp(4.0))
             .border_1()
-            .border_color(if chip.focused {
-                accent
-            } else {
-                accent.opacity(0.0)
-            })
+            .border_color(accent.opacity(0.0))
             .when(chip.empty && !chip.focused, |el| {
                 el.text_color(rgb(0x8996ad))
             })
-            .when(chip.focused, |el| el.bg(accent.opacity(0.10)))
             .cursor_pointer()
             .hover(|style| {
                 style.bg(if chip.focused {
@@ -171,13 +175,22 @@ impl Bar {
             .children(chip.icons.iter().map(|icon| {
                 let action = BarAction::FocusWindow(icon.id);
                 let actions = self.actions.clone();
+                let visibility = transition.map_or(1.0, |(old, progress)| {
+                    if old.is_some_and(|entry| entry.icons.iter().any(|entry| entry.id == icon.id))
+                    {
+                        1.0
+                    } else {
+                        progress
+                    }
+                });
                 div()
                     .id(("window", icon.id.0 as usize))
+                    .opacity(visibility)
                     .relative()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .w(dp((self.config.style.icon_size as f32 + 6.0).max(24.0)))
+                    .w(dp(slot_width))
                     .h_full()
                     .justify_center()
                     .rounded(dp(4.0))
@@ -187,7 +200,7 @@ impl Bar {
                         cx.stop_propagation();
                         let _ = actions.send(action.clone());
                     })
-                    .child(self.image(icon, cx))
+                    .child(self.image(icon, 0.8 + visibility * 0.2, cx))
                     .when(icon.focused, |el| {
                         el.child(
                             div()
@@ -201,6 +214,55 @@ impl Bar {
                         )
                     })
             }))
+            .children(
+                transition
+                    .into_iter()
+                    .flat_map(|(old, progress)| {
+                        old.into_iter()
+                            .flat_map(|old| &old.icons)
+                            .filter_map(move |icon| {
+                                (!current_icons.iter().any(|current| current.id == icon.id))
+                                    .then_some((icon, 1.0 - progress))
+                            })
+                    })
+                    .map(|(icon, visibility)| {
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .overflow_hidden()
+                            .w(dp(slot_width * visibility))
+                            .h_full()
+                            .opacity(visibility)
+                            .child(self.image(icon, 0.8 + visibility * 0.2, cx))
+                    }),
+            )
+            .when(chip.focused, |el| {
+                let painted = Rc::clone(&self.workspace_motion.painted);
+                let from = self.workspace_motion.highlight();
+                el.child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let bounds = from.map_or(bounds, |(from, progress)| {
+                                workspace_motion::interpolate(from, bounds, progress)
+                            });
+                            painted.set(Some(bounds));
+                            window.paint_quad(gpui::quad(
+                                bounds,
+                                px(4.0),
+                                accent.opacity(0.10),
+                                px(1.0),
+                                accent,
+                                gpui::BorderStyle::default(),
+                            ));
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
     }
 
     fn module(&self, module: BarModule, accent: Hsla, cx: &mut App) -> Option<AnyElement> {
@@ -216,7 +278,7 @@ impl Bar {
                     .items_center()
                     .min_w_0()
                     .gap(dp(6.0))
-                    .child(self.image(&app, cx))
+                    .child(self.image(&app, 1.0, cx))
                     .child(
                         div()
                             .truncate()
@@ -225,10 +287,14 @@ impl Bar {
                     .into_any_element()
             }
             Workspaces => {
-                let chips = chips(&self.model, self.monitor, &self.config);
-                if chips.is_empty() {
+                let visible = chips(&self.model, self.monitor, &self.config);
+                if visible.is_empty() {
                     return None;
                 }
+                let previous = self
+                    .workspace_motion
+                    .icons()
+                    .map(|(model, progress)| (chips(model, self.monitor, &self.config), progress));
                 div()
                     .id("workspaces")
                     .flex()
@@ -237,11 +303,12 @@ impl Bar {
                     .gap(dp(2.0))
                     .py(dp(1.0))
                     .overflow_x_scroll()
-                    .children(
-                        chips
-                            .into_iter()
-                            .map(|chip| self.workspace_chip(chip, accent, cx)),
-                    )
+                    .children(visible.into_iter().map(|chip| {
+                        let transition = previous.as_ref().map(|(before, progress)| {
+                            (before.iter().find(|old| old.name == chip.name), *progress)
+                        });
+                        self.workspace_chip(chip, accent, transition, cx)
+                    }))
                     .into_any_element()
             }
             Cpu => stat_readout(label("CPU"), stats.cpu).into_any_element(),
@@ -277,6 +344,10 @@ impl Bar {
         {
             if self.config.style.blur != config.style.blur {
                 window.set_background_appearance(bar_background(config.style.blur));
+            }
+            if !Rc::ptr_eq(&self.model, &model) {
+                self.workspace_motion
+                    .update(self.monitor, &self.model, &model, config);
             }
             self.model = model;
             self.readouts = readouts.clone();
@@ -335,6 +406,7 @@ fn stat_readout(glyph: Div, percent: Option<u8>) -> Div {
 
 impl Render for Bar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.workspace_motion.advance(window);
         // Keep compact heights from clipping the icons and text.
         let height = self.config.height.max(1) as f32;
         window.set_rem_size(px((16.0 * height / 32.0).min(16.0)));
@@ -357,6 +429,23 @@ impl Render for Bar {
             .into_any_element();
         let modules = self.config.modules();
         let mut logo = Some(logo);
+        let motion = cx.global::<UiMotion>();
+        let (visibility, y) = if let Some(quit) = motion.quit {
+            let progress = quit.progress();
+            if progress < 1.0 {
+                window.request_animation_frame();
+            }
+            (1.0 - crate::ui::motion::ease(progress), -3.0 * progress)
+        } else if let Some(launch) = motion.launch {
+            let progress = launch.progress();
+            if progress < 1.0 {
+                window.request_animation_frame();
+            }
+            let visibility = crate::ui::motion::ease((progress - 0.63) / 0.37);
+            (visibility, -6.0 * (1.0 - visibility))
+        } else {
+            (1.0, 0.0)
+        };
         let zones = BarZone::ALL.map(|zone| {
             let content: Vec<_> = (if zone == BarZone::Left {
                 logo.take()
@@ -392,6 +481,9 @@ impl Render for Bar {
             .text_size(dp(self.config.style.font_size as f32))
             .line_height(dp(self.config.style.font_size as f32 + 4.0))
             .text_color(rgb(0xe5eaf4))
+            .relative()
+            .top(px(y))
+            .opacity(visibility)
             .children(zones)
     }
 }
@@ -504,6 +596,7 @@ impl Bars {
                                     config,
                                     model,
                                     readouts,
+                                    workspace_motion: WorkspaceMotion::default(),
                                     actions,
                                     icons,
                                 })
@@ -593,6 +686,7 @@ pub(super) fn run(
                 std::future::ready(())
             })
             .detach();
+            cx.set_global(UiMotion::default());
             let timer = cx.background_executor().clone();
             cx.spawn(async move |cx| {
                 let mut model = None;
@@ -622,6 +716,7 @@ pub(super) fn run(
                 let mut capturing = false;
                 let mut overlay_visible = false;
                 let mut next_model = None;
+                let mut launch_pending = true;
                 let mut config = config;
                 let mut modules = config.modules();
                 loop {
@@ -647,6 +742,16 @@ pub(super) fn run(
                         }
                     }
                     if let Some(model) = &model {
+                        if changed {
+                            cx.update(|cx| {
+                                cx.global_mut::<UiMotion>().config =
+                                    model.config.animations.clone();
+                            });
+                            if std::mem::take(&mut launch_pending) && native::interactive_desktop()
+                            {
+                                motion::launch(cx, model, config.accent).await;
+                            }
+                        }
                         welcome.sync(cx, model, activate_window).await;
                         settings.sync(cx, model, activate_window).await;
                         let capture = welcome.capture.get() || settings.capture.get();
@@ -775,6 +880,24 @@ pub(super) fn run(
                         Ok(update) => next_model = update,
                         Err(_) => break,
                     }
+                }
+                let exit = cx.update(|cx| {
+                    let duration = motion::timing(&cx.global::<UiMotion>().config, 250);
+                    if !duration.is_zero() && !cx.windows().is_empty() {
+                        cx.global_mut::<UiMotion>().quit = Some(Flight {
+                            start: Instant::now(),
+                            duration,
+                        });
+                        for handle in cx.windows() {
+                            let _ = handle.update(cx, |_, window, _| window.refresh());
+                        }
+                        duration
+                    } else {
+                        Duration::ZERO
+                    }
+                });
+                if !exit.is_zero() {
+                    timer.timer(exit).await;
                 }
                 bars.close(cx);
                 cx.update(|cx| {

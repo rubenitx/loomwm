@@ -2,7 +2,7 @@
 
 mod customization;
 
-use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, sync::mpsc::Sender};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, sync::mpsc::Sender, time::Instant};
 
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Context, DisplayId, FocusHandle, FontWeight,
@@ -50,8 +50,10 @@ enum Field {
 }
 
 pub(super) struct SettingsView {
+    motion: super::motion::Panel,
     focus: FocusHandle,
     section: Section,
+    page_motion: Option<(Section, super::motion::Flight)>,
     /// The configuration as the user sees it: the daemon's copy plus edits not yet reloaded.
     config: Config,
     published: Arc<Config>,
@@ -74,7 +76,7 @@ pub(super) struct SettingsView {
     version: &'static str,
     monitors: Vec<String>,
     monitor: usize,
-    replay: usize,
+    replay: Option<super::motion::Flight>,
 }
 
 impl SettingsView {
@@ -90,8 +92,10 @@ impl SettingsView {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut view = Self {
+            motion: Default::default(),
             focus,
             section: Section::Appearance,
+            page_motion: None,
             config: (*published).clone(),
             published,
             draft: Draft::default(),
@@ -113,7 +117,7 @@ impl SettingsView {
             version: env!("CARGO_PKG_VERSION"),
             monitors: Vec::new(),
             monitor: 0,
-            replay: 0,
+            replay: None,
         };
         view.refresh_texts();
         view
@@ -175,14 +179,6 @@ impl SettingsView {
 
     /// Previews the edit at once and hands it to the window manager to write.
     fn edit(&mut self, edit: ConfigEdit) {
-        if matches!(
-            edit,
-            ConfigEdit::AnimationSpeed(_)
-                | ConfigEdit::AnimationsEnabled(_)
-                | ConfigEdit::LayoutDefault(_)
-        ) {
-            self.replay = self.replay.wrapping_add(1);
-        }
         self.config.apply_edit(&edit);
         if self
             .sink
@@ -318,7 +314,7 @@ impl SettingsView {
                 }
             }
         } else if key == "escape" {
-            window.remove_window();
+            self.motion.close(window);
         } else {
             return;
         }
@@ -351,7 +347,7 @@ impl SettingsView {
         }
     }
 
-    fn preview(&self, cx: &Context<Self>) -> Stateful<gpui::Div> {
+    fn preview(&self, splash: Option<f32>, cx: &Context<Self>) -> Stateful<gpui::Div> {
         let accent = self.accent();
         let draft_accent = (self.field == Some(Field::Accent))
             .then(|| loom_config::normalize_hex_rgb(&self.accent_text.text))
@@ -419,7 +415,7 @@ impl SettingsView {
                 self.monitor,
                 preview_accent,
                 border,
-                self.replay,
+                splash,
             ))
             .child(
                 div()
@@ -442,7 +438,11 @@ impl SettingsView {
                             self.config.animations.enabled,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.replay = this.replay.wrapping_add(1);
+                            let duration = super::motion::timing(&this.config.animations, 700);
+                            this.replay = (!duration.is_zero()).then(|| super::motion::Flight {
+                                start: Instant::now(),
+                                duration,
+                            });
                             cx.notify();
                         })),
                     ),
@@ -629,9 +629,9 @@ impl SettingsView {
         ))
     }
 
-    fn page(&self, cx: &Context<Self>) -> AnyElement {
+    fn page(&self, section: Section, cx: &Context<Self>) -> AnyElement {
         let accent = self.accent();
-        match self.section {
+        match section {
             Section::General => {
                 let path = self
                     .config_path
@@ -766,7 +766,12 @@ impl SettingsView {
                     .map(|(index, (layout, title, note))| {
                         choice(("layout", index), title, note, current == layout, accent)
                             .flex_1()
-                            .child(kit::layout_thumb(layout, current == layout, accent))
+                            .child(kit::layout_thumb(
+                                layout,
+                                current == layout,
+                                accent,
+                                super::motion::timing(&self.config.animations, 420),
+                            ))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.edit(ConfigEdit::LayoutDefault(layout));
                                 cx.notify();
@@ -1271,8 +1276,21 @@ impl SettingsView {
                             .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .hover(|style| style.bg(kit::white(0.05)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if this.section == section {
+                                    return;
+                                }
                                 this.set_field(None);
                                 this.set_recording(None);
+                                let duration = super::motion::timing(&this.config.animations, 160);
+                                this.page_motion = (!duration.is_zero()).then(|| {
+                                    (
+                                        this.section,
+                                        super::motion::Flight {
+                                            start: Instant::now(),
+                                            duration,
+                                        },
+                                    )
+                                });
                                 this.section = section;
                                 cx.notify();
                             }))
@@ -1295,9 +1313,9 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visibility = self.motion.sample(window, cx);
         let compact = f32::from(window.viewport_size().width) < 1000.0;
         let accent = self.accent();
-        let (title, lead) = self.section.heading();
         let header = div()
             .flex()
             .flex_none()
@@ -1331,26 +1349,72 @@ impl Render for SettingsView {
             .child(
                 button("close", "Close", ButtonKind::Ghost, accent, true)
                     .child(kit::keycap("Esc"))
-                    .on_click(|_, window, _| window.remove_window()),
+                    .on_click(cx.listener(|this, _, window, _| this.motion.close(window))),
             );
+        let slide = self.page_motion.and_then(|(old, flight)| {
+            let progress = flight.progress();
+            if progress < 1.0 {
+                window.request_animation_frame();
+                Some((old, crate::ui::motion::ease(progress)))
+            } else {
+                None
+            }
+        });
+        if slide.is_none() {
+            self.page_motion = None;
+        }
+        let page_contents = |section: Section| {
+            let (title, lead) = section.heading();
+            div()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .mb(px(22.0))
+                        .child(eyebrow(section.label(), accent))
+                        .child(heading(title, 34.0))
+                        .child(muted(lead)),
+                )
+                .child(self.page(section, cx))
+        };
+        let progress = slide.map_or(1.0, |(_, progress)| progress);
         let main = div()
-            .id("page")
+            .relative()
             .flex_1()
             .min_w_0()
-            .overflow_y_scroll()
-            .pr(px(6.0))
+            .overflow_hidden()
+            .children(slide.map(|(old, _)| {
+                div()
+                    .id("outgoing-page")
+                    .absolute()
+                    .inset_0()
+                    .left(px(-8.0 * progress))
+                    .overflow_hidden()
+                    .opacity(1.0 - progress)
+                    .child(page_contents(old))
+            }))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .mb(px(22.0))
-                    .child(eyebrow(self.section.label(), accent))
-                    .child(heading(title, 34.0))
-                    .child(muted(lead)),
-            )
-            .child(self.page(cx));
-        let preview = self.preview(cx);
+                    .id("page")
+                    .size_full()
+                    .relative()
+                    .left(px(8.0 * (1.0 - progress)))
+                    .opacity(progress)
+                    .overflow_y_scroll()
+                    .pr(px(6.0))
+                    .child(page_contents(self.section)),
+            );
+        let splash = self
+            .replay
+            .map(super::motion::Flight::progress)
+            .filter(|p| *p < 1.0);
+        if splash.is_some() && self.config.animations.enabled {
+            window.request_animation_frame();
+        } else {
+            self.replay = None;
+        }
+        let preview = self.preview(splash.filter(|_| self.replay.is_some()), cx);
         let panel = div().flex().flex_1().min_w_0().min_h_0().gap(px(16.0));
         let panel = if compact {
             panel.flex_col().child(preview).child(main)
@@ -1365,7 +1429,7 @@ impl Render for SettingsView {
             .p(px(18.0))
             .child(self.rail(cx))
             .child(panel);
-        div()
+        let content = div()
             .size_full()
             .id("settings")
             .track_focus(&self.focus)
@@ -1384,7 +1448,8 @@ impl Render for SettingsView {
                             .as_ref()
                             .map(|toast| kit::toast(&toast.text, toast.error)),
                     ),
-            ))
+            ));
+        super::motion::panel(window, visibility, content)
     }
 }
 

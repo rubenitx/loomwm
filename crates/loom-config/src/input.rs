@@ -250,6 +250,13 @@ impl MouseAction {
         }
     }
 
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if matches!(self, Self::Command(loom_core::Command::Exec(_))) {
+            return Err(Error("exec cannot be bound to a mouse button".into()));
+        }
+        Ok(())
+    }
+
     /// The field and value used by the TOML editor and MCP.
     pub fn field(&self) -> (&'static str, String) {
         match self {
@@ -327,12 +334,10 @@ impl InputConfig {
                     let parsed = command
                         .parse::<loom_core::Command>()
                         .map_err(|error| Error(error.to_string()))?;
-                    if matches!(parsed, loom_core::Command::Exec(_)) {
-                        return Err(Error("exec cannot be bound to a mouse button".into()));
-                    }
                     MouseAction::Command(parsed)
                 }
             };
+            action.validate()?;
             mouse_buttons.insert(button, action);
         }
         Ok(Self {

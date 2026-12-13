@@ -178,13 +178,15 @@ impl Config {
                     self.input.remap.retain(|remap| remap.from != from);
                 }
             }
-            SetMouseButton(button, action) => {
-                if let Some(action) = action {
+            SetMouseButton(button, action) => match action {
+                Some(action) if action.validate().is_ok() => {
                     self.input.mouse_buttons.insert(*button, action.clone());
-                } else {
+                }
+                None => {
                     self.input.mouse_buttons.remove(button);
                 }
-            }
+                Some(_) => {}
+            },
             TaskbarStyle(style) => self.taskbar.style = *style,
             TaskbarColor(color) => self.taskbar.color = color.trim().to_owned(),
             TaskbarHide(on) => self.taskbar.hide = *on,
@@ -276,11 +278,13 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
         |name| name.to_string_lossy().into_owned(),
     );
     let temporary: PathBuf = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&temporary)?;
     let result = (|| {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all());
         drop(file);
+        written?;
         if let Some(permissions) = permissions {
             fs::set_permissions(&temporary, permissions)?;
         }
@@ -420,6 +424,7 @@ fn apply(doc: &mut DocumentMut, edit: &ConfigEdit) -> Result<(), Error> {
         SetMouseButton(button, action) => {
             let buttons = table(table(root, "input")?, "mouse_buttons")?;
             if let Some(action) = action {
+                action.validate()?;
                 let (field, text) = action.field();
                 let mut value = InlineTable::new();
                 value.insert(field, text.into());

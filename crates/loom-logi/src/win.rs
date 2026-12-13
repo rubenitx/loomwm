@@ -175,12 +175,20 @@ impl Agent for WindowsAgent {
 
     fn start(&self) -> Result<(), Error> {
         if self.running_agent(PROCESS_ACCESS_RIGHTS(0))?.is_none() {
+            use std::os::windows::process::CommandExt;
             let mut child = Command::new(&self.agent)
                 .current_dir(
                     self.agent
                         .parent()
                         .expect("canonical executable has a parent"),
                 )
+                // The agent is long-lived and logs to stdout: never let it inherit our
+                // handles, or it writes into an MCP stdio stream and keeps the pipe open.
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                // Detached and in its own group, so it outlives loomc and ignores its Ctrl+C.
+                .creation_flags(0x0000_0008 | 0x0000_0200)
                 .spawn()?;
             use std::os::windows::io::AsRawHandle;
             // SAFETY: the child owns the process handle for the duration of this bounded wait.

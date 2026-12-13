@@ -35,7 +35,7 @@ use super::super::{
     animation::Motion,
     decisions::{
         WindowFacts, centered_float, contains_center, entering_float_rect, fit_on_screen,
-        manageable, parking_position, restoration_move,
+        manageable, parking_position, restoration_move, still_parked,
     },
 };
 use super::{monitors, os_error};
@@ -91,7 +91,7 @@ thread_local! {
     static ORIGINALS: RefCell<HashMap<WindowId, Tracked>> = RefCell::default();
 }
 
-/// Set once every managed window has had its restoration submitted to Windows.
+/// Set once restoration and the bounded check for parked windows have run.
 pub(super) static RESTORED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -99,15 +99,20 @@ pub(super) fn restore_all() {
     let started = Instant::now();
     let originals = ORIGINALS.with(|entries| std::mem::take(&mut *entries.borrow_mut()));
     let total = originals.len();
+    let screen = monitors::screen();
+    let mut pending = Vec::new();
     for (id, original) in originals {
         let started = Instant::now();
-        restore(id, original, true);
+        if let Some(movement) = restore(id, original, Some(screen)) {
+            pending.push(movement);
+        }
         log::debug!(
             "shutdown: restore HWND {} took {} ms",
             id.0,
             started.elapsed().as_millis()
         );
     }
+    verify_restoration(screen, pending);
     log::info!(
         "shutdown: managed window restoration {} ms ({total} tracked)",
         started.elapsed().as_millis()
@@ -138,14 +143,83 @@ pub(super) fn release(id: WindowId, restore_window: bool) {
     if let Some(original) = original
         && restore_window
     {
-        restore(id, original, false);
+        restore(id, original, None);
     }
 }
 
-fn restore(id: WindowId, tracked: Tracked, shutdown: bool) {
+struct RestoreMove {
+    id: WindowId,
+    pid: u32,
+    order: Option<HWND>,
+    target: Rect,
+    flags: SET_WINDOW_POS_FLAGS,
+}
+
+impl RestoreMove {
+    fn submit(&self) {
+        if let Err(error) =
+            set_window_rect_with_order(hwnd(self.id), self.order, self.target, self.flags)
+        {
+            log::warn!("could not restore managed HWND {}: {error}", self.id.0);
+        }
+    }
+}
+
+fn verify_restoration(screen: Rect, mut pending: Vec<RestoreMove>) {
+    if pending.is_empty() {
+        return;
+    }
+    // One shared budget, not one sleep or timeout per HWND. Recheck ownership before
+    // retrying so a window closed during shutdown does not count as a failed restore.
+    let started = Instant::now();
+    let retry_at = started + Duration::from_millis(50);
+    let deadline = started + Duration::from_millis(120);
+    let mut retried = false;
+    loop {
+        pending.retain(|movement| {
+            let window = hwnd(movement.id);
+            window_process::owner(window) == Some(movement.pid)
+                && window_rect(window).is_none_or(|actual| still_parked(screen, actual))
+        });
+        let now = Instant::now();
+        if pending.is_empty() || now >= deadline {
+            break;
+        }
+        if !retried && now >= retry_at {
+            for movement in &pending {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                if window_process::owner(hwnd(movement.id)) == Some(movement.pid) {
+                    movement.submit();
+                }
+            }
+            retried = true;
+        }
+        std::thread::sleep(
+            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+    log::info!(
+        "shutdown: parked window verification {} ms ({} unverified)",
+        started.elapsed().as_millis(),
+        pending.len()
+    );
+    for movement in pending {
+        let title = window_title(hwnd(movement.id));
+        let exe = super::app_name(&process_path(movement.pid));
+        log::warn!(
+            "shutdown: window may still be parked: {exe} {title:?} (HWND {})",
+            movement.id.0
+        );
+    }
+}
+
+fn restore(id: WindowId, tracked: Tracked, shutdown_screen: Option<Rect>) -> Option<RestoreMove> {
+    let shutdown = shutdown_screen.is_some();
     let window = hwnd(id);
     if window_process::owner(window) != Some(tracked.original.pid) {
-        return;
+        return None;
     }
     border(id, DEFAULT_BORDER);
     if tracked.raised && !shutdown {
@@ -153,7 +227,7 @@ fn restore(id: WindowId, tracked: Tracked, shutdown: bool) {
     }
     let iconic = minimized(id);
     if iconic && !shutdown {
-        return;
+        return None;
     }
     // SAFETY: These calls operate on the checked HWND and borrow no Windows memory.
     let reopening =
@@ -175,7 +249,7 @@ fn restore(id: WindowId, tracked: Tracked, shutdown: bool) {
     let target = restoration_move(actual, preferred, area, reopening && shutdown);
     let order = (shutdown && tracked.raised).then_some(HWND_NOTOPMOST);
     if target.is_none() && order.is_none() {
-        return;
+        return None;
     }
     let mut flags = SWP_NOACTIVATE;
     if order.is_none() {
@@ -189,11 +263,19 @@ fn restore(id: WindowId, tracked: Tracked, shutdown: bool) {
         // removal of loomwm's topmost status together so they cannot race each other.
         flags |= SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING;
     }
-    if let Err(error) =
-        set_window_rect_with_order(window, order, target.unwrap_or(preferred), flags)
-    {
-        log::warn!("could not restore managed HWND {}: {error}", id.0);
-    }
+    let movement = RestoreMove {
+        id,
+        pid: tracked.original.pid,
+        order,
+        target: target.unwrap_or(preferred),
+        flags,
+    };
+    movement.submit();
+    let verify = !reopening
+        && shutdown_screen
+            .zip(actual)
+            .is_some_and(|(screen, actual)| still_parked(screen, actual));
+    verify.then_some(movement)
 }
 
 pub(super) fn all() -> Result<Vec<WindowId>> {
@@ -237,9 +319,7 @@ pub(super) fn inspect(id: WindowId) -> Option<Candidate> {
         let mut class = [0; 256];
         let class_len = GetClassNameW(window, &mut class).max(0) as usize;
         let class = String::from_utf16_lossy(&class[..class_len]);
-        let mut title = vec![0; GetWindowTextLengthW(window).max(0) as usize + 1];
-        let title_len = GetWindowTextW(window, &mut title).max(0) as usize;
-        let title = String::from_utf16_lossy(&title[..title_len]);
+        let title = window_title(window);
         let facts = WindowFacts {
             visible: IsWindowVisible(window).as_bool(),
             cloaked: cloaked != 0,
@@ -266,6 +346,15 @@ pub(super) fn inspect(id: WindowId) -> Option<Candidate> {
             },
             class,
         })
+    }
+}
+
+fn window_title(window: HWND) -> String {
+    // SAFETY: These calls query a caption and write into the allocated UTF-16 buffer.
+    unsafe {
+        let mut title = vec![0; GetWindowTextLengthW(window).max(0) as usize + 1];
+        let len = GetWindowTextW(window, &mut title).max(0) as usize;
+        String::from_utf16_lossy(&title[..len])
     }
 }
 

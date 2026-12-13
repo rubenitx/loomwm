@@ -316,6 +316,10 @@ pub(super) fn parking_position(screen: Rect) -> (i32, i32) {
     )
 }
 
+pub(super) fn still_parked(screen: Rect, actual: Rect) -> bool {
+    actual.x >= screen.right()
+}
+
 pub(super) fn border_color(rgb: &str) -> Option<u32> {
     let hex = rgb.strip_prefix('#')?;
     if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -346,6 +350,17 @@ pub(super) fn fit_on_screen(rect: Rect, area: Rect) -> Rect {
         w,
         h,
     )
+}
+
+#[test]
+fn a_window_remains_parked_until_it_leaves_looms_parking_area() {
+    let screen = Rect::new(-1920, -900, 3840, 1980);
+    let (x, y) = parking_position(screen);
+    assert!(still_parked(screen, Rect::new(x, y, 800, 600)));
+    assert!(!still_parked(
+        screen,
+        Rect::new(screen.right() - 1, y, 800, 600)
+    ));
 }
 
 #[cfg(test)]

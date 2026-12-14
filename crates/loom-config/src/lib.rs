@@ -20,7 +20,8 @@ pub use appearance::{BarModule, BarModules, BarZone, ClockFormat, DateFormat, Wo
 pub use editor::{BarToggle, ConfigEdit, ConfigEditor, bound_command};
 pub use hotkey::{Hotkey, Key, Modifiers, ParseHotkeyError};
 pub use input::{
-    DUAL_ROLE_HOLD_MS, DoubleTapBinding, DoubleTapModifier, InputConfig, Remap, RemapKey,
+    DUAL_ROLE_HOLD_MS, DoubleTapBinding, DoubleTapModifier, InputConfig, MouseAction, MouseButton,
+    Remap, RemapKey,
 };
 pub use taskbar::{TaskbarConfig, TaskbarStyle};
 
@@ -93,6 +94,14 @@ impl Config {
                 matched.workspace = matched.workspace.or(rule.workspace.as_deref());
                 matched.width = matched.width.or(rule.width);
             }
+        }
+        // Built-in launcher exclusions apply last, so a user rule can still override them.
+        if matched.ignore.is_none()
+            && default_rules()
+                .iter()
+                .any(|rule| contains(&process_path, &rule.match_process))
+        {
+            matched.ignore = Some(true);
         }
         matched
     }
@@ -214,6 +223,15 @@ impl FromStr for Config {
             rules: raw.rules,
         })
     }
+}
+
+fn default_rules() -> &'static [Rule] {
+    static DEFAULT_RULES: std::sync::OnceLock<Vec<Rule>> = std::sync::OnceLock::new();
+    DEFAULT_RULES.get_or_init(|| {
+        toml::from_str::<RawConfig>(DEFAULT_TOML)
+            .expect("embedded default.toml is valid")
+            .rules
+    })
 }
 
 fn default_workspaces() -> Vec<WorkspaceConfig> {

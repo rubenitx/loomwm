@@ -41,6 +41,8 @@ pub mod daemon;
 #[cfg(windows)]
 pub use activity::clock as activity_clock;
 pub mod protocol;
+#[cfg(any(windows, test))]
+pub mod raw_input;
 
 #[cfg(windows)]
 mod imp;
@@ -55,7 +57,7 @@ pub use imp::{apply, primary_work_area, tileable_windows};
 pub fn activate_own_window(id: WindowId) -> bool {
     use windows::Win32::{
         Foundation::HWND,
-        UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindow},
+        UI::WindowsAndMessaging::{IsIconic, SW_SHOWNOACTIVATE, ShowWindow},
     };
 
     let window = HWND(id.0 as usize as _);
@@ -65,10 +67,10 @@ pub fn activate_own_window(id: WindowId) -> bool {
     // SAFETY: The HWND belongs to this process; call outside any UI update borrow.
     unsafe {
         if IsIconic(window).as_bool() {
-            let _ = ShowWindow(window, SW_RESTORE);
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
         }
     }
-    daemon::platform::focus::activate(window)
+    daemon::platform::focus::activate(window, "own window", None)
 }
 
 #[cfg(not(windows))]

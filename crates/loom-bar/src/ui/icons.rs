@@ -18,6 +18,7 @@ fn section_icon(section: Section) -> (&'static str, &'static [u8]) {
         Section::Layout => icon!("layout"),
         Section::Bar => icon!("bar"),
         Section::Input => icon!("input"),
+        Section::Assistant => icon!("assistant"),
         Section::Taskbar => icon!("taskbar"),
         Section::Insights => icon!("insights"),
         Section::Rules => icon!("rules"),

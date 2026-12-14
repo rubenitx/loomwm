@@ -77,6 +77,50 @@ fn ring_motion_only_wakes_once_per_frame_and_discards_old_targets() {
     assert!(!motion.claim_wake(b));
 }
 
+#[derive(Default)]
+pub(super) struct ForegroundGuard {
+    current: Option<(WindowId, u32, bool)>,
+    last_external: Option<u32>,
+}
+
+impl ForegroundGuard {
+    #[cfg(windows)]
+    pub const fn new() -> Self {
+        Self {
+            current: None,
+            last_external: None,
+        }
+    }
+
+    pub fn record(&mut self, id: WindowId, tick: u32, managed: bool) {
+        self.current = Some((id, tick, managed));
+        if !managed && id.0 != 0 {
+            self.last_external = Some(tick);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn observe(&mut self, id: WindowId, tick: u32, managed: bool) {
+        if self.current.is_none_or(|(current, _, _)| current != id) {
+            self.record(id, tick, managed);
+        }
+    }
+
+    pub fn blocked(&self, now: u32, scheduled: Option<u32>) -> Option<&'static str> {
+        if self.current.is_some_and(|(id, tick, managed)| {
+            id.0 != 0 && !managed && now.wrapping_sub(tick) < 1_500
+        }) {
+            return Some("recent unmanaged foreground");
+        }
+        if let (Some(scheduled), Some(external)) = (scheduled, self.last_external)
+            && now.wrapping_sub(external) <= now.wrapping_sub(scheduled)
+        {
+            return Some("unmanaged foreground changed after focus was scheduled");
+        }
+        None
+    }
+}
+
 const FOCUS_ECHO_MS: u32 = 1_000;
 
 #[derive(Default)]
@@ -207,6 +251,7 @@ pub(super) struct WindowFacts<'a> {
     pub tool: bool,
     pub no_activate: bool,
     pub resizable: bool,
+    pub captionless_popup: bool,
     pub own_process: bool,
     pub class: &'a str,
     pub title: &'a str,
@@ -219,6 +264,7 @@ pub(super) fn manageable(facts: &WindowFacts<'_>) -> bool {
         && !facts.tool
         && !facts.no_activate
         && facts.resizable
+        && !facts.captionless_popup
         && !facts.own_process
         && !facts.title.trim().is_empty()
         && ![
@@ -503,10 +549,35 @@ mod tests {
             tool: false,
             no_activate: false,
             resizable: true,
+            captionless_popup: false,
             own_process: false,
             class: "Editor",
             title: "Document",
         }
+    }
+
+    #[test]
+    fn a_resizable_captionless_popup_is_not_manageable() {
+        let popup = WindowFacts {
+            captionless_popup: true,
+            ..candidate()
+        };
+        assert!(popup.captionless_popup);
+        assert!(!manageable(&popup));
+        assert!(manageable(&candidate()));
+    }
+
+    #[test]
+    fn recent_unmanaged_foreground_blocks_activation_and_invalidates_delayed_focus() {
+        let mut foreground = ForegroundGuard::default();
+        foreground.record(WindowId(9), u32::MAX - 99, false);
+        assert!(foreground.blocked(1_399, None).is_some());
+        assert_eq!(foreground.blocked(1_400, None), None);
+        assert!(foreground.blocked(2_000, Some(u32::MAX - 200)).is_some());
+        assert_eq!(foreground.blocked(2_000, Some(1_500)), None);
+        foreground.record(WindowId(1), 2_000, true);
+        assert_eq!(foreground.blocked(2_001, None), None);
+        assert!(foreground.blocked(2_001, Some(u32::MAX - 200)).is_some());
     }
 
     #[test]

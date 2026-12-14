@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use loom_core::{Command, Snapshot, WindowId};
+use loom_core::{Snapshot, WindowId};
+
+pub use loom_config as config;
+pub use loom_core::{Command, LayoutKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,6 +17,7 @@ pub const PIPE_PATH: &str = r"\\.\pipe\loomwm";
 pub enum Request {
     Command(Command),
     State,
+    ConfigPath,
     Subscribe,
 }
 
@@ -40,6 +44,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, String> {
             Err(error) => Err(error.to_string()),
         },
         WireRequest::Query(query) if query == "state" => Ok(Request::State),
+        WireRequest::Query(query) if query == "config-path" => Ok(Request::ConfigPath),
         WireRequest::Subscribe(true) => Ok(Request::Subscribe),
         _ => Err("unknown request".into()),
     }
@@ -145,6 +150,10 @@ mod tests {
             Ok(Request::Command(Command::ToggleLayout))
         );
         assert_eq!(parse_request(br#"{"query":"state"}"#), Ok(Request::State));
+        assert_eq!(
+            parse_request(br#"{"query":"config-path"}"#),
+            Ok(Request::ConfigPath)
+        );
         assert_eq!(
             parse_request(br#"{"subscribe":true}"#),
             Ok(Request::Subscribe)

@@ -1,5 +1,6 @@
 //! The settings window (S17): every change is written to `config.toml` at once.
 
+mod assistant;
 mod customization;
 mod keyboard;
 mod picker;
@@ -53,6 +54,8 @@ enum Field {
     Border,
     TaskbarColor,
     RemapSearch,
+    Assistant,
+    AssistantKey,
 }
 
 /// What the window opens with: the statistics to show, the page to start on and the shared
@@ -85,6 +88,7 @@ pub(super) struct SettingsView {
     picker: picker::Picker,
     tint_text: TextInput,
     keyboard: keyboard::Keyboard,
+    assistant: assistant::Assistant,
     recording: Option<shortcuts::Recording>,
     conflict: Option<shortcuts::Conflict>,
     _activation: Subscription,
@@ -140,6 +144,7 @@ impl SettingsView {
             picker: picker::Picker::new(cx),
             tint_text: TextInput::default(),
             keyboard: keyboard::Keyboard::default(),
+            assistant: assistant::Assistant::default(),
             recording: None,
             conflict: None,
             _activation: activation,
@@ -156,6 +161,9 @@ impl SettingsView {
             releases: loom_insights::changelog::builtin(env!("CARGO_PKG_VERSION")),
         };
         view.refresh_texts();
+        if view.section == Section::Assistant {
+            view.detect_assistant(cx);
+        }
         view
     }
 
@@ -165,6 +173,7 @@ impl SettingsView {
             return;
         }
         self.set_field(None);
+        self.clear_assistant_key_draft();
         self.picker.reset();
         window.focus(&self.focus, cx);
         self.stop_capture();
@@ -181,6 +190,9 @@ impl SettingsView {
             )
         });
         self.section = section;
+        if section == Section::Assistant {
+            self.detect_assistant(cx);
+        }
     }
 
     /// The statistics shown, re-read when the range changed or they are over 10 s old, so the
@@ -380,6 +392,8 @@ impl SettingsView {
             Field::Border => &mut self.border_text,
             Field::TaskbarColor => &mut self.tint_text,
             Field::RemapSearch => &mut self.keyboard.search,
+            Field::Assistant => &mut self.assistant.input,
+            Field::AssistantKey => return None,
         })
     }
 
@@ -395,7 +409,7 @@ impl SettingsView {
                 Ok(hex) => self.edit(ConfigEdit::TaskbarColor(hex)),
                 Err(error) => self.reject(error),
             },
-            Field::Search | Field::RemapSearch => {}
+            Field::Search | Field::RemapSearch | Field::Assistant | Field::AssistantKey => {}
         }
         self.field = None;
         self.refresh_texts();
@@ -452,6 +466,17 @@ impl SettingsView {
             }
         } else if self.picker.state.open.is_some() && key == "escape" {
             self.dismiss_picker(window, cx);
+        } else if self.field == Some(Field::AssistantKey) {
+            match key {
+                "v" if held.control => self.paste_assistant_key(cx),
+                "enter" => self.save_assistant_key(false, cx),
+                "escape" => {
+                    self.clear_assistant_key_draft();
+                    self.set_field(None);
+                }
+                "backspace" | "delete" => self.clear_assistant_key_draft(),
+                _ => {}
+            }
         } else if let Some(field) = self.field {
             if key == "escape" {
                 if let Some(input) = self.input_mut(field) {
@@ -460,7 +485,9 @@ impl SettingsView {
                 self.field = None;
                 self.refresh_texts();
             } else if key == "enter" {
-                if matches!(field, Field::Accent | Field::Border) {
+                if field == Field::Assistant {
+                    self.send_assistant(cx);
+                } else if matches!(field, Field::Accent | Field::Border) {
                     self.submit_picker_hex(field, window, cx);
                 } else {
                     self.set_field(None);
@@ -868,6 +895,7 @@ impl SettingsView {
             }
             Section::Bar => self.bar_page(cx).into_any_element(),
             Section::Input => self.input_page(cx).into_any_element(),
+            Section::Assistant => self.assistant_page(cx),
             Section::Taskbar => {
                 let current = self.config.taskbar.style;
                 let styles = div().flex().gap(px(8.0)).children(

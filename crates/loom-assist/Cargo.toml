@@ -1,0 +1,21 @@
+[package]
+name = "loom-assist"
+description = "Restricted CLI and API sessions for the loomwm Settings assistant."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+tempfile = "3"
+windows = { workspace = true, features = [
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+] }
+
+[lints]
+workspace = true

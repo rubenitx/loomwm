@@ -105,6 +105,7 @@ name = "9"
 # Rules are optional. All specified match fields must match (case-insensitive substring;
 # match_process looks at the executable file name only).
 # Each setting comes from the first matching rule that sets it.
+# Built-in launcher exclusions are applied before user rules.
 # [[rules]]
 # match_process = "example.exe"
 # match_class = "Example"
@@ -191,3 +192,51 @@ hide = false
 "alt+shift+q" = "close"
 "alt+shift+r" = "reload"
 "alt+shift+e" = "quit"
+
+[[rules]]
+match_process = "Raycast.exe"
+ignore = true
+
+[[rules]]
+match_process = "PowerToys.PowerLauncher.exe"
+ignore = true
+
+[[rules]]
+match_process = "PowerToys.Run.exe"
+ignore = true
+
+[[rules]]
+match_process = "Microsoft.CmdPal.UI.exe"
+ignore = true
+
+[[rules]]
+match_process = "PowerToys.CmdPal.exe"
+ignore = true
+
+[[rules]]
+match_process = "Flow.Launcher.exe"
+ignore = true
+
+[[rules]]
+match_process = "Keypirinha.exe"
+ignore = true
+
+[[rules]]
+match_process = "Listary.exe"
+ignore = true
+
+[[rules]]
+match_process = "SearchHost.exe"
+ignore = true
+
+[[rules]]
+match_process = "SearchApp.exe"
+ignore = true
+
+[[rules]]
+match_process = "SearchUI.exe"
+ignore = true
+
+[[rules]]
+match_process = "StartMenuExperienceHost.exe"
+ignore = true

@@ -7,10 +7,12 @@ mod double_tap;
 mod remap;
 mod wheel;
 
-use loom_config::{Config, DoubleTapModifier};
+use loom_config::{Config, DoubleTapModifier, MouseAction, MouseButton, RemapKey};
 use loom_core::Command;
 
 use double_tap::{DoubleTap, Input};
+#[cfg(windows)]
+pub(super) use remap::InjectedKeys;
 pub(super) use remap::Target;
 use remap::{RemapTable, Remapper};
 pub(super) use wheel::Axis;
@@ -28,6 +30,14 @@ pub(super) struct KeyResult {
     pub suppressed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum MouseResult {
+    Pass,
+    Swallow,
+    Keys([Option<Target>; 5]),
+    Command(Command),
+}
+
 #[derive(Debug)]
 pub(super) struct Engine {
     double_taps: [Option<Command>; 4],
@@ -36,6 +46,8 @@ pub(super) struct Engine {
     wheel: WheelInversion,
     double_tap_ms: u32,
     capturing: bool,
+    mouse_actions: [Option<MouseResult>; 5],
+    swallowed_buttons: [bool; 5],
 }
 
 impl Engine {
@@ -49,6 +61,14 @@ impl Engine {
             double_tap: DoubleTap::new(config.input.double_tap_ms),
             double_tap_ms: config.input.double_tap_ms,
             capturing: false,
+            mouse_actions: std::array::from_fn(|i| {
+                config
+                    .input
+                    .mouse_buttons
+                    .get(&MouseButton::ALL[i])
+                    .map(mouse_action)
+            }),
+            swallowed_buttons: [false; 5],
             remapper: Remapper::new(RemapTable::new(&config.input.remap)),
             wheel: WheelInversion {
                 vertical: config.input.invert_wheel,
@@ -57,37 +77,68 @@ impl Engine {
         }
     }
 
-    /// Switch to a new configuration; returns the remapped keys that were held and must be
-    /// released before the new tables take over.
-    pub fn replace(&mut self, mut new: Self) -> Vec<Target> {
-        let released = self.remapper.release_all();
+    /// Keep in-flight key routes while replacing the tables used for new presses.
+    pub fn replace(&mut self, mut new: Self) {
+        new.remapper.keep_routes_from(&mut self.remapper);
         new.capturing = self.capturing;
+        new.swallowed_buttons = self.swallowed_buttons;
         *self = new;
-        released
     }
 
     pub fn set_capture(&mut self, capturing: bool) -> Vec<Target> {
-        if self.capturing == capturing {
-            return Vec::new();
-        }
         self.capturing = capturing;
         self.double_tap = DoubleTap::new(self.double_tap_ms);
         self.release_all()
     }
 
     pub fn wants_keyboard(&self) -> bool {
-        !self.capturing && (self.has_double_taps() || self.has_remaps())
+        !self.capturing
+            && (self.has_double_taps() || self.has_remaps() || self.remapper.has_replaced_keys())
     }
 
     pub fn wants_mouse(&self) -> bool {
         (!self.capturing && (self.has_double_taps() || self.remapper.has_dual_role()))
             || self.wheel.is_active()
+            || self.wants_mouse_remaps()
+    }
+
+    pub fn wants_mouse_remaps(&self) -> bool {
+        self.swallowed_buttons.contains(&true)
+            || (!self.capturing && self.mouse_actions.iter().any(Option::is_some))
+    }
+
+    /// Pulse once on a press or tilt, and swallow only the paired release of a mapped press.
+    pub fn mouse_remap(&mut self, button: MouseButton, down: bool) -> MouseResult {
+        let idx = button as usize;
+        if !down {
+            return if std::mem::take(&mut self.swallowed_buttons[idx]) {
+                MouseResult::Swallow
+            } else {
+                MouseResult::Pass
+            };
+        }
+        if self.swallowed_buttons[idx] {
+            return MouseResult::Swallow;
+        }
+        if self.capturing {
+            return MouseResult::Pass;
+        }
+        let Some(action) = &self.mouse_actions[idx] else {
+            return MouseResult::Pass;
+        };
+        self.swallowed_buttons[idx] = !button.is_tilt();
+        action.clone()
     }
 
     pub fn tracks_key(&self, vk: u8) -> bool {
         !self.capturing
-            && (self.remapper.maps(vk)
+            && (self.remapper.routes(vk)
                 || (self.has_double_taps() && matches!(classify(vk), Input::Modifier { .. })))
+    }
+
+    #[cfg(windows)]
+    pub fn replaced_key(&self, vk: u32) -> bool {
+        u8::try_from(vk).is_ok_and(|vk| self.remapper.is_replaced(vk))
     }
 
     pub fn hold_pending(&self) -> bool {
@@ -166,6 +217,25 @@ impl Engine {
     /// Forget every held remapped key and return the targets to release.
     pub fn release_all(&mut self) -> Vec<Target> {
         self.remapper.release_all()
+    }
+}
+
+fn mouse_action(action: &MouseAction) -> MouseResult {
+    match action {
+        MouseAction::Key(key) => {
+            MouseResult::Keys([None, None, None, None, Some(Target::of(*key))])
+        }
+        MouseAction::Chord(chord) => {
+            let mods = chord.mods;
+            MouseResult::Keys([
+                mods.ctrl.then(|| Target::of(RemapKey::LCtrl)),
+                mods.alt.then(|| Target::of(RemapKey::LAlt)),
+                mods.shift.then(|| Target::of(RemapKey::LShift)),
+                mods.win.then(|| Target::of(RemapKey::LWin)),
+                Some(Target::of(RemapKey::Key(chord.key))),
+            ])
+        }
+        MouseAction::Command(command) => MouseResult::Command(command.clone()),
     }
 }
 

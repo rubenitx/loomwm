@@ -21,7 +21,7 @@ use windows::Win32::{
 };
 use windows::core::{BOOL, w};
 
-use super::{os_error, windows as managed_windows};
+use super::{focus, os_error, windows as managed_windows};
 use crate::Result;
 use crate::daemon::decisions::{RingMotion, is_window_event};
 
@@ -187,8 +187,7 @@ impl Hooks {
                     Some(on_event),
                     0,
                     0,
-                    // A loomwm window taking focus must clear the previous dim target.
-                    // Keep all other own-window events out of the management pipeline.
+                    // Track foreground changes to our own windows too, but do not manage them.
                     WINEVENT_OUTOFCONTEXT
                         | if first == EVENT_SYSTEM_FOREGROUND {
                             0
@@ -231,7 +230,13 @@ unsafe extern "system" fn on_event(
     }
     let id = managed_windows::id(hwnd);
     enqueue(match event {
-        EVENT_SYSTEM_FOREGROUND => Event::Foreground(id, event_tick),
+        EVENT_SYSTEM_FOREGROUND => {
+            // loomwm's own panels (overview, switcher, palette) hand focus back right after
+            // closing; treating them as foreign would make the guard deny that hand-off.
+            let own = crate::window_process::is_own(hwnd);
+            focus::record(id, event_tick, own || managed_windows::tracked(id));
+            Event::Foreground(id, event_tick)
+        }
         EVENT_OBJECT_DESTROY => Event::Destroy(id),
         EVENT_OBJECT_NAMECHANGE => Event::Title(id),
         EVENT_SYSTEM_MINIMIZESTART => Event::Minimize(id),

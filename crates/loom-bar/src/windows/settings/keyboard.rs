@@ -1,5 +1,5 @@
 use gpui::{ClickEvent, Context, FontWeight, ModifiersChangedEvent, Window, div, prelude::*, px};
-use loom_config::{ConfigEdit, RemapKey};
+use loom_config::{ConfigEdit, MouseButton, RemapKey};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 
 use super::{Field, SettingsView, button, choice, field, heading, kit, muted};
@@ -320,6 +320,34 @@ impl SettingsView {
                 muted("Remaps work in elevated apps only when loomwm also runs elevated.")
                     .text_size(px(12.0)),
             )
+            .child(Self::group(
+                "Mouse buttons",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(muted(
+                        "Configure with loomc mcp or [input.mouse_buttons] in config.toml.",
+                    ))
+                    .children(MouseButton::ALL.into_iter().map(|button| {
+                        let description = input
+                            .mouse_buttons
+                            .get(&button)
+                            .map_or_else(|| "Default".into(), |action| action.field().1);
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(muted(match button {
+                                MouseButton::X1 => "Side button 1",
+                                MouseButton::X2 => "Side button 2",
+                                MouseButton::Middle => "Middle click",
+                                MouseButton::TiltLeft => "Tilt left",
+                                MouseButton::TiltRight => "Tilt right",
+                            }))
+                            .child(muted(description))
+                    })),
+            ))
             .child(Self::group(
                 "Double-tap speed",
                 div()

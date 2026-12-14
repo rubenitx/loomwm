@@ -1,0 +1,249 @@
+{
+  "middle_button": {
+    "attribute": "MACRO_PLAYBACK",
+    "icons": {
+      "icons": [
+        "MiddleClick.png",
+        "MiddleClick.svg"
+      ],
+      "uri": "pipeline://system_actions/"
+    },
+    "id": "card_global_presets_middle_button",
+    "macro": {
+      "actionName": "MB3",
+      "mouse": {
+        "action": "BUTTON",
+        "hidUsage": 3
+      },
+      "type": "MOUSE"
+    },
+    "name": "ASSIGNMENT_NAME_MIDDLE_BUTTON",
+    "readOnly": true,
+    "tags": [
+      "PRESET_TAG_MOUSE",
+      "PRESET_MOUSE_FUNCTIONS"
+    ],
+    "taskId": 58
+  },
+  "win_back": {
+    "attribute": "MACRO_PLAYBACK",
+    "category": "ASSIGNMENT_CATEGORY_NAVIGATE_COMPUTER",
+    "icons": {
+      "icons": [
+        "Back.png",
+        "Back.svg"
+      ],
+      "uri": "pipeline://system_actions/"
+    },
+    "id": "card_global_presets_win_back",
+    "macro": {
+      "mouse": {
+        "action": "WIN_BACK"
+      },
+      "type": "MOUSE"
+    },
+    "name": "ASSIGNMENT_NAME_BACK",
+    "readOnly": true,
+    "tags": [
+      "PRESET_TAG_KEY_OR_BUTTON",
+      "PRESET_TAG_LPS_SUPPORTED",
+      "PRESET_COMPUTER_FUNCTIONS"
+    ],
+    "taskId": 59
+  },
+  "win_forward": {
+    "attribute": "MACRO_PLAYBACK",
+    "category": "ASSIGNMENT_CATEGORY_NAVIGATE_COMPUTER",
+    "icons": {
+      "icons": [
+        "Forward.png",
+        "Forward.svg"
+      ],
+      "uri": "pipeline://system_actions/"
+    },
+    "id": "card_global_presets_win_forward",
+    "macro": {
+      "mouse": {
+        "action": "WIN_FORWARD"
+      },
+      "type": "MOUSE"
+    },
+    "name": "ASSIGNMENT_NAME_FORWARD",
+    "readOnly": true,
+    "tags": [
+      "PRESET_TAG_KEY_OR_BUTTON",
+      "PRESET_TAG_LPS_SUPPORTED",
+      "PRESET_COMPUTER_FUNCTIONS"
+    ],
+    "taskId": 61
+  },
+  "win_copy": {
+    "attribute": "MACRO_PLAYBACK",
+    "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+    "icons": {
+      "icons": [
+        "Copy.png",
+        "Copy.svg"
+      ],
+      "uri": "pipeline://system_actions/"
+    },
+    "id": "card_global_presets_win_copy",
+    "macro": {
+      "actionName": "Ctrl + C",
+      "keystroke": {
+        "code": 6,
+        "modifiers": [
+          224
+        ]
+      },
+      "type": "KEYSTROKE"
+    },
+    "name": "ASSIGNMENT_NAME_COPY",
+    "readOnly": true,
+    "tags": [
+      "PRESET_TAG_KEY_OR_BUTTON",
+      "PRESET_COMPUTER_FUNCTIONS"
+    ],
+    "taskId": 78
+  },
+  "win_paste": {
+    "attribute": "MACRO_PLAYBACK",
+    "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+    "icons": {
+      "icons": [
+        "Paste.png",
+        "Paste.svg"
+      ],
+      "uri": "pipeline://system_actions/"
+    },
+    "id": "card_global_presets_win_paste",
+    "macro": {
+      "actionName": "Ctrl + V",
+      "keystroke": {
+        "code": 25,
+        "modifiers": [
+          224
+        ]
+      },
+      "type": "KEYSTROKE"
+    },
+    "name": "ASSIGNMENT_NAME_PASTE",
+    "readOnly": true,
+    "tags": [
+      "PRESET_TAG_KEY_OR_BUTTON",
+      "PRESET_COMPUTER_FUNCTIONS"
+    ],
+    "taskId": 133
+  },
+  "win_cut": {
+    "attribute": "MACRO_PLAYBACK",
+    "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+    "icons": {
+      "icons": [
+        "Cut.png",
+        "Cut.svg"
+      ],
+      "uri": "pipeline://system_actions/"
+    },
+    "id": "card_global_presets_win_cut",
+    "macro": {
+      "actionName": "Ctrl + X",
+      "keystroke": {
+        "code": 27,
+        "modifiers": [
+          224
+        ]
+      },
+      "type": "KEYSTROKE"
+    },
+    "name": "ASSIGNMENT_NAME_CUT",
+    "readOnly": true,
+    "tags": [
+      "PRESET_TAG_KEY_OR_BUTTON",
+      "PRESET_COMPUTER_FUNCTIONS"
+    ],
+    "taskId": 81
+  },
+  "win_undo": {
+    "attribute": "MACRO_PLAYBACK",
+    "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+    "icons": {
+      "icons": [
+        "Undo.png",
+        "Undo.svg"
+      ],
+      "uri": "pipeline://system_actions/"
+    },
+    "id": "card_global_presets_win_undo",
+    "macro": {
+      "actionName": "Ctrl + Z",
+      "keystroke": {
+        "code": 29,
+        "modifiers": [
+          224
+        ],
+        "virtualKeyId": "VK_Z"
+      },
+      "type": "KEYSTROKE"
+    },
+    "name": "ASSIGNMENT_NAME_UNDO",
+    "readOnly": true,
+    "tags": [
+      "PRESET_TAG_BUTTON",
+      "PRESET_COMPUTER_FUNCTIONS"
+    ],
+    "taskId": 134
+  },
+  "win_redo": {
+    "attribute": "MACRO_PLAYBACK",
+    "category": "ASSIGNMENT_CATEGORY_EDIT_FILES_FOLDERS",
+    "icons": {
+      "icons": [
+        "Redo.png",
+        "Redo.svg"
+      ],
+      "uri": "pipeline://system_actions/"
+    },
+    "id": "card_global_presets_win_redo",
+    "macro": {
+      "actionName": "Ctrl + Y",
+      "keystroke": {
+        "code": 28,
+        "modifiers": [
+          224
+        ],
+        "virtualKeyId": "VK_Y"
+      },
+      "type": "KEYSTROKE"
+    },
+    "name": "ASSIGNMENT_NAME_REDO",
+    "readOnly": true,
+    "tags": [
+      "PRESET_TAG_BUTTON",
+      "PRESET_COMPUTER_FUNCTIONS"
+    ],
+    "taskId": 139
+  },
+  "minimize_window": {
+    "attribute": "MACRO_PLAYBACK",
+    "continuous": false,
+    "id": "card_global_presets_minimize_window",
+    "macro": {
+      "actionName": "",
+      "icon": "",
+      "onboardable": false,
+      "system": {
+        "action": "MINIMIZE"
+      },
+      "type": "SYSTEM"
+    },
+    "name": "ASSIGNMENT_NAME_MINIMIZE_WINDOW",
+    "nestedCards": {},
+    "readOnly": true,
+    "tags": [
+      "PRESET_TAG_KEY_OR_BUTTON",
+      "PRESET_COMPUTER_FUNCTIONS"
+    ],
+    "taskId": 148
+  }
+}

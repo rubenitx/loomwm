@@ -13,6 +13,9 @@ loom-config.workspace = true
 loom-insights.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+loom-assist = { path = "../loom-assist" }
+async-channel = "2.5"
+serde_json.workspace = true
 log.workspace = true
 windows = { workspace = true, features = [
     "Win32_Globalization",

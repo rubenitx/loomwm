@@ -42,7 +42,7 @@ AutoHotkey together.
   drop-down on the focused monitor.
 - **Focus border** in the accent colour on the active window (Windows 11). Optional
   **inactive-window dimming** keeps the foreground window undimmed.
-- **Keyboard and mouse layer**: double-tap modifier triggers, key remapping and wheel inversion.
+- **Keyboard and mouse layer**: double-tap modifier triggers, key and mouse button remapping, and wheel inversion.
 - **Insights and What's new**: private, local activity charts with a Markdown report export,
   and the changelog shown once after every update.
 - **Welcome tour and settings window**: a skippable first-run tour (practice the shortcuts, pick
@@ -167,7 +167,7 @@ Open **settings** by clicking the logo at the left of the bar, with the `setting
 from the palette. Sections: General, Appearance (live preview of the bar and the focus
 border, accent and border colours, dimming, animations), Shortcuts (searchable, click a key
 and press the new one), Layout (default layout and gap), Bar, Input (double-tap speed, key
-remaps, wheel inversion), Taskbar (style, tint, auto-hide), Rules (read-only, with "Open
+remaps, mouse bindings, wheel inversion), Taskbar (style, tint, auto-hide), Rules (read-only, with "Open
 config file") and About. Every change is validated, written to `config.toml` straight away
 with your comments and formatting preserved, and the daemon reloads it; a "Saved" toast
 confirms it, and an invalid value is shown as an error and never written.
@@ -419,10 +419,56 @@ Commands (usable in `[keybindings]` and with `loomc`): `focus left|right|up|down
 loomc workspace 3        # run any command
 loomc state              # current monitors, workspaces, columns and windows as JSON
 loomc subscribe          # one JSON line per change, until you stop it
+loomc mcp                # expose configuration and Logitech tools to a local MCP client
+loomc mcp --preview-only # expose the tools without granting write access
 ```
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 loomwm not running. The named-pipe protocol is
-documented in [crates/loomc/README.md](crates/loomc/README.md).
+documented in [crates/loomc/README.md](crates/loomc/README.md), along with the MCP tools.
+
+In **Settings → Assistant**, choose Claude, Codex (ChatGPT), or Gemini. **Install**
+copies the official CLI install command and **Sign in** opens its own console.
+Claude Code reports authentication status directly; Gemini verifies sign-in when
+it first completes a chat. Codex CLI chat remains disabled until its tool
+restrictions can be verified.
+
+Alternatively, use **Use API key instead** to paste and save an Anthropic,
+OpenAI, or Google API key for the selected provider. With a saved key, including
+for ChatGPT, chat streams directly from the provider's API rather than its CLI.
+API calls may incur separate charges from your chat subscription. The key is
+stored under `%LOCALAPPDATA%\loomwm` using Windows DPAPI for your Windows user,
+not in `config.toml`. Settings shows only a masked suffix. **Remove key** removes
+it locally and restores the CLI route where available.
+
+The chat sends your prompt, relevant settings and device inventory to the selected
+provider. Loomwm does not read or store the CLI's sign-in tokens. Both chat routes
+can only preview loomwm changes. Review the diff, then click **Apply** or **Discard**;
+**Undo** is available for applied changes in the open Settings window. **Stop**
+ends an active response. Logitech changes restart Logi Options+ and are limited to
+the supported app and schema listed in [the adapter notes](crates/loom-logi/FORMAT.md).
+
+Under **Use loomwm with other AI apps**, copy the ready-to-paste MCP JSON with the
+full path to the installed `loomc.exe`. Add the `mcpServers.loomwm` entry to Claude
+Desktop's `%APPDATA%\Claude\claude_desktop_config.json` or Cursor's `.cursor/mcp.json`
+(project) or `~/.cursor/mcp.json` (global). These external clients use normal
+`loomc mcp`: review the preview before applying. Writes still require explicit
+`dry_run: false` and create a backup.
+
+To map generic mouse inputs without vendor software, use Settings → Input to see
+current mappings, then edit `[input.mouse_buttons]` in `config.toml` or use the
+MCP `set_mouse_button` tool. A mapped press emits one key/chord or loomwm command:
+
+```toml
+[input.mouse_buttons]
+x1 = { key = "ctrl+tab" }
+x2 = { command = "workspace back" }
+middle = { key = "escape" }
+tilt-left = { command = "focus left" }
+tilt-right = { command = "focus right" }
+```
+
+Unmapped buttons keep their Windows behavior. A mapped tilt takes precedence over
+horizontal wheel inversion. These mappings apply globally, not per device.
 
 ## Architecture
 

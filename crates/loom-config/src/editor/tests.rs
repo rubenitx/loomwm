@@ -484,3 +484,46 @@ fn saving_keeps_the_file_permissions() {
         0o600
     );
 }
+
+#[test]
+fn mouse_button_key_chord_and_command_round_trip() {
+    let scratch = Scratch::new();
+    let path = scratch.file(COMMENTED);
+    for action in [
+        MouseAction::parse_key("escape").unwrap(),
+        MouseAction::parse_key("ctrl+tab").unwrap(),
+        MouseAction::Command("focus left".parse().unwrap()),
+    ] {
+        ConfigEditor::update_file(
+            &path,
+            &[ConfigEdit::SetMouseButton(
+                MouseButton::X1,
+                Some(action.clone()),
+            )],
+        )
+        .unwrap();
+        let actual: Config = fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(
+            actual.input.mouse_buttons.get(&MouseButton::X1),
+            Some(&action)
+        );
+    }
+}
+
+#[test]
+fn exec_mouse_button_edit_is_rejected_without_replacing_the_previous_binding() {
+    let original = "[input.mouse_buttons]\nx1 = { key = 'escape' }\n";
+    let edit = ConfigEdit::SetMouseButton(
+        MouseButton::X1,
+        Some(MouseAction::Command("exec calc.exe".parse().unwrap())),
+    );
+    let scratch = Scratch::new();
+    let path = scratch.file(original);
+    let error = ConfigEditor::update_file(&path, std::slice::from_ref(&edit)).unwrap_err();
+    assert_eq!(error.to_string(), "exec cannot be bound to a mouse button");
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    let mut config: Config = original.parse().unwrap();
+    let before = config.input.clone();
+    config.apply_edit(&edit);
+    assert_eq!(config.input, before);
+}

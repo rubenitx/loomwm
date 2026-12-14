@@ -175,20 +175,53 @@ impl Remapper {
     }
 
     pub fn has_dual_role(&self) -> bool {
-        self.table.dual_role
+        self.table.dual_role || self.pending.is_some()
     }
 
     pub fn is_active(&self) -> bool {
         !self.table.is_empty()
     }
 
-    pub fn maps(&self, vk: u8) -> bool {
-        self.table.mapping(vk).is_some()
+    pub fn keep_routes_from(&mut self, previous: &mut Self) {
+        std::mem::swap(&mut self.held, &mut previous.held);
+        std::mem::swap(&mut self.pending, &mut previous.pending);
+    }
+
+    pub fn routes(&self, vk: u8) -> bool {
+        self.is_replaced(vk) || self.table.mapping(vk).is_some()
+    }
+
+    pub fn is_replaced(&self, vk: u8) -> bool {
+        self.held[usize::from(vk)].is_some() || self.pending.is_some_and(|p| p.vk == vk)
+    }
+
+    pub fn has_replaced_keys(&self) -> bool {
+        self.pending.is_some() || self.held.iter().any(Option::is_some)
     }
 
     pub fn release_all(&mut self) -> Vec<Target> {
         self.pending = None;
         self.held.iter_mut().filter_map(Option::take).collect()
+    }
+}
+
+/// Tracks successful synthetic downs separately from physical remap routes. A panic or
+/// a failed SendInput up can leave a synthetic key held after its physical route is gone.
+#[cfg(any(windows, test))]
+pub(in crate::daemon) struct InjectedKeys([Option<Target>; 256]);
+
+#[cfg(any(windows, test))]
+impl InjectedKeys {
+    pub const fn new() -> Self {
+        Self([None; 256])
+    }
+
+    pub fn sent(&mut self, target: Target, down: bool) {
+        self.0[usize::from(target.vk)] = down.then_some(target);
+    }
+
+    pub fn held(&self) -> impl Iterator<Item = Target> + '_ {
+        self.0.iter().copied().flatten()
     }
 }
 
@@ -289,6 +322,20 @@ mod tests {
     fn a_key_up_without_a_remapped_down_passes_through() {
         let mut remapper = Remapper::new(capslock_to_ctrl());
         assert_eq!(remapper.translate(CAPS, false), None);
+    }
+
+    #[test]
+    fn injected_downs_are_tracked_once_until_a_matching_up_is_sent() {
+        let mut injected = InjectedKeys::new();
+        let rwin = Target::of(RemapKey::RWin);
+        injected.sent(LCTRL, true);
+        injected.sent(LCTRL, true);
+        injected.sent(rwin, true);
+        assert_eq!(injected.held().collect::<Vec<_>>(), [rwin, LCTRL]);
+        injected.sent(LCTRL, false);
+        assert_eq!(injected.held().collect::<Vec<_>>(), [rwin]);
+        injected.sent(rwin, false);
+        assert_eq!(injected.held().next(), None);
     }
 
     #[test]

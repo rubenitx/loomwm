@@ -46,7 +46,7 @@ use loom_config::{Config, MouseButton};
 use loom_core::Command;
 
 use super::{
-    super::input::{Axis, Engine, MouseResult, Target},
+    super::input::{Axis, Engine, InjectedKeys, MouseResult, Target},
     os_error,
     threads::join_until,
 };
@@ -67,6 +67,7 @@ struct Shared {
 
 /// The hook callbacks have no context pointer, so the one input layer lives in a static.
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+static INJECTED: Mutex<InjectedKeys> = Mutex::new(InjectedKeys::new());
 static STOPPING: AtomicBool = AtomicBool::new(false);
 /// Incremented per started layer, so a late-exiting old hook thread cannot touch a newer layer.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -123,8 +124,7 @@ impl InputLayer {
         }
     }
 
-    /// Apply a reloaded configuration: release held remapped keys, swap the tables, and have
-    /// the hook thread install or remove the hooks that are no longer needed.
+    /// Swap routing tables on the hook thread, keeping each already-pressed key's route.
     pub fn reconfigure(&self, config: &Config) {
         let engine = Engine::new(config);
         if let Some(shared) = shared().as_mut() {
@@ -141,12 +141,7 @@ impl InputLayer {
     }
 
     fn wake(&self) {
-        // SAFETY: the hook thread's queue exists once `start` returned; failure means it died.
-        if let Err(error) =
-            unsafe { PostThreadMessageW(self.thread_id, REAPPLY, WPARAM(0), LPARAM(0)) }
-        {
-            log::warn!("could not update the input hooks: {error}");
-        }
+        queue_reapply(self.thread_id);
     }
 
     /// Wake the hook thread before restoration or any joins on the daemon thread.
@@ -165,6 +160,13 @@ impl InputLayer {
             }
             Err(_) => {}
         }
+    }
+}
+
+fn queue_reapply(thread: u32) {
+    // SAFETY: the hook thread creates its queue before routing any input.
+    if let Err(error) = unsafe { PostThreadMessageW(thread, REAPPLY, WPARAM(0), LPARAM(0)) } {
+        log::warn!("could not update the input hooks: {error}");
     }
 }
 
@@ -241,12 +243,12 @@ impl Hooks {
         let (keyboard, mouse, released, hold) = {
             let mut guard = shared();
             let Some(shared) = guard.as_mut() else { return };
-            let mut released = shared
-                .pending
-                .take()
-                .map_or_else(Vec::new, |engine| shared.engine.replace(engine));
-            if let Some(capture) = shared.capture.take() {
-                released.extend(shared.engine.set_capture(capture));
+            if let Some(engine) = shared.pending.take() {
+                shared.engine.replace(engine);
+            }
+            let capture = shared.capture.take();
+            if let Some(capture) = capture {
+                shared.engine.set_capture(capture);
             }
             let hold = sync_hold_timer(&mut shared.engine);
             TRACKED_KEYS.with(|keys| {
@@ -261,11 +263,13 @@ impl Hooks {
             (
                 shared.engine.wants_keyboard(),
                 shared.engine.wants_mouse(),
-                released,
+                capture.is_some(),
                 hold,
             )
         };
-        inject_releases(&released);
+        if released {
+            release_injected();
+        }
         if let Some(target) = hold {
             send_key(target, true);
         }
@@ -320,18 +324,20 @@ fn release_held_after_panic() {
     let guard = match SHARED.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(TryLockError::WouldBlock) => return,
+        Err(TryLockError::WouldBlock) => {
+            release_injected();
+            return;
+        }
     };
     release_held(guard);
 }
 
 fn release_held(mut guard: MutexGuard<'_, Option<Shared>>) {
-    let released = guard
-        .as_mut()
-        .map(|shared| shared.engine.release_all())
-        .unwrap_or_default();
+    if let Some(shared) = guard.as_mut() {
+        shared.engine.release_all();
+    }
     drop(guard);
-    inject_releases(&released);
+    release_injected();
 }
 
 /// A panic anywhere in the process must not leave a remapped modifier stuck down.
@@ -392,8 +398,14 @@ fn hold_timeout() {
     }
 }
 
-fn inject_releases(targets: &[Target]) {
-    for &target in targets {
+fn release_injected() {
+    // Do not hold a lock across SendInput: it may re-enter a low-level hook.
+    let targets: Vec<_> = INJECTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .held()
+        .collect();
+    for target in targets {
         send_key(target, false);
     }
 }
@@ -405,13 +417,37 @@ fn input_of(mi: MOUSEINPUT) -> INPUT {
     }
 }
 
-fn send(inputs: &[INPUT]) {
+fn send(inputs: &[INPUT]) -> usize {
     // SAFETY: `inputs` is a valid slice of fully initialised INPUT structures.
-    let _ = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    unsafe { SendInput(inputs, size_of::<INPUT>() as i32) as usize }
+}
+
+fn send_tracked(inputs: &[INPUT], has_down: bool) {
+    if has_down && STOPPING.load(Ordering::Acquire) {
+        return;
+    }
+    let sent = send(inputs);
+    let mut injected = INJECTED.lock().unwrap_or_else(PoisonError::into_inner);
+    for input in &inputs[..sent] {
+        debug_assert_eq!(input.r#type, INPUT_KEYBOARD);
+        // SAFETY: all inputs passed here came from key_input and use the keyboard arm.
+        let key = unsafe { input.Anonymous.ki };
+        injected.sent(
+            Target {
+                vk: key.wVk.0 as u8,
+                extended: key.dwFlags.contains(KEYEVENTF_EXTENDEDKEY),
+            },
+            !key.dwFlags.contains(KEYEVENTF_KEYUP),
+        );
+    }
+    drop(injected);
+    if sent != inputs.len() {
+        log::debug!("keyboard SendInput accepted {sent}/{} events", inputs.len());
+    }
 }
 
 fn send_key(target: Target, down: bool) {
-    send(&[key_input(target, down)]);
+    send_tracked(&[key_input(target, down)], down);
 }
 
 fn key_input(target: Target, down: bool) -> INPUT {
@@ -469,7 +505,7 @@ fn send_mouse_keys(keys: [Option<Target>; 5], hold: Option<Target>) {
             count += 1;
         }
     }
-    send(&inputs[..count]);
+    send_tracked(&inputs[..count], true);
 }
 
 fn send_wheel(axis: Axis, delta: i32) {
@@ -487,10 +523,19 @@ fn send_wheel(axis: Axis, delta: i32) {
     })]);
 }
 
-/// Run `handler`; a panic must never unwind into the system, so it lets the event through.
-fn guarded(handler: impl FnOnce() -> bool) -> bool {
-    !STOPPING.load(Ordering::Acquire)
-        && panic::catch_unwind(AssertUnwindSafe(handler)).unwrap_or(false)
+/// A panic must never unwind into the OS. Report why an event passes through.
+fn guarded(handler: impl FnOnce() -> bool, on_pass: impl FnOnce(&str, bool)) -> bool {
+    let (reason, emergency) = if STOPPING.load(Ordering::Acquire) {
+        ("stopping", true)
+    } else {
+        match panic::catch_unwind(AssertUnwindSafe(handler)) {
+            Ok(true) => return true,
+            Ok(false) => ("not swallowed", false),
+            Err(_) => ("handler panicked", true),
+        }
+    };
+    on_pass(reason, emergency);
+    false
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -504,11 +549,38 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         };
         if let Some(down) = down
             && event.dwExtraInfo != MARKER
+            && matches!(event.vkCode, 0x14 | 0x5b | 0x5c)
+        {
+            log::debug!(
+                "Caps/Win input: vk={:#x}, scan={:#x}, flags={:#x}, down={down}",
+                event.vkCode,
+                event.scanCode,
+                event.flags.0
+            );
+        }
+        if let Some(down) = down
+            && event.dwExtraInfo != MARKER
             && (HOLD_PENDING.get()
                 || TAP_PENDING.get()
                 || event.vkCode < 256
                     && TRACKED_KEYS.with(|keys| keys.borrow()[event.vkCode as usize]))
-            && guarded(|| on_key(event, down))
+            && guarded(
+                || on_key(event, down),
+                |reason, emergency| {
+                    let guard = shared();
+                    let replaced = guard
+                        .as_ref()
+                        .is_some_and(|shared| shared.engine.replaced_key(event.vkCode));
+                    log::debug!(
+                        "keyboard hook pass-through: vk={:#x}, down={down}, reason={reason}, replaced={replaced}",
+                        event.vkCode
+                    );
+                    if emergency || replaced {
+                        release_held(guard);
+                        set_hold_pending(false);
+                    }
+                },
+            )
         {
             return LRESULT(1);
         }
@@ -519,7 +591,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
 /// Returns whether the physical event is swallowed.
 fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
-    let (result, post, hold) = {
+    let (result, post, hold, unhook) = {
         let mut guard = shared();
         let Some(shared) = guard.as_mut() else {
             return false;
@@ -528,10 +600,12 @@ fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         let hold = sync_hold_timer(&mut shared.engine);
         TAP_PENDING.set(shared.engine.tap_pending());
         let post = result.trigger.is_some().then(|| Arc::clone(&shared.post));
-        (result, post, hold)
+        let unhook = !down && !shared.engine.wants_keyboard();
+        (result, post, hold, unhook)
     };
-    if let (Some(command), Some(post)) = (result.trigger, post) {
-        post(command);
+    if unhook {
+        // SAFETY: this callback runs on the input thread.
+        queue_reapply(unsafe { GetCurrentThreadId() });
     }
     // The lock is released first: injecting can re-enter this hook.
     if let Some(target) = result.before {
@@ -541,10 +615,19 @@ fn on_key(event: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         send_key(target, true);
     }
     if let Some(target) = result.pulse {
-        send_key(target, true);
-        send_key(target, false);
+        send_tracked(&[key_input(target, true), key_input(target, false)], true);
+    }
+    if let (Some(command), Some(post)) = (result.trigger, post) {
+        post(command);
     }
     if let Some(target) = result.replace {
+        if matches!(event.vkCode, 0x14 | 0x5b | 0x5c) {
+            log::debug!(
+                "input remap: vk={:#x} -> {:#x}, down={down}",
+                event.vkCode,
+                target.vk
+            );
+        }
         send_key(target, down);
         true
     } else if result.suppressed {
@@ -590,7 +673,20 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         if let Some(axis) = route {
             // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT valid during this call.
             let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            if event.dwExtraInfo != MARKER && guarded(|| on_mouse(axis, message, event)) {
+            if event.dwExtraInfo != MARKER
+                && guarded(
+                    || on_mouse(axis, message, event),
+                    |reason, emergency| {
+                        log::debug!(
+                            "mouse hook pass-through: message={message:#x}, reason={reason}"
+                        );
+                        if emergency {
+                            release_held(shared());
+                            set_hold_pending(false);
+                        }
+                    },
+                )
+            {
                 return LRESULT(1);
             }
         }
@@ -674,6 +770,15 @@ fn quit_wakes_and_stops_the_input_thread() {
     let result = unsafe { WaitForSingleObject(HANDLE(thread.as_raw_handle()), 1_000) };
     assert_eq!(result, WAIT_OBJECT_0);
     layer.thread.take().unwrap().join().unwrap();
-    assert!(!guarded(|| true), "a stopped hook must not process input");
+    assert!(
+        !guarded(
+            || true,
+            |reason, emergency| {
+                assert_eq!(reason, "stopping");
+                assert!(emergency);
+            }
+        ),
+        "a stopped hook must not process input"
+    );
     STOPPING.store(false, Ordering::Release);
 }

@@ -185,7 +185,9 @@ impl CommandSender {
 
     pub fn focus_window(&self, window: WindowId) -> Result<()> {
         #[cfg(windows)]
-        return self.inner.post(platform::Request::Focus(window));
+        return self
+            .inner
+            .post(platform::Request::Focus(window, platform::focus::tick()));
         #[cfg(not(windows))]
         {
             let _ = window;

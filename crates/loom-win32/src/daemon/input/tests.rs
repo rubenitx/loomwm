@@ -55,11 +55,7 @@ fn capture_releases_held_remaps_and_suspends_keyboard_effects_through_reload() {
     assert_eq!(engine.set_capture(true), [ctrl]);
     assert!(!engine.wants_keyboard());
     assert!(!engine.tracks_key(CAPS as u8));
-    assert!(
-        engine
-            .replace(Engine::new(&source.parse().unwrap()))
-            .is_empty()
-    );
+    engine.replace(Engine::new(&source.parse().unwrap()));
     assert_eq!(engine.key(CAPS, true, 20), KeyResult::default());
     assert_eq!(tap(&mut engine, LCTRL, 100), None);
     assert_eq!(tap(&mut engine, LCTRL, 200), None);
@@ -249,13 +245,33 @@ fn keys_outside_the_virtual_key_range_pass_through() {
 }
 
 #[test]
-fn reconfiguring_releases_held_keys_before_the_new_tables_apply() {
-    let mut engine = engine("[input.remap]\n\"capslock\" = \"ctrl\"");
-    engine.key(CAPS, true, 0);
-    let released = engine.replace(Engine::new(&Config::default()));
-    assert_eq!(released.iter().map(|t| t.vk).collect::<Vec<_>>(), [0xa2]);
+fn reconfiguring_preserves_the_original_target_until_physical_up() {
+    let mut engine = engine("[input.remap]\ncapslock = 'ctrl'");
+    let ctrl = Target::of(loom_config::RemapKey::LCtrl);
+    assert_eq!(engine.key(CAPS, true, 0).replace, Some(ctrl));
+    engine.replace(Engine::new(&Config::default()));
+    assert!(engine.wants_keyboard());
+    assert!(engine.tracks_key(CAPS as u8));
+    assert_eq!(engine.key(CAPS, true, 10).replace, Some(ctrl));
+    assert_eq!(engine.key(CAPS, false, 20).replace, Some(ctrl));
+    assert_eq!(engine.release_all(), []);
     assert!(!engine.wants_keyboard());
-    assert_eq!(engine.key(CAPS, true, 10), KeyResult::default());
+    assert_eq!(engine.key(CAPS, true, 30), KeyResult::default());
+}
+
+#[test]
+fn a_new_remap_does_not_change_a_held_keys_release_target() {
+    let source = "[input.remap]\ncapslock = 'lctrl'";
+    let ctrl = Target::of(loom_config::RemapKey::LCtrl);
+    let win = Target::of(loom_config::RemapKey::LWin);
+    let mut input = engine(source);
+    assert_eq!(input.key(CAPS, true, 0).replace, Some(ctrl));
+    input.replace(engine("[input.remap]\ncapslock = 'lwin'"));
+    assert_eq!(input.key(CAPS, false, 1).replace, Some(ctrl));
+    assert_eq!(input.key(CAPS, true, 2).replace, Some(win));
+    assert_eq!(input.set_capture(true), [win]);
+    assert!(input.set_capture(false).is_empty());
+    assert_eq!(input.key(CAPS, false, 3).replace, None);
 }
 
 #[test]

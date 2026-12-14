@@ -25,7 +25,8 @@ use windows::Win32::{
         SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
         SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow, SystemParametersInfoW,
-        WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
+        WM_CLOSE, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        WS_THICKFRAME,
     },
 };
 use windows::core::{BOOL, PWSTR};
@@ -136,6 +137,14 @@ pub(super) fn remember(id: WindowId, original: Original, floating: bool) {
             *entry = tracked();
         }
     });
+}
+
+pub(super) fn tracked(id: WindowId) -> bool {
+    ORIGINALS.with(|entries| {
+        entries
+            .try_borrow()
+            .is_ok_and(|entries| entries.contains_key(&id))
+    }) && !minimized(id)
 }
 
 pub(super) fn release(id: WindowId, restore_window: bool) {
@@ -327,6 +336,7 @@ pub(super) fn inspect(id: WindowId) -> Option<Candidate> {
             tool: ex_style & WS_EX_TOOLWINDOW.0 != 0,
             no_activate: ex_style & WS_EX_NOACTIVATE.0 != 0,
             resizable: style & WS_THICKFRAME.0 != 0,
+            captionless_popup: style & WS_POPUP.0 != 0 && style & WS_CAPTION.0 != WS_CAPTION.0,
             own_process: pid == window_process::current(),
             class: &class,
             title: &title,
@@ -358,7 +368,7 @@ fn window_title(window: HWND) -> String {
     }
 }
 
-fn process_path(pid: u32) -> String {
+pub(super) fn process_path(pid: u32) -> String {
     // SAFETY: the process handle is query-only, the buffer has the advertised capacity,
     // and the handle is closed after the query.
     unsafe {

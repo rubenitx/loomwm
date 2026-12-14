@@ -11,6 +11,8 @@ use loom_config::{Config, DoubleTapModifier, MouseAction, MouseButton, RemapKey}
 use loom_core::Command;
 
 use double_tap::{DoubleTap, Input};
+#[cfg(windows)]
+pub(super) use remap::InjectedKeys;
 pub(super) use remap::Target;
 use remap::{RemapTable, Remapper};
 pub(super) use wheel::Axis;
@@ -75,27 +77,23 @@ impl Engine {
         }
     }
 
-    /// Switch to a new configuration; returns the remapped keys that were held and must be
-    /// released before the new tables take over.
-    pub fn replace(&mut self, mut new: Self) -> Vec<Target> {
-        let released = self.remapper.release_all();
+    /// Keep in-flight key routes while replacing the tables used for new presses.
+    pub fn replace(&mut self, mut new: Self) {
+        new.remapper.keep_routes_from(&mut self.remapper);
         new.capturing = self.capturing;
         new.swallowed_buttons = self.swallowed_buttons;
         *self = new;
-        released
     }
 
     pub fn set_capture(&mut self, capturing: bool) -> Vec<Target> {
-        if self.capturing == capturing {
-            return Vec::new();
-        }
         self.capturing = capturing;
         self.double_tap = DoubleTap::new(self.double_tap_ms);
         self.release_all()
     }
 
     pub fn wants_keyboard(&self) -> bool {
-        !self.capturing && (self.has_double_taps() || self.has_remaps())
+        !self.capturing
+            && (self.has_double_taps() || self.has_remaps() || self.remapper.has_replaced_keys())
     }
 
     pub fn wants_mouse(&self) -> bool {
@@ -134,8 +132,13 @@ impl Engine {
 
     pub fn tracks_key(&self, vk: u8) -> bool {
         !self.capturing
-            && (self.remapper.maps(vk)
+            && (self.remapper.routes(vk)
                 || (self.has_double_taps() && matches!(classify(vk), Input::Modifier { .. })))
+    }
+
+    #[cfg(windows)]
+    pub fn replaced_key(&self, vk: u32) -> bool {
+        u8::try_from(vk).is_ok_and(|vk| self.remapper.is_replaced(vk))
     }
 
     pub fn hold_pending(&self) -> bool {

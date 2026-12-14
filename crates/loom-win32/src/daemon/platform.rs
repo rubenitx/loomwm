@@ -63,7 +63,7 @@ const WAKE_REQUESTS: u32 = WM_APP + 2;
 pub(super) enum Request {
     Command(Command),
     InputCommand(Command),
-    Focus(WindowId),
+    Focus(WindowId, u32),
     OverlayVisibility(bool),
     AppBarPosition(MonitorId, Option<i32>),
     CaptureKeys(bool),
@@ -460,16 +460,18 @@ fn run(
                                 );
                                 continue;
                             }
-                            state.focus_history.focus(id);
                             foreground = Some(id);
+                            continue;
                         }
                     }
                     refresh = true;
                 }
                 if let Some(id) = foreground
                     && id == windows::id(focus::foreground())
+                    && state.sync_focus(id)
                 {
-                    state.sync_focus(id);
+                    state.focus_history.focus(id);
+                    refresh = true;
                 }
                 if refresh {
                     state.refresh(None, &channels);
@@ -583,8 +585,15 @@ impl Drop for ThreadTimer {
     }
 }
 
+struct FocusTarget {
+    id: WindowId,
+    reason: &'static str,
+    scheduled: Option<u32>,
+}
+
 struct PendingQuake {
     started: Instant,
+    scheduled: u32,
     launch: QuakeLaunch,
     timer: ThreadTimer,
 }
@@ -613,7 +622,7 @@ struct State {
     focus_requests: FocusRequests,
     overlay_visible: bool,
     pending_quake: Option<PendingQuake>,
-    quake_focus: Option<WindowId>,
+    quake_focus: Option<FocusTarget>,
     dim: dim::Overlays,
     hotkeys: hotkeys::Hotkeys,
     input: input::InputLayer,
@@ -850,8 +859,12 @@ impl State {
         if !self.world.adopt_quake(id) {
             return false;
         }
-        self.pending_quake = None;
-        self.quake_focus = Some(id);
+        let scheduled = self.pending_quake.take().map(|pending| pending.scheduled);
+        self.quake_focus = Some(FocusTarget {
+            id,
+            reason: "Quake window adoption",
+            scheduled,
+        });
         windows::remember(id, candidate.original, true);
         self.focus_history.track(id);
         Arc::make_mut(&mut self.metadata).insert(id, candidate.meta.clone());
@@ -919,11 +932,13 @@ impl State {
             return;
         };
         let started = Instant::now();
+        let scheduled = focus::tick();
         let executable = self.config.quake.command.trim();
         match process::Command::new(executable).spawn() {
             Ok(child) => {
                 self.pending_quake = Some(PendingQuake {
                     started,
+                    scheduled,
                     launch: QuakeLaunch {
                         pid: child.id(),
                         executable: executable.to_owned(),
@@ -937,7 +952,11 @@ impl State {
     }
 
     fn remove(&mut self, id: WindowId, restore: bool) {
-        if self.quake_focus == Some(id) {
+        if self
+            .quake_focus
+            .as_ref()
+            .is_some_and(|target| target.id == id)
+        {
             self.quake_focus = None;
         }
         if self.metadata.contains_key(&id) {
@@ -952,7 +971,11 @@ impl State {
     fn suspend(&mut self, id: WindowId) {
         windows::cancel_animation(id);
         if self.world.floating_mode(id) != FloatingMode::Workspace {
-            if self.quake_focus == Some(id) {
+            if self
+                .quake_focus
+                .as_ref()
+                .is_some_and(|target| target.id == id)
+            {
                 self.quake_focus = None;
             }
             self.world.park_overlay(id);
@@ -973,11 +996,14 @@ impl State {
         self.sync_focus(windows::id(focus::foreground()));
     }
 
-    fn sync_focus(&mut self, id: WindowId) {
-        if !self.metadata.contains_key(&id) {
-            self.inspect(id);
+    fn sync_focus(&mut self, id: WindowId) -> bool {
+        if !self.metadata.contains_key(&id)
+            || !windows::inspect(id)
+                .is_some_and(|candidate| candidate.rules(&self.config).ignore != Some(true))
+        {
+            return false;
         }
-        self.world.on_focus(id);
+        self.world.on_focus(id)
     }
 
     fn start_capture(&mut self) {
@@ -1075,9 +1101,23 @@ impl State {
                 if effects.toggle_dim {
                     self.config.dim.enabled = !self.config.dim.enabled;
                 }
-                effects.focus
+                effects.focus.map(|id| FocusTarget {
+                    id,
+                    reason: "command effect",
+                    scheduled: None,
+                })
             }
-            Request::Focus(id) => self.world.on_focus(id).then_some(id),
+            Request::Focus(id, scheduled) => {
+                let target = FocusTarget {
+                    id,
+                    reason: "focus request",
+                    scheduled: Some(scheduled),
+                };
+                if focus::blocked(windows::hwnd(id), target.reason, target.scheduled) {
+                    return false;
+                }
+                self.world.on_focus(id).then_some(target)
+            }
             Request::AppBarPosition(monitor, bottom) => {
                 if let Some(bottom) = bottom {
                     self.appbar_bottoms.insert(monitor, bottom);
@@ -1192,18 +1232,21 @@ impl State {
         self.border.sync(target);
     }
 
-    fn refresh(&mut self, target: Option<WindowId>, channels: &Channels) {
-        let adopted = self
-            .quake_focus
-            .take()
-            .filter(|&id| self.world.on_focus(id));
-        let target = adopted.or(target);
-        if let Some(id) = target {
-            // SAFETY: GetTickCount takes no arguments.
-            self.focus_requests.record(id, unsafe { GetTickCount() });
-            if self.world.floating_mode(id) != FloatingMode::Workspace {
-                windows::restore_minimized(id);
+    fn refresh(&mut self, target: Option<FocusTarget>, channels: &Channels) {
+        let adopted = self.quake_focus.take().filter(|target| {
+            if focus::blocked(windows::hwnd(target.id), target.reason, target.scheduled) {
+                self.world.park_overlay(target.id);
+                false
+            } else {
+                self.world.on_focus(target.id)
             }
+        });
+        let target = adopted.or(target);
+        if let Some(target) = &target
+            && self.world.floating_mode(target.id) != FloatingMode::Workspace
+            && !focus::blocked(windows::hwnd(target.id), target.reason, target.scheduled)
+        {
+            windows::restore_minimized(target.id);
         }
         let pass = windows::PlacementPass {
             screen: monitors::screen(),
@@ -1227,10 +1270,11 @@ impl State {
         if events::ending_session() {
             return;
         }
-        if let Some(id) = target
-            && !focus::activate(windows::hwnd(id))
-        {
-            log::debug!("Windows denied activating managed HWND {}", id.0);
+        if let Some(target) = target {
+            let tick = focus::tick();
+            if focus::activate(windows::hwnd(target.id), target.reason, target.scheduled) {
+                self.focus_requests.record(target.id, tick);
+            }
         }
         let foreground = windows::id(focus::foreground());
         let managed_foreground = (self.metadata.contains_key(&foreground)

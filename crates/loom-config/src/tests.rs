@@ -674,3 +674,20 @@ fn insights_are_on_by_default_can_be_turned_off_and_reject_unknown_keys() {
     let error = "[insights]\nupload = true".parse::<Config>().unwrap_err();
     assert!(error.to_string().contains("upload"), "{error}");
 }
+
+#[test]
+fn a_user_rule_can_override_a_built_in_launcher_exclusion() {
+    let config: Config = "[[rules]]\nmatch_process = \"Listary.exe\"\nignore = false"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        config
+            .match_rules(r"C:\Program Files\Listary.exe", "", "")
+            .ignore,
+        Some(false)
+    );
+    assert_eq!(
+        config.match_rules(r"C:\Raycast\Raycast.exe", "", "").ignore,
+        Some(true)
+    );
+}

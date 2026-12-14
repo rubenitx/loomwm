@@ -83,13 +83,7 @@ impl Config {
             .to_lowercase();
         let class = class.to_lowercase();
         let title = title.to_lowercase();
-        let mut matched = RuleMatch {
-            ignore: default_rules()
-                .iter()
-                .any(|rule| contains(&process_path, &rule.match_process))
-                .then_some(true),
-            ..RuleMatch::default()
-        };
+        let mut matched = RuleMatch::default();
         for rule in &self.rules {
             if contains(&process_path, &rule.match_process)
                 && contains(&class, &rule.match_class)
@@ -100,6 +94,14 @@ impl Config {
                 matched.workspace = matched.workspace.or(rule.workspace.as_deref());
                 matched.width = matched.width.or(rule.width);
             }
+        }
+        // Built-in launcher exclusions apply last, so a user rule can still override them.
+        if matched.ignore.is_none()
+            && default_rules()
+                .iter()
+                .any(|rule| contains(&process_path, &rule.match_process))
+        {
+            matched.ignore = Some(true);
         }
         matched
     }

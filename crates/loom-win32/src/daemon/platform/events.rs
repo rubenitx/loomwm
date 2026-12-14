@@ -231,7 +231,10 @@ unsafe extern "system" fn on_event(
     let id = managed_windows::id(hwnd);
     enqueue(match event {
         EVENT_SYSTEM_FOREGROUND => {
-            focus::record(id, event_tick, managed_windows::tracked(id));
+            // loomwm's own panels (overview, switcher, palette) hand focus back right after
+            // closing; treating them as foreign would make the guard deny that hand-off.
+            let own = crate::window_process::is_own(hwnd);
+            focus::record(id, event_tick, own || managed_windows::tracked(id));
             Event::Foreground(id, event_tick)
         }
         EVENT_OBJECT_DESTROY => Event::Destroy(id),

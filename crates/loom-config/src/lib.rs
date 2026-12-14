@@ -83,7 +83,13 @@ impl Config {
             .to_lowercase();
         let class = class.to_lowercase();
         let title = title.to_lowercase();
-        let mut matched = RuleMatch::default();
+        let mut matched = RuleMatch {
+            ignore: default_rules()
+                .iter()
+                .any(|rule| contains(&process_path, &rule.match_process))
+                .then_some(true),
+            ..RuleMatch::default()
+        };
         for rule in &self.rules {
             if contains(&process_path, &rule.match_process)
                 && contains(&class, &rule.match_class)
@@ -215,6 +221,15 @@ impl FromStr for Config {
             rules: raw.rules,
         })
     }
+}
+
+fn default_rules() -> &'static [Rule] {
+    static DEFAULT_RULES: std::sync::OnceLock<Vec<Rule>> = std::sync::OnceLock::new();
+    DEFAULT_RULES.get_or_init(|| {
+        toml::from_str::<RawConfig>(DEFAULT_TOML)
+            .expect("embedded default.toml is valid")
+            .rules
+    })
 }
 
 fn default_workspaces() -> Vec<WorkspaceConfig> {

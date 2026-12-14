@@ -65,9 +65,42 @@ fn parses_opt_in_dimming_with_the_default_strength() {
 }
 
 #[test]
+fn launcher_windows_are_ignored_even_with_an_existing_config() {
+    for config in [Config::default(), "[bar]\nenabled = false".parse().unwrap()] {
+        for executable in [
+            "Raycast.exe",
+            "PowerToys.PowerLauncher.exe",
+            "Microsoft.CmdPal.UI.exe",
+            "Flow.Launcher.exe",
+            "keypirinha.exe",
+            "Listary.exe",
+            "SearchHost.exe",
+            "SearchApp.exe",
+            "SearchUI.exe",
+            "StartMenuExperienceHost.exe",
+        ] {
+            let path = format!(r"C:\Program Files\{executable}");
+            assert_eq!(
+                config.match_rules(&path, "", "").ignore,
+                Some(true),
+                "{path}"
+            );
+        }
+        assert_eq!(config.match_rules("Explorer.exe", "", "").ignore, None);
+    }
+}
+
+#[test]
 fn documented_file_matches_defaults_and_has_every_binding() {
     let parsed = Config::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("default.toml")).unwrap();
-    assert_eq!(parsed, Config::default());
+    assert_eq!(parsed.rules, default_rules());
+    assert_eq!(
+        Config {
+            rules: Vec::new(),
+            ..parsed.clone()
+        },
+        Config::default()
+    );
     let expected = [
         ("alt+1", "workspace 1"),
         ("alt+shift+1", "move-to-workspace 1"),
@@ -176,7 +209,6 @@ fn documented_file_matches_defaults_and_has_every_binding() {
             width: 1,
         }
     );
-    assert!(parsed.rules.is_empty());
 }
 
 #[test]

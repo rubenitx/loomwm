@@ -1036,12 +1036,31 @@ fn parked(r: loom.Rect, own: loom.Rect, monitors: Vec<loom.Monitor>) -> loom.Rec
         loom.Rect { x: own.right() + clear, y: own.y, ..r }
         loom.Rect { x: own.x - clear - r.w, y: own.y, ..r }
     ]
+    // Borders can make it come out a little wider than asked, so it does not even go next to one.
+    let room: i32 = 16
     for s in spots {
+        let around = loom.Rect { x: s.x - room, y: s.y - room, w: s.w + room * 2, h: s.h + room * 2 }
         let free = true
-        for m in monitors { if m.bounds.touches(s) { free = false } }
+        for m in monitors { if m.bounds.touches(around) { free = false } }
         if free { return s }
     }
     loom.Rect { x: own.x, y: 30000, ..r }
+}
+
+test "a parked window keeps its distance from every monitor" {
+    // A laptop with a monitor standing up on its left, which reaches further down.
+    let laptop = loom.Rect.of(0, 0, 1920, 1080)
+    let tall = loom.Rect.of(-1080, 0, 1080, 1920)
+    let both: Vec<loom.Monitor> = [
+        loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }
+        loom.Monitor { id: 2, name: "B", bounds: loom.Rect.of(-1080, 0, 1080, 1920), work: loom.Rect.of(-1080, 44, 1080, 1828) }
+    ]
+    let at = parked(loom.Rect.of(1920, 70, 938, 935), laptop, both)
+    // Its edges come out a few pixels wider than what is asked for where scales differ.
+    let seen = loom.Rect.of(at.x - 4, at.y - 4, at.w + 8, at.h + 8)
+    assert !seen.touches(laptop) && !seen.touches(tall)
+    let alone: Vec<loom.Monitor> = [loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }]
+    assert parked(loom.Rect.of(2000, 70, 938, 935), laptop, alone) == loom.Rect.of(0, 1240, 938, 935)
 }
 
 /// Moves a window by so much and leaves the rest of it alone.

@@ -107,8 +107,9 @@ pub fn wait_for_end(pid: u32) -> Option<u32> needs { Proc, Kernel } {
 /// True for the first process that asks with this name, as long as it lives.
 pub fn first_instance(name: str) -> bool needs { Proc } {
     let mutex = Proc.create_mutex(0, 0, wide(name))
-    // Whoever owns it makes the wait time out (258); a dead owner leaves it free to take.
-    mutex == 0 || Proc.wait(mutex, 0) != 258
+    // 0: the first one is an administrator's and does not let us near it. Whoever owns it makes the wait
+    // time out (258); a dead owner leaves it free to take.
+    mutex != 0 && Proc.wait(mutex, 0) != 258
 }
 
 // ---------------------------------------------------------------- shared memory

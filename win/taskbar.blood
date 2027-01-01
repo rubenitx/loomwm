@@ -19,11 +19,12 @@ pub fn taskbar_can_clear() -> bool needs { Registry } {
 }
 
 /// Clears the taskbars, or gives them back their own background.
-pub fn clear_taskbars(clear: bool) needs { User, Dyn, Kernel, Com, std.Unsafe } {
+pub fn clear_taskbars(clear: bool) needs { User, Dyn, Kernel, Proc, Com, std.Unsafe } {
     let user = Dyn.load(wide("user32.dll"), 0, 0x800)
     let set = Dyn.find_name(user, b"SetWindowCompositionAttribute\0")
+    if set == 0 { return }
     let at = Kernel.local_alloc(0x40, 48)
-    if set == 0 || at == 0 { return }
+    if at == 0 { return }
     // `ACCENT_POLICY` (state, flags, colour, animation), which Windows does not document, and after
     // it what points at it: attribute 19, its address and its size. State 2: clear.
     let words = std.ffi.MutPtr.from_raw<u32>(at)
@@ -34,6 +35,7 @@ pub fn clear_taskbars(clear: bool) needs { User, Dyn, Kernel, Com, std.Unsafe } 
     wide_words.write_at(3, at)
     wide_words.write_at(4, 16)
     for h in taskbars() { let _ = Com.p(set, h, at + 16) }
+    let _ = Proc.free(at)
 }
 
 /// How the taskbar behaves: 1 hides itself, 2 always on top.

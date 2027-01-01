@@ -44,7 +44,14 @@ foreach ($f in 'loomwm.exe', 'loomc.exe') { if (-not (Test-Path (Join-Path $From
 
 Stop-Loom
 New-Item -ItemType Directory -Force $home_ | Out-Null
-foreach ($f in 'loomwm.exe', 'loomc.exe') { Copy-Item (Join-Path $From $f) $home_ -Force; Unblock-File (Join-Path $home_ $f) }
+foreach ($f in 'loomwm.exe', 'loomc.exe') {
+  $to = Join-Path $home_ $f
+  # One that is still ending cannot be written over, but it can be renamed.
+  Remove-Item "$to.old" -Force -ErrorAction SilentlyContinue
+  if (Test-Path $to) { Move-Item $to "$to.old" -Force }
+  Copy-Item (Join-Path $From $f) $to; Unblock-File $to
+  Remove-Item "$to.old" -Force -ErrorAction SilentlyContinue
+}
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
 $link.TargetPath = Join-Path $home_ 'loomwm.exe'; $link.WorkingDirectory = $home_; $link.Description = 'Your windows, on a strip'; $link.Save()
 Set-UserPath { param($p) if ($p -contains $home_) { $p } else { $p + $home_ } }

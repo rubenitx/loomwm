@@ -2,7 +2,7 @@
 /// Pure Blood with no host access, so every rule is a test that runs anywhere.
 Package {
     name: "loom"
-    version: "0.2.0"
+    version: "0.3.0"
     caps: []
     deps: [
         Dep { name: "motion", source: .Blood }

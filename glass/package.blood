@@ -2,7 +2,7 @@
 /// Pure Blood; `app` draws it with the Windows compositor.
 Package {
     name: "glass"
-    version: "0.2.0"
+    version: "0.3.0"
     caps: []
     deps: [
         Dep { name: "motion", source: .Blood }

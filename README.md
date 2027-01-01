@@ -85,7 +85,7 @@ presses, <kbd>←</kbd> <kbd>→</kbd> change what is in hand.
 | A terminal whose title spins twelve times a second | 0 ms of processor in 10 s |
 | 6,400 commands at random, programs opening and closing | 26 MB of private memory, 3 ms of processor each |
 | Every processor busy with something else | The strip answers a key in a tenth of a second, a quarter at worst |
-| Download | 1.5 MB, two programs, nothing else to install |
+| Download | 1.7 MB, two programs, nothing else to install |
 
 - **Several monitors**, each with its own strip and scale. Unplug one and its workspaces wait on another; plug it again and they
   go back, each window to its place.

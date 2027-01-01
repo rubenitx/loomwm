@@ -54,12 +54,12 @@ pub fn Search.look(mut s: Search, entries: Vec<Entry>) {
     let m = fuzzy.Matcher.new(.Insensitive)
     let plain = without_accents(query)
     for e in entries {
-        // A word in the title counts more than the same word in the detail; windows win ties.
+        // A program goes by its name; a window by that or by what is in it, and it comes first, because
+        // going to windows is what one does all day.
         let title = m.score_only(plain, without_accents(e.title)) ?? 0
         let all = m.score_only(plain, without_accents("${e.title} ${e.detail}")) ?? 0
         if title == 0 && all == 0 { continue }
-        let bonus: i64 = match e.hit { .Window(_) => 12, .Program(_) => 4, .Do(_) => 0 }
-        let score = std.num.max(title * 2, all) + bonus
+        let score = match e.hit { .Window(_) => std.num.max(title, all) * 2 + 12, .Program(_) => std.num.max(title * 2, all) + 4, .Do(_) => std.num.max(title, all) }
         let clear = clearness("${e.title} ${e.detail}", plain)
         let at: u64 = 0
         for f in s.found { if f.clear > clear || (f.clear == clear && f.score >= score) { at += 1 } }
@@ -290,6 +290,10 @@ test "what is clearly there leaves scattered letters out" {
     s.text = "w2"
     s.look(list)
     assert s.found.map(|f| f.hit) == [Hit.Window(4), .Do(.Space(2))]
+    list.push(Entry { hit: .Do(.Pause), title: "Pausar loomwm", detail: "Acción" })
+    s.text = "loomwm"
+    s.look(list)
+    assert s.found[0].hit == .Window(2)
     // Nothing says it clearly: then the letters in order are enough.
     s.text = "wztm"
     s.look(list)

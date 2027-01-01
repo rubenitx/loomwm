@@ -994,11 +994,12 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
             d.known.insert(s.id, Known { bare: !k.bare, ..k })
             continue
         }
-        if win.User.is_zoomed(s.id) != 0 && s.kind is .Tiled {
+        if win.User.is_zoomed(s.id) != 0 && !whole && !(s.kind is .Floating) {
             let _ = win.User.show_window_async(s.id, 4)
             d.known.insert(s.id, Known { at: .None, calm_at: now + SECOND, ..k })
             let _ = d.world.focused_by_os(s.id)
-            let _ = d.world.run(.Wide)
+            // From full screen its button takes it back to its column.
+            if !d.world.filled(s.id, false) { let _ = d.world.run(.Wide) }
             changed = true
             continue
         }

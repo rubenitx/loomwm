@@ -107,7 +107,9 @@ Pin $w -2; Away-And-Back $w
 # With the mouse, and on a window that has been there for a while: nobody is waiting for it to move any more.
 Loom focus-first; Start-Sleep -Seconds 5; $w = Rect (Window (Front)); Click ($w.Right - 76) ($w.Top + 15); Start-Sleep -Seconds 2
 Check 'the maximise button is full width' ((State | Where-Object Focus).W -gt ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width * 0.9) -and -not (Astray)) (State | Where-Object Focus | Out-String)
-Loom wide; $last = Front; [void][E2E.W]::PostMessageW((Window $last), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Seconds 2
+Loom wide; Loom fullscreen; $full = (State | Where-Object Focus).Kind; $w = Rect (Window (Front)); Click ($w.Right - 76) ($w.Top + 15); Start-Sleep -Seconds 2
+Check 'and in full screen it takes the window back to its column' ($full -eq 'Fullscreen' -and (State | Where-Object Focus).Kind -eq 'Tiled' -and -not (Astray)) "$full / $(State | Where-Object Focus | Out-String)"
+$last = Front; [void][E2E.W]::PostMessageW((Window $last), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Seconds 2
 Check 'when a window closes the one beside it gets the keyboard' ((Front) -match '^W\d$' -and (Front) -ne $last) (Front)
 
 'islands'

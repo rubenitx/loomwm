@@ -915,7 +915,8 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
     if r.paused && !runs_paused(c) { return }
     if r.practise(c, now) { return }
     match r.desk.world.run(c) {
-        .None => {}
+        // You are there already, but the keyboard may be with a program that we leave alone.
+        .None => if c is .Focus(_) | .FocusFirst | .FocusLast | .Space(_) { r.follow(now) }
         .Changed => r.follow(now)
         .Ask(what) => match what {
             .Quit => r.leaving = true

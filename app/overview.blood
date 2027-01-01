@@ -224,12 +224,13 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, tags: Vec<Tag>, fo
                 v.springs(motion.Spring { duration: 0.20, bounce: 0.0 })
             }
         }
+        // The light goes from window to window under what they wear.
+        for s in p.spots { if focus == .Some(s.id) { light_around(mut v, s.drawn(p.zoom), bounds, scale, light, 1.0) } }
         // The one you are on goes last, above the others.
         for on in [false, true] {
             for s in p.spots {
                 if (focus == .Some(s.id)) != on { continue }
                 let r = s.drawn(p.zoom)
-                if on { light_around(mut v, r, bounds, scale, light, 1.0) }
                 for x in tags { if x.id == s.id { tag_view(mut v, x, r, pill_at(p, r, bounds, scale), if on { .Some(title.clone()) } else { .None }, bounds, scale) } }
             }
         }

@@ -22,6 +22,8 @@ struct Running {
     minute: u64 = 0
     /// Windows over each monitor that take mouse and keyboard while the overview is open.
     lenses: Vec<(u64, u64)> = []
+    /// Esc has taken a window out of the hand of the button that is still down.
+    let_go_of_click: bool = false
     /// The out-of-focus wallpaper has to be made again.
     stale_haze: bool = true
     lang: loom.Lang
@@ -111,7 +113,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
         r.hooks.push(win.listen(lo, hi, 0))
     }
     r.bind_keys()
-    r.screens_changed()
+    r.screens_changed(win.now_ns())
     // The strip is reserved already: dying while adopting must still release it.
     r.guard.note(r.places())
     r.dress_taskbar(r.desk.settings.taskbar)
@@ -314,7 +316,13 @@ fn Running.mark_focus(mut r: Running) needs { win.Os, std.Unsafe } {
 
 /// Opens or closes the overview.
 fn Running.look_from_afar(mut r: Running, far: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
-    if r.desk.far == far || (far && !r.kit.has_stage()) { return }
+    if r.turn_camera(far) { r.follow(now) }
+}
+
+/// Takes the camera away or back. False when it is there already.
+fn Running.turn_camera(mut r: Running, far: bool) -> bool needs { win.Os, std.Unsafe } {
+    if r.desk.far == far || (far && !r.kit.has_stage()) { return false }
+    if !far { r.let_fall() }
     r.desk.far = far
     r.desk.hover = .None
     for (monitor, h) in r.lenses {
@@ -325,7 +333,15 @@ fn Running.look_from_afar(mut r: Running, far: bool, now: u64) needs { Outside, 
         }
     }
     if far { for s in r.strands { s.raise() } }
-    r.follow(now)
+    true
+}
+
+/// Lets go of the window the mouse is carrying in the overview, which stays where it was.
+fn Running.let_fall(mut r: Running) needs { win.Os, std.Unsafe } {
+    let .Some(c) = r.desk.carried else { return }
+    r.desk.carried = .None
+    let _ = win.User.release_capture()
+    for s in r.desk.stages { s.unhand(r.kit, c.id) }
 }
 
 /// Whether an island is open and has the keyboard.
@@ -483,7 +499,7 @@ fn Running.hear(mut r: Running, m: win.Msg) needs { Outside, std.Unsafe, glass.R
                 r.renew_panel(now)
                 r.draw_islands(now)
             }
-            if r.screens_changed() { r.refresh(now) }
+            if r.screens_changed(now) { r.refresh(now) }
             // Windows takes a moment to have done with them: parked ones may have come back on screen.
             if !r.paused { r.soon(now + SECOND, .LookOver) }
         }
@@ -534,11 +550,19 @@ fn Running.through_lens(mut r: Running, m: win.Msg, now: u64) needs { Outside, s
             0x24 => r.obey(.FocusFirst, now)
             0x23 => r.obey(.FocusLast, now)
             0x2E => r.obey(.Close, now)
-            0x0D | 0x1B | 0x20 => r.look_from_afar(false, now)
+            0x0D | 0x20 => r.look_from_afar(false, now)
+            0x1B => if r.desk.carried.is_some() {
+                r.let_fall()
+                r.let_go_of_click = true
+                r.refresh(now)
+            } else {
+                r.look_from_afar(false, now)
+            }
             _ => if m.wparam >= 0x31 && m.wparam <= 0x39 { r.obey(.Space((m.wparam - 0x30).to_u32()), now) }
         }
         // WM_LBUTTONDOWN
         0x0201 => {
+            r.let_go_of_click = false
             r.desk.pick_up(m.x, m.y)
             let _ = win.User.set_capture(m.hwnd)
         }
@@ -560,6 +584,11 @@ fn Running.through_lens(mut r: Running, m: win.Msg, now: u64) needs { Outside, s
         0x020A => r.obey(if (m.wparam >> 16).to_i16() > 0 { .Focus(.Up) } else { .Focus(.Down) }, now)
         // WM_LBUTTONUP
         0x0202 => {
+            // The button that carried a window comes up after Esc: that is no click.
+            if r.let_go_of_click {
+                r.let_go_of_click = false
+                return
+            }
             let _ = win.User.release_capture()
             let held: u64 = if r.desk.carried is .Some(c) { c.id } else { 0 }
             if r.desk.put_down() {
@@ -841,6 +870,13 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
     match event {
         // EVENT_FOREGROUND. By the time we hear it, the focus may have moved on again.
         0x0003 => if win.User.foreground() == id {
+            // The overview has lost the keyboard to the Start menu, another program... It gets out of
+            // the way, and leaves the keyboard where it is.
+            if r.desk.far && win.class_of(id) != win.CLASS_NAME && r.turn_camera(false) {
+                let _ = r.desk.world.focused_by_os(id)
+                r.refresh(now)
+                return
+            }
             // The window you were in has just gone and Windows gave the keyboard to any other. The one
             // beside it is the one you want.
             if r.desk.scene.focus is .Some(was) {
@@ -896,7 +932,7 @@ fn Running.start_over_bars(mut r: Running, now: u64) needs { Outside, std.Unsafe
 }
 
 /// Monitors, scale or work area may have changed.
-fn Running.screens_changed(mut r: Running) -> bool needs { win.Os, std.Unsafe } {
+fn Running.screens_changed(mut r: Running, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
     if !r.desk.read_screens(r.kit) { return false }
     let same = r.strands.len() == r.desk.world.monitors.len()
     for i in 0..r.strands.len() {
@@ -907,6 +943,8 @@ fn Running.screens_changed(mut r: Running) -> bool needs { win.Os, std.Unsafe } 
         }
     }
     if same { return true }
+    // What is open hangs from islands and lenses that are about to be made again.
+    r.fold(now)
     for s in mut r.strands { s.close(r.kit) }
     r.strands.clear()
     for (_, h) in r.lenses { let _ = win.User.destroy_window(h) }

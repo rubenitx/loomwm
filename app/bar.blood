@@ -117,8 +117,10 @@ fn Strand.reach(s: Strand, height: i32) needs { win.Os } {
 /// Back on top of whatever has just been shown.
 pub fn Strand.raise(s: Strand) needs { win.Os } {
     let keep = win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER
+    // Only what is in sight: a hidden one left on top would be a trap for the window below it.
+    if s.away { return }
     let _ = win.User.set_window_pos(s.picture, win.HWND_TOPMOST, 0, 0, 0, 0, keep)
-    for t in s.touch { let _ = win.User.set_window_pos(t.hwnd, win.HWND_TOPMOST, 0, 0, 0, 0, keep) }
+    for t in s.touch { if t.shown { let _ = win.User.set_window_pos(t.hwnd, win.HWND_TOPMOST, 0, 0, 0, 0, keep) } }
 }
 
 /// Takes everything off the screen, for a program in full screen, or puts it back.

@@ -372,6 +372,10 @@ fn Desk.arrange_far(mut d: Desk, mut k: Kit, move next: loom.Scene, followers: V
         }
         for i in 0..d.stages.len() {
             if d.stages[i].monitor != monitor { continue }
+            // A window closed from here is not in the plan any more, and what is left of it fades.
+            for id in d.stages[i].players() {
+                if moves.find_index(|x| x.id == id).is_none() { moves.push(Move { id, from: .None, to: .None }) }
+            }
             let others = if d.stages[i].is_up() { [] } else { d.bystanders(bounds, followers) }
             if !d.stages[i].play(mut k, moves, others, spring, now) { continue }
             // The light leaves from around the window as it is now, and goes back with it.

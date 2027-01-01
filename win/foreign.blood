@@ -84,7 +84,8 @@ pub fn is_app_window(hwnd: u64) -> bool needs { User, Dwm } {
     let ex = User.get_window_long(hwnd, GWL_EXSTYLE)
     if (style & WS_CHILD) != 0 { return false }
     if (ex & EX_NOACTIVATE.to_i64()) != 0 && (ex & EX_APPWINDOW) == 0 { return false }
-    if (ex & EX_TOOLWINDOW.to_i64()) != 0 { return false }
+    // What stays on top of everything belongs to no workspace: picture in picture, pinned notes.
+    if (ex & (EX_TOOLWINDOW | EX_TOPMOST).to_i64()) != 0 { return false }
     // 4: GW_OWNER. Dialogs belong to their window and move with it; some old programs hang their main
     // window from one nobody sees.
     let owner = User.get_window(hwnd, 4)

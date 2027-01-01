@@ -65,6 +65,9 @@ struct Running {
     hint: Hint = Hint {}
     /// The window whose icon the pointer is over.
     peek: u64 = 0
+    /// The title on the islands, and when they can show the next one.
+    titled: str = ""
+    next_title: u64 = 0
     /// Sent by the shell when its taskbar is new: it has forgotten us.
     taskbar_message: u32
     /// Commands whose shortcut another program has already.
@@ -234,12 +237,13 @@ fn Running.show_landing(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
     }
 }
 
-/// The islands step aside on the monitors that a program has taken whole.
+/// The islands step aside on the monitors that a program has taken whole, unless one of them is open.
 fn Running.cover_strands(mut r: Running) needs { win.Os } {
     for i in 0..r.strands.len() {
+        let monitor = r.strands[i].monitor
         let full = r.strands[i].covered
-        for s in r.desk.scene.seats { if s.kind is .Fullscreen && s.shown && s.monitor == r.strands[i].monitor && r.desk.scene.focus == .Some(s.id) { full = true } }
-        r.strands[i].step_aside(full && !r.desk.far)
+        for s in r.desk.scene.seats { if s.kind is .Fullscreen && s.shown && s.monitor == monitor { full = true } }
+        r.strands[i].step_aside(full && !r.desk.far && !(r.is_open() && r.open_on == monitor))
     }
 }
 
@@ -334,6 +338,7 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
         b.wide = r.strands[i].bounds.w.to_f32() / r.strands[i].scale
         b.groups = fitted(std.mem.replace(mut b.groups, []), b.shown, b.wide * 0.5)
         b.loud = r.loud
+        if r.desk.world.focused_monitor() == .Some(r.strands[i].monitor) { r.titled = b.title.clone() }
         let open: Option<(u64, u64)> = .None
         if r.is_open() && r.open_on == r.strands[i].monitor {
             b.search = r.search.clone()
@@ -373,6 +378,7 @@ fn bar_of(d: Desk, monitor: u64, peek: u64) -> Bar needs { win.User } {
             b.light = match d.settings.look.light { .App => p.light, .Color(c) => 0xFF00_0000 | c }
         }
         b.title = tidy_title(win.title_of(id), b.app_name)
+        b.window = id
     }
     b
 }
@@ -382,15 +388,37 @@ fn space_named(d: Desk, number: u32) -> Option<u64> {
     .None
 }
 
-/// The title without the program's own name at its end, which is already on the island.
+/// The title without the program's own name at its end, which is already on the island, and without the
+/// sign at its start that terminals turn round while something is at work.
 fn tidy_title(raw: str, app_name: str) -> str {
     // Edge writes its own name with an invisible space in it.
     let title = raw.replace("\u{200B}", "")
+    let at = title.find(" ") ?? 0
+    if at > 0 && turns(title[..at]) { title = title[at + 1..].clone() }
     for mark in [" - ", " — ", " – ", " | "] {
         let tail = "$mark$app_name"
         if !app_name.is_empty() && title.ends_with(tail) { return title[..title.len() - tail.len()].clone() }
     }
     if title == app_name { "" } else { title.clone() }
+}
+
+/// Whether it is one of the signs that programs turn round while they work: dots of braille, quarters
+/// of a circle, little stars.
+fn turns(sign: str) -> bool {
+    let n: u64 = 0
+    for c in sign.chars() {
+        let u: u32 = c
+        if !((u >= 0x2800 && u <= 0x28FF) || (u >= 0x25D0 && u <= 0x25D3) || (u >= 0x2722 && u <= 0x274B) || u == 0xB7) { return false }
+        n += 1
+    }
+    n == 1
+}
+
+test "a title is what the window is about" {
+    assert tidy_title("On looms - Microsoft\u{200B} Edge", "Microsoft Edge") == "On looms"
+    assert tidy_title("Paint", "Paint") == "" && tidy_title("● main.rs - Code", "Code") == "● main.rs"
+    for sign in ["⠋", "⠙", "✳", "✻", "◐", "·"] { assert tidy_title("$sign Building", "WezTerm") == "Building" }
+    assert tidy_title("⠋", "WezTerm") == "⠋" && tidy_title("a b", "WezTerm") == "a b"
 }
 
 // ---------------------------------------------------------------- messages
@@ -448,6 +476,7 @@ fn Running.hear(mut r: Running, m: win.Msg) needs { Outside, std.Unsafe, glass.R
         if r.strands[i].fullscreen_news(m) is .Some(away) {
             r.strands[i].covered = away
             r.cover_strands()
+            r.soon(now + SECOND * 15 / 100, .LookOver)
             return
         }
         if r.strands[i].owns(m.hwnd) {
@@ -563,6 +592,7 @@ fn Running.end_search(mut r: Running, back: bool, now: u64) needs { Outside, std
     r.wanted.clear()
     r.stale_menu = true
     r.draw_islands(now)
+    r.soon(now + SECOND * 4 / 10, .Cover)
     win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }
@@ -723,9 +753,22 @@ fn Running.shell(mut r: Running, code: u32, id: u64, now: u64) needs { Outside, 
         // Being maximised or minimised, with its button or a shortcut of Windows
         5 => r.soon(now + SECOND * 25 / 100, .LookOver)
         // Title or icon changed
-        6 => if r.desk.scene.focus == .Some(id) { r.draw_islands(now) } else if !r.desk.manages(id) { if r.desk.appeared(id) { r.refresh(now) } }
+        6 => if r.desk.scene.focus == .Some(id) { r.title_changed(now) } else if !r.desk.manages(id) { if r.desk.appeared(id) { r.refresh(now) } }
         _ => {}
     }
+}
+
+/// The title of the window in hand is another one. Some programs write there many times a second what
+/// they are doing, so it is read four times a second at most, and only drawn when it says something new.
+fn Running.title_changed(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if now < r.next_title {
+        r.soon(r.next_title, .Retitle)
+        return
+    }
+    r.next_title = now + SECOND / 4
+    let .Some(id) = r.desk.scene.focus else { return }
+    let name: str = if r.desk.program_of(id) is .Some(p) { p.name.clone() } else { "" }
+    if tidy_title(win.title_of(id), name) != r.titled { r.draw_islands(now) }
 }
 
 fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {

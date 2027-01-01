@@ -18,6 +18,8 @@ struct Known {
     least: win.Point
     /// The shell knows that it takes the whole monitor.
     full: bool = false
+    /// It has taken the whole monitor by itself (a video, a game), and we leave it alone.
+    alone: bool = false
     /// Times in a row it has been found somewhere else than where we put it.
     strays: u32 = 0
     /// It is still undoing a maximise: nothing to conclude from it until then.
@@ -564,6 +566,8 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
         let bounds = d.bounds_of(s.monitor)
         // A floating window is where its user left it, even across two screens.
         let wanted: Option<loom.Rect> = if s.shown && s.rect.touches(bounds) && (s.kind is .Floating || !d.spills(s.rect, s.monitor)) { .Some(s.rect) } else { .None }
+        let alone = k.alone && s.kind is .Fullscreen
+        if alone && wanted.is_some() && k.at is .Some(now) && now.touches(bounds) { continue }
         let target = wanted ?? parked(s.rect, bounds, d.world.monitors)
         if !last && k.at is .Some(now) {
             if wanted.is_some() {
@@ -575,12 +579,13 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
             }
         }
         if k.at == .Some(target) { continue }
-        let full = s.kind is .Fullscreen && wanted.is_some()
+        let full = s.kind is .Fullscreen && wanted.is_some() && !alone
         if full != k.full { win.tell_fullscreen(s.id, full) }
         let scale: f32 = k.scale
         for m in d.world.monitors { if m.id == s.monitor { scale = m.scale.to_f32() } }
         let trim = rescaled(k.trim, k.scale, scale)
-        seat(s.id, target, trim)
+        // Without its frame it has no borders either.
+        seat(s.id, target, if alone { win.Trim {} } else { trim })
         if k.at is .Some(was) { for f in followers { if f.owner == s.id { nudge(f.id, target.x - was.x, target.y - was.y) } } }
         d.known.insert(s.id, Known { at: .Some(target), full, trim, scale, ..k })
     }
@@ -620,14 +625,36 @@ fn straying(put: loom.Rect, real: loom.Rect, least: win.Point, strays: u32) -> S
     if strays < 3 { .Astray } else { .Settled }
 }
 
+/// Whether a window reaches every edge of a monitor. Browsers leave a line free below while another
+/// window has the keyboard.
+fn covers(r: loom.Rect, screen: loom.Rect) -> bool {
+    r.x <= screen.x && r.y <= screen.y && r.right() >= screen.right() && r.bottom() >= screen.bottom() - 2
+}
+
+test "covering a monitor is reaching all its edges" {
+    let screen = loom.Rect.of(1920, 0, 1600, 900)
+    assert covers(screen, screen) && covers(loom.Rect.of(1920, 0, 1600, 899), screen) && covers(loom.Rect.of(0, 0, 3520, 1080), screen)
+    assert !covers(loom.Rect.of(1932, 56, 1576, 784), screen) && !covers(loom.Rect.of(1920, 44, 1600, 856), screen)
+}
+
 /// Looks whether the windows are where they were put, and sets right what is not: some cannot be that
-/// small, some remember a place of their own when they start, and some have just been maximised with
-/// their own button, which for us is taking all the width. True when the model has changed.
+/// small, some remember a place of their own when they start, some have taken the whole monitor, which
+/// is theirs until they let go, and some have just been maximised with their own button, which for us
+/// is taking all the width. True when the model has changed.
 pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
     let changed = false
     for s in d.scene.seats.clone() {
         let .Some(k) = d.known.lookup(s.id) else { continue }
-        if now < k.calm_at || !s.shown || s.kind is .Fullscreen || d.held == .Some(s.id) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }
+        if now < k.calm_at || !s.shown || d.held == .Some(s.id) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }
+        let real = to_rect(win.frame_of(s.id))
+        let whole = win.User.is_zoomed(s.id) == 0 && covers(real, d.bounds_of(s.monitor))
+        if k.alone != whole && (k.alone || !(s.kind is .Fullscreen)) {
+            d.known.insert(s.id, Known { alone: whole, at: if whole { .Some(real) } else { .None }, calm_at: now + SECOND / 4, ..k })
+            let _ = d.world.filled(s.id, whole)
+            changed = true
+            continue
+        }
+        if s.kind is .Fullscreen { continue }
         if win.User.is_zoomed(s.id) != 0 && s.kind is .Tiled {
             let _ = win.User.show_window_async(s.id, 4)
             d.known.insert(s.id, Known { at: .None, calm_at: now + SECOND, ..k })
@@ -638,7 +665,6 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
         }
         let .Some(put) = k.at else { continue }
         if !put.touches(d.bounds_of(s.monitor)) { continue }
-        let real = to_rect(win.frame_of(s.id))
         let trim = win.trim_of(s.id)
         if trim != k.trim {
             // Its borders are not what we counted on, so it is a few pixels off.

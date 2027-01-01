@@ -551,3 +551,17 @@ test "a landing can be in a workspace that is not on show, and is marked where i
     assert seats[0].id == 3 && seats[0].space == 1
     assert w.landing_mark(.Nowhere).is_none()
 }
+
+test "a program that takes its monitor by itself keeps it while you work on another one" {
+    let w = three()
+    for (id, monitor) in [(1u64, 1u64), (2, 1), (3, 3), (4, 3)] { assert w.open(loom.Opening { id, monitor: .Some(monitor) }) }
+    assert w.focused_by_os(1)
+    // The keyboard stays where it was.
+    assert w.filled(3, true) && !w.filled(3, true)
+    assert seat(w, 3).kind is .Fullscreen && seat(w, 3).rect == c().bounds && focus(w) == 1
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 2 && seat(w, 3).kind is .Fullscreen
+    // Its own goodbye, or going to its neighbour, puts it back in its column.
+    assert w.filled(3, false) && !w.filled(3, false) && seat(w, 3).kind is .Tiled && focus(w) == 2
+    assert w.filled(3, true) && w.focused_by_os(4) && seat(w, 3).kind is .Tiled
+    assert !w.filled(99, true)
+}

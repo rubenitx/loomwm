@@ -22,6 +22,8 @@ pub struct Group {
 }
 
 pub struct Bar {
+    /// The window in hand, its program and its title.
+    pub window: u64 = 0
     pub app_name: str = ""
     pub title: str = ""
     pub groups: Vec<Group>
@@ -227,7 +229,8 @@ fn in_hand(mut v: glass.View<Tap>, b: Bar, room: f32) {
             v.text("loomwm", glass.Face { size: 13.0, weight: 600 }, t.ink2)
         } else {
             v.text(b.app_name, glass.Face { size: 13.0, weight: 650 }, t.ink)
-            if !b.title.is_empty() { v.text(b.title, glass.Face { size: 13.0, weight: 480 }, t.ink2) }
+            // The title of another window comes in; that of this one changes where it is.
+            if !b.title.is_empty() { v.label("title ${b.window}", b.title, glass.Face { size: 13.0, weight: 480 }, t.ink2) }
         }
     }
 }

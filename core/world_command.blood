@@ -375,6 +375,18 @@ fn toggle_full(mut w: World) {
     w.spaces[s].full = full
 }
 
+/// A program has taken its whole monitor by itself, as videos and games do, or has let go of it. True
+/// when anything changes; the keyboard stays where it is.
+pub fn World.filled(mut w: World, id: u64, whole: bool) -> bool {
+    let .Some(s) = locate(w, id) else { return false }
+    if (w.spaces[s].full == .Some(id)) == whole { return false }
+    let from = current_number(w)
+    if whole { focus_in(mut w, s, id) }
+    w.spaces[s].full = if whole { .Some(id) } else { .None }
+    finish(mut w, from)
+    true
+}
+
 fn center(mut w: World) {
     let s = here(w)
     let .Some(id) = w.spaces[s].focused() else { return }

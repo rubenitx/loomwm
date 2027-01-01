@@ -18,6 +18,10 @@ enum Later {
     Greet
     /// Looks whether every window is where it was put.
     LookOver
+    /// The title of the window in hand has changed again a moment ago.
+    Retitle
+    /// An island has folded: over a program in full screen the islands go away again.
+    Cover
     /// The panel under the clock looks again at what it shows.
     Pulse
     /// The model shows what a shortcut does.
@@ -61,7 +65,9 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
                 r.loud = .None
                 r.draw_islands(now)
             }
+            .Cover => r.cover_strands()
             .Pulse => r.look_around(now)
+            .Retitle => r.title_changed(now)
             .Greet => if r.desk.unread.is_empty() { r.obey(.Welcome, now) } else { r.soon(now + SECOND / 5, .Greet) }
             .LookOver => {
                 if r.desk.stop_watching(now) is .Some(until) { r.soon(until, .LookOver) }
@@ -154,6 +160,7 @@ fn Running.end_panel(mut r: Running, back: bool, now: u64) needs { Outside, std.
     r.panel = .None
     r.forget(.Try(.Quit))
     r.draw_islands(now)
+    r.soon(now + SECOND * 4 / 10, .Cover)
     win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }
@@ -166,8 +173,10 @@ fn Running.fold(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Rul
     r.end_status(false, now)
 }
 
-/// Our typing window gets the keyboard.
-fn Running.take_keyboard(r: Running) needs { win.Os } {
+/// Our typing window gets the keyboard, and the island it is for is there even over a program in full
+/// screen.
+fn Running.take_keyboard(mut r: Running) needs { win.Os } {
+    r.cover_strands()
     win.show(r.typing)
     let _ = win.User.send_input(1, [win.Input { kind: 0 }], 40)
     let _ = win.User.set_foreground(r.typing)
@@ -346,6 +355,7 @@ fn Running.end_status(mut r: Running, back: bool, now: u64) needs { Outside, std
     r.status = .None
     r.forget(.Pulse)
     r.draw_islands(now)
+    r.soon(now + SECOND * 4 / 10, .Cover)
     win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }

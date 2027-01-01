@@ -306,10 +306,11 @@ fn Running.settle(mut r: Running, insist: bool, now: u64) needs { Outside, std.U
         return
     }
     r.desk.arrange(mut r.kit, now)
+    r.desk.heed(r.desk.scene.focus)
     r.hands.watch(r.desk.scene)
     r.cover_strands()
     r.mark_focus()
-    r.soon(now + SECOND * 7 / 10, .LookOver)
+    r.soon(now + SECOND * 7 / 10, .LookAgain)
     r.guard.note(r.places())
     r.soon(now + 2 * SECOND, .Remember)
     if !r.desk.far && !r.is_open() { r.desk.focus_real(insist) }
@@ -930,6 +931,7 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
                     r.newcomers.clear()
                     r.regroup = 0
                     r.forget(.LookOver)
+                    r.forget(.LookAgain)
                     r.draw_islands(now)
                 } else {
                     r.resume(now)
@@ -1053,6 +1055,11 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
         0x0017 | 0x8018 => r.came(id, now)
         // EVENT_MOVED
         0x800B => if r.desk.manages(id) { r.soon(now + SECOND * 4 / 100, .LookOver) }
+        // The pointer moves over the program in hand, which would go on saying so a hundred times a second.
+        0 => {
+            r.desk.heed(.None)
+            r.soon(now + 2 * SECOND, .Heed)
+        }
         // EVENT_CAPTURE_END. A click on a window itself is over: it may have been on its maximise button, or
         // on its title twice, and there is nothing else that tells of those.
         0x0009 => if r.desk.manages(id) {
@@ -1174,6 +1181,7 @@ fn Running.finish(mut r: Running) needs { win.Os, std.sys.Fs, std.Unsafe, glass.
     r.hint.close(r.kit)
     for h in r.hooks { let _ = win.User.unhook_events(h) }
     let _ = r.desk.stop_watching(std.u64.MAX)
+    r.desk.heed(.None)
     let _ = win.User.deregister_shell_hook(r.control)
     for s in mut r.strands { s.farewell(mut r.kit, win.now_ns()) }
     r.helper.stop()

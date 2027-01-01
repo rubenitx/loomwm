@@ -22,8 +22,11 @@ struct Known {
     alone: bool = false
     /// We have minimised it, because its workspace is out of sight.
     tucked: bool = false
-    /// Times in a row it has been found somewhere else than where we put it.
+    /// Times in a row it has been found somewhere else than where we put it, and when it last was.
     strays: u32 = 0
+    strayed: u64 = 0
+    /// Where it was the last time it was somewhere else: it has finished moving if it is there still.
+    found: loom.Rect = loom.Rect {}
     /// It is still undoing a maximise: nothing to conclude from it until then.
     calm_at: u64 = 0
     /// It is out of sight but for a line of it, until then, to paint itself.
@@ -76,6 +79,11 @@ pub struct Desk {
     /// Processes that have just opened a window and may still move it themselves: the hook that
     /// tells us, and until when we listen.
     priv watches: Vec<(u32, u64, u64)> = []
+    /// The process of the window in hand, and the hook that tells us when it moves one.
+    priv heeded: u32 = 0
+    priv heeding: u64 = 0
+    /// When to look over the windows again, if there is something nothing can be concluded from yet.
+    pub again: u64 = 0
     /// The window being dragged by hand, which the model does not place meanwhile.
     priv held: Option<u64> = .None
 }
@@ -319,6 +327,16 @@ fn Desk.watch_process(mut d: Desk, id: u64) needs { win.Os } {
         }
     }
     d.watches.push((pid, win.listen_to(win.EVENT_MOVED, pid), until))
+}
+
+/// A program may move, resize or maximise its window whenever it likes, and nothing else says so. We
+/// listen to the one in hand only.
+pub fn Desk.heed(mut d: Desk, id: Option<u64>) needs { win.Os } {
+    let pid: u32 = if id is .Some(w) { win.process_of(w) } else { 0 }
+    if pid == d.heeded { return }
+    if d.heeding != 0 { let _ = win.User.unhook_events(d.heeding) }
+    d.heeded = pid
+    d.heeding = if pid == 0 { 0 } else { win.listen_to(win.EVENT_MOVED, pid) }
 }
 
 /// Stops listening to those whose time is over. When the next one's is.
@@ -816,8 +834,10 @@ enum Straying {
     Stubborn { w: i32, h: i32 }
     /// Something moved it, and it can be put back.
     Astray
-    /// It insists: that is how it will be.
+    /// It is as small as it says it can be.
     Settled
+    /// It keeps leaving its place: that is how it will be.
+    Insists
 }
 
 /// `put` is where we put it, `real` where it is, and `strays` how often that has differed.
@@ -833,8 +853,12 @@ fn straying(put: loom.Rect, real: loom.Rect, least: win.Point, strays: u32) -> S
         // Known already, and it is as it is.
         return if w == least.x && h == least.y { .Settled } else { .Stubborn { w, h } }
     }
-    if strays < 3 { .Astray } else { .Settled }
+    if strays < 3 { .Astray } else { .Insists }
 }
+
+/// How many of `strays` still count: a program that moves its window now and then is put back every
+/// time, one that moves it back at once is left where it wants.
+fn in_a_row(strays: u32, last: u64, now: u64) -> u32 { if now > last + 5 * SECOND { 0 } else { strays } }
 
 /// Whether a window reaches every edge of a monitor. Browsers leave a line free below while another
 /// window has the keyboard.
@@ -876,17 +900,21 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
     // Those that have painted themselves can go.
     let changed = if d.painted_by() is .Some(by) { now >= by } else { false }
     d.rescue()
+    d.again = 0
     for s in d.scene.seats.clone() {
         let .Some(k) = d.known.lookup(s.id) else { continue }
-        if now < k.calm_at || d.held == .Some(s.id) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }
+        if now < k.calm_at {
+            d.again = if d.again == 0 { k.calm_at } else { std.num.min(d.again, k.calm_at) }
+            continue
+        }
+        if d.held == .Some(s.id) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }
         let real = to_rect(win.frame_of(s.id))
+        let strays = in_a_row(k.strays, k.strayed, now)
         if k.at is .Some(put) {
             if !in_sight(d.world.monitors, put) {
                 // Parked, and somebody has brought it back on screen: a monitor off and on, its program.
-                if !in_sight(d.world.monitors, real) {
-                    if k.strays != 0 { d.known.insert(s.id, Known { strays: 0, ..k }) }
-                } else if !k.alone && k.strays < 3 {
-                    d.known.insert(s.id, Known { at: .None, strays: k.strays + 1, ..k })
+                if in_sight(d.world.monitors, real) && !k.alone && strays < 3 {
+                    d.known.insert(s.id, Known { at: .None, strays: strays + 1, strayed: now, ..k })
                     changed = true
                 }
                 continue
@@ -931,17 +959,33 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
             }
             continue
         }
-        match straying(put, real, k.least, k.strays) {
-            .Home => if k.strays != 0 { d.known.insert(s.id, Known { strays: 0, ..k }) }
+        let how = straying(put, real, k.least, strays)
+        if how is .Astray | .Insists && strays > 0 && real != k.found {
+            // Put back, and gone again: it may be half way to something, like a program that goes to full
+            // screen step by step.
+            d.known.insert(s.id, Known { found: real, ..k })
+            d.again = now + SECOND * 12 / 100
+            continue
+        }
+        match how {
+            .Home => {}
             .Stubborn { w, h } => {
                 d.known.insert(s.id, Known { least: win.Point { x: w, y: h }, ..k })
                 if d.world.at_least(s.id, w, h) { changed = true }
             }
             .Astray => {
-                d.known.insert(s.id, Known { at: .None, strays: k.strays + 1, ..k })
+                d.known.insert(s.id, Known { at: .None, strays: strays + 1, strayed: now, ..k })
                 changed = true
             }
             .Settled => {}
+            // It floats where it wants to be, and its column is not left empty.
+            .Insists => {
+                let focus = d.scene.focus == .Some(s.id)
+                let _ = d.world.close(s.id)
+                let _ = d.world.open(loom.Opening { id: s.id, rect: real, floating: true, space: .Some(s.space), focus })
+                d.known.insert(s.id, Known { at: .Some(real), ..k })
+                changed = true
+            }
         }
     }
     changed
@@ -955,7 +999,11 @@ test "a window is home, stubborn or astray" {
     assert straying(put, loom.Rect.of(12, 56, 1286, 964), none, 0) == .Stubborn { w: 1286, h: 0 }
     assert straying(put, loom.Rect.of(12, 56, 1286, 964), win.Point { x: 1286, y: 0 }, 0) == .Settled
     assert straying(put, loom.Rect.of(300, 200, 800, 600), none, 2) == .Astray
-    assert straying(put, loom.Rect.of(300, 200, 800, 600), none, 3) == .Settled
+    assert straying(put, loom.Rect.of(300, 200, 800, 600), none, 3) == .Insists
+}
+
+test "only what happens in quick succession is insisting" {
+    assert in_a_row(2, 10 * SECOND, 11 * SECOND) == 2 && in_a_row(3, 10 * SECOND, 16 * SECOND) == 0
 }
 
 fn Desk.bounds_of(d: Desk, monitor: u64) -> loom.Rect {

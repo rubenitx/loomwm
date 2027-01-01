@@ -109,6 +109,12 @@ pub fn Compositor.layer(c: Compositor) -> Layer needs { Com, std.Unsafe } {
     l
 }
 
+/// Another hold on the same layer, for whoever may outlive the first. Free both.
+pub fn Layer.held(l: Layer) -> Layer needs { Com, std.Unsafe } {
+    for o in [l.kids, l.object, l.visual, l.sprite] { if o != 0 { let _ = Com.plain(slot(o, 1), o) } }
+    l
+}
+
 pub fn Layer.free(l: Layer) needs { Com, std.Unsafe } {
     release(l.kids)
     release(l.object)

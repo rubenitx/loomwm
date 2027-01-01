@@ -170,7 +170,11 @@ pub fn create(role: Role, title: str, x: i32, y: i32, w: i32, h: i32) -> u64 nee
         .Panel => base
         .Glow => EX_NOREDIRECTIONBITMAP | EX_TOOLWINDOW | EX_NOACTIVATE | EX_LAYERED | EX_TRANSPARENT
     }
-    User.create_window(ex, wide(CLASS_NAME), wide(title), WS_POPUP, x, y, w, h, 0, 0, Kernel.module_handle(0), 0)
+    let hwnd = User.create_window(ex, wide(CLASS_NAME), wide(title), WS_POPUP, x, y, w, h, 0, 0, Kernel.module_handle(0), 0)
+    // Some of ours cover a whole monitor without being a program in full screen; the shell takes this
+    // for an answer.
+    if hwnd != 0 { let _ = User.set_property(hwnd, wide("NonRudeHWND"), 1) }
+    hwnd
 }
 
 pub fn show(hwnd: u64) needs { User } { let _ = User.show_window(hwnd, 4) }

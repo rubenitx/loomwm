@@ -80,7 +80,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     let (settings, problems) = loom.Settings.load(store.text)
     let r = Running {
         store: move store, light_system: win.system_is_light(), load: (0, 0)
-        desk: Desk.new(move settings), aura: Aura.open(kit), kit: move kit, control, log
+        desk: Desk.new(move settings, loom.Lang.from_locale(win.locale_name())), aura: Aura.open(kit), kit: move kit, control, log
         lang: loom.Lang.from_locale(win.locale_name()), typing: win.create(.Panel, "loomwm search", 0, 0, 1, 1)
         shell_message: win.User.register_message(win.wide("SHELLHOOK")), taskbar_message: win.User.register_message(win.wide("TaskbarCreated"))
         guard: Guard.start()

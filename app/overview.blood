@@ -124,7 +124,7 @@ pub fn Plan.card_at(p: Plan, x: i32, y: i32) -> Option<u32> {
 
 /// What is written over the picture: the name of each workspace, the light around the window you
 /// are on and what it is.
-pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>, app_name: str, title: str, light: u32, dropping: Option<loom.Rect>) -> glass.View<u32> {
+pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>, app_name: str, title: str, light: u32, dropping: Option<loom.Rect>, lang: loom.Lang) -> glass.View<u32> {
     let t = glass.OBSIDIAN
     let v = glass.View.new<u32>()
     v.springs_all(motion.Spring { duration: 0.34, bounce: 0.0 })
@@ -137,7 +137,7 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>
                 v.enters(.Rise(10.0), 0.05)
                 if c.fresh {
                     v.glyph(.Plus, 14.0, t.ink2)
-                    v.text("Nuevo escritorio", glass.Face { size: 13.0, weight: 550 }, t.ink2)
+                    v.text(lang.say("Nuevo escritorio", "New workspace"), glass.Face { size: 13.0, weight: 550 }, t.ink2)
                 } else {
                     v.text("${c.number}", glass.Face { size: 14.0, weight: 650 }, t.ink)
                     if !c.name.is_empty() { v.text(c.name, glass.Face { size: 14.0, weight: 500 }, t.ink2) }

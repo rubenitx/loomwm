@@ -279,7 +279,7 @@ fn strip_page(mut v: glass.View<Tap>, p: Panel) {
         option(mut v, l.say("Una ventana sola", "A window on its own"), l.say("Ocupa toda la pantalla hasta que abras otra", "Fills the screen until you open another"), t) { v =>
             toggle(mut v, "layout.solo", s.solo_fills, t, light)
         }
-        option(mut v, l.say("Ventana activa al centro", "Active window in the centre"), l.say("Al moverte por la tira", "As you move along the strip"), t) { v =>
+        option(mut v, l.say("Ventana activa al centro", "Active window centred"), l.say("Al moverte por la tira", "As you move along the strip"), t) { v =>
             choices(mut v, "layout.centering", [(l.say("Nunca", "Never"), "\"never\""), (l.say("Si no cabía", "If it did not fit"), "\"overflow\""), (l.say("Siempre", "Always"), "\"always\"")], match s.centering { .Never => "\"never\"", .Overflow => "\"overflow\"", .Always => "\"always\"" }, t)
         }
     })

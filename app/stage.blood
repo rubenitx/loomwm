@@ -88,8 +88,6 @@ pub fn Stage.open(k: Kit, monitor: u64, bounds: loom.Rect, scale: f32) -> Option
     if !k.has_stage() || shared == 0 { return .None }
     let hwnd = win.create(.Picture, "loomwm stage", bounds.x, bounds.y, bounds.w, bounds.h)
     if hwnd == 0 { return .None }
-    // It covers the monitor without being a program in full screen, and the shell has to know.
-    let _ = win.User.set_property(hwnd, win.wide("NonRudeHWND"), 1)
     let root = k.c.layer()
     let target = k.attach(hwnd, root)
     let s = Stage { monitor, bounds, scale, hwnd, root, target, shared, haze: k.c.layer(), deck: k.c.layer(), floor: k.c.layer(), front: k.c.layer() }
@@ -168,14 +166,21 @@ fn Stage.cast(s: Stage, mut k: Kit, id: u64, at: loom.Rect, focused: bool, bare:
         place: glass.Track.still(x, y), size: glass.Track.still(w, h), fade: glass.Track.still(1.0, 0.0), grow: glass.Track.still(1.0, 0.0)
         focused
     }
-    if part.is_none() { let _ = follow_paint(mut a) }
+    if part.is_none() { let _ = follow_paint(mut a, false) }
     .Some(a)
 }
 
-/// Keeps the image at the size the program has really painted, never stretched.
-fn follow_paint(mut a: Actor) -> bool needs { win.Dwm } {
+/// Keeps the image at the size the program has really painted, never stretched. Seen from afar it is
+/// stretched to its place instead: a window out of sight does not paint, and its old size would leave
+/// a hole.
+fn follow_paint(mut a: Actor, far: bool) -> bool needs { win.Dwm } {
     let size = win.Point {}
-    if win.Dwm.thumbnail_size(a.thumb, mut size) < 0 || size.x <= 0 || size.y <= 0 || size == a.drawn { return false }
+    if win.Dwm.thumbnail_size(a.thumb, mut size) < 0 || size.x <= 0 || size.y <= 0 { return false }
+    if far && !a.fixed {
+        let (w, h) = a.size.goal()
+        size = win.Point { x: w.to_i32(), y: h.to_i32() }
+    }
+    if size == a.drawn { return false }
     a.drawn = size
     let _ = win.Dwm.update_thumbnail(a.thumb, win.ThumbnailProps { flags: 1, to: win.RectL { left: 0, top: 0, right: size.x, bottom: size.y } })
     true
@@ -442,7 +447,7 @@ pub fn Stage.tick(mut s: Stage, mut k: Kit, now: u64, arrived: () -> ()) -> Opti
     let grew = false
     for i in 0..s.actors.len() {
         let a = s.actors[i]
-        if follow_paint(mut a) {
+        if follow_paint(mut a, s.held) {
             s.actors[i] = a
             grew = true
         }

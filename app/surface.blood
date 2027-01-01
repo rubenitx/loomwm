@@ -36,6 +36,7 @@ struct Shown {
 enum After {
     /// Let go of something that has left.
     Free(Shown)
+    /// Take a layer out of another one, which may have gone in the meantime: so it is held.
     FreeLayer { layer: win.Layer, from: win.Layer }
     /// Trade the scaled corners of a morph for the exact ones.
     Settle { key: u64 }
@@ -98,7 +99,10 @@ fn free(n: Shown) needs { win.Com, std.Unsafe } {
 fn finish_now(a: After) needs { win.Com, std.Unsafe } {
     match a {
         .Free(n) => free(n)
-        .FreeLayer { layer, .. } => layer.free()
+        .FreeLayer { layer, from } => {
+            layer.free()
+            from.free()
+        }
         .Settle { .. } => {}
     }
 }
@@ -225,6 +229,7 @@ pub fn Surface.tick<M>(mut s: Surface<M>, mut k: Kit, now: u64) -> Option<u64> n
             .FreeLayer { layer, from } => {
                 from.take_out(layer)
                 layer.free()
+                from.free()
             }
             .Settle { key } => if s.at.lookup(key) is .Some(at) { s.exact_corners(mut k, at) }
         }
@@ -425,7 +430,7 @@ fn Surface.restyle<M>(mut s: Surface<M>, mut k: Kit, mut n: Shown, look: glass.L
         let due = now + 320_000_000
         if n.shade.visual != 0 {
             fade_layer(k, n.shade, 0.0, 0.22)
-            s.after.push((due, .FreeLayer { layer: n.shade, from: n.layer }))
+            s.after.push((due, .FreeLayer { layer: n.shade, from: n.layer.held() }))
             n.shade = win.Layer {}
         }
         if look.depth != .None {
@@ -437,7 +442,7 @@ fn Surface.restyle<M>(mut s: Surface<M>, mut k: Kit, mut n: Shown, look: glass.L
     if old.glow != look.glow || (look.glow != 0 && r != r0) {
         if n.glow.visual != 0 {
             fade_layer(k, n.glow, 0.0, 0.24)
-            s.after.push((now + 300_000_000, .FreeLayer { layer: n.glow, from: n.layer }))
+            s.after.push((now + 300_000_000, .FreeLayer { layer: n.glow, from: n.layer.held() }))
             n.glow = win.Layer {}
         }
         if look.glow != 0 {

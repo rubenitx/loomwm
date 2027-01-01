@@ -50,6 +50,10 @@ pub struct Desk {
     priv known: Map<u64, Known>
     /// Windows put aside that were not on top of everything when they left.
     priv level: Vec<u64> = []
+    /// The rules the windows were last judged by.
+    priv judged: Vec<loom.Rule>
+    /// The welcome is open for the first time: no window is taken in yet.
+    pub waiting: bool = false
     pub programs: Map<u64, Program>
     pub stages: Vec<Stage> = []
     /// What the screen shows now.
@@ -100,8 +104,9 @@ pub enum Dropping {
 
 pub fn Desk.new(move settings: loom.Settings, lang: loom.Lang) -> Desk {
     let layout = settings.layout.clone()
+    let judged = settings.rules.clone()
     Desk {
-        lang
+        lang, judged: move judged
         world: loom.World.new(move layout), settings: move settings
         known: Map.new(), programs: Map.new(), scene: loom.Scene { seats: [], focus: .None }
     }
@@ -216,8 +221,19 @@ pub fn Desk.adopt_all(mut d: Desk, saved: str) needs { win.Os } {
     let _ = d.world.focused_by_os(win.User.foreground())
 }
 
+/// Gets to know the programs with a window open, without looking after any of them.
+pub fn Desk.meet_all(mut d: Desk) needs { win.Os } {
+    for id in win.top_windows() {
+        if !win.is_app_window(id) { continue }
+        let (path, face) = win.program_of(id)
+        let exe = path[file_start(path)..].clone()
+        if exe != win.STORE_FRAME && !loom.judge(d.settings.rules, exe, win.title_of(id), win.class_of(id)).ignore { let _ = d.meet(path, exe, face) }
+    }
+}
+
 /// A window may have appeared, or come back. True when we took it in.
 pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
+    if d.waiting { return false }
     // Windows can bring one back on top of everything (the one you were in, with Win+D). Nobody pins a
     // window that is out of sight, so it did not ask for it. It is taken in at the next look.
     if d.level.contains(id) && d.world.is_shelved(id) && win.is_on_top(id) { win.off_top(id) }
@@ -227,12 +243,14 @@ pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
 }
 
 /// A window has gone, or is out of sight for a while: minimised, hidden or on another virtual desktop.
-pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os } {
+pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os, std.Unsafe } {
     let gone = win.User.is_window(id) == 0
     if gone { d.forget_aside(id) }
     let .Some(k) = d.known.lookup(id) else { return false }
     if k.tucked && !gone { return false }
     let _ = d.known.remove(id)
+    // The shell is not to think that it still takes the whole monitor.
+    if k.full && !gone { win.tell_fullscreen(id, false) }
     d.level.retain { x => x != id }
     if gone { return d.world.close(id) }
     if !win.is_on_top(id) { d.level.push(id) }
@@ -241,7 +259,7 @@ pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os } {
 
 /// Takes the desk as it is after a while of not looking: nothing is held any more, what has gone or
 /// is out of sight leaves, what is new or back comes in, and every window is to be placed again.
-pub fn Desk.catch_up(mut d: Desk) needs { win.Os } {
+pub fn Desk.catch_up(mut d: Desk) needs { win.Os, std.Unsafe } {
     d.held = .None
     for s in d.scene.seats.clone() {
         if !win.is_there(s.id) {
@@ -896,23 +914,29 @@ fn seat(id: u64, r: loom.Rect, b: win.Trim) needs { win.User } {
 }
 
 /// Stops looking after a window and leaves it where it can be seen.
-fn Desk.let_go(mut d: Desk, id: u64) needs { win.Os } {
+fn Desk.let_go(mut d: Desk, id: u64) needs { win.Os, std.Unsafe } {
     let .Some(k) = d.known.lookup(id) else { return }
     if seat_in(d.scene, id) is .Some(s) {
         let m = d.bounds_of(s.monitor)
         let at = if s.shown && s.rect.touches(m) { s.rect.kept_in(m) } else { k.before.kept_in(m) }
         seat(id, at, k.trim)
     }
+    if k.full { win.tell_fullscreen(id, false) }
     let _ = d.known.remove(id)
     let _ = d.world.close(id)
 }
 
 /// The rules have changed: looks at every window again.
-pub fn Desk.judge_again(mut d: Desk) needs { win.Os } {
+pub fn Desk.judge_again(mut d: Desk) needs { win.Os, std.Unsafe } {
     let focus = d.scene.focus
+    let old = std.mem.replace(mut d.judged, d.settings.rules.clone())
     for s in d.scene.seats.clone() {
+        // What was done by hand stays done unless the rules now say something else about the window,
+        // and the one in the pocket stays there.
+        if d.world.pocket is .Some(p) && p.id == s.id { continue }
         let app: str = ""
         if d.program_of(s.id) is .Some(p) { app = p.path[file_start(p.path)..].clone() }
+        if !loom.verdict_changed(old, d.settings.rules, app, win.title_of(s.id), win.class_of(s.id)) { continue }
         let verdict = loom.judge(d.settings.rules, app, win.title_of(s.id), win.class_of(s.id))
         let floats = verdict.floating || !win.is_resizable(s.id)
         if verdict.ignore {

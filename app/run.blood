@@ -33,6 +33,12 @@ struct Running {
     typing: u64
     start_menu: Vec<win.StartItem> = []
     stale_menu: bool = true
+    /// The first half of a character typed in the search, while the other one comes.
+    half: u16 = 0
+    /// When the Start menu was read.
+    menu_at: u64 = 0
+    /// The welcome has been open: what was left alone is taken in when it closes.
+    greeted: bool = false
     /// Windows by how recently they had the focus.
     recent: Vec<u64> = []
     /// Icons of programs on the results list, still to be read.
@@ -118,8 +124,13 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     r.guard.note(r.places())
     r.dress_taskbar(r.desk.settings.taskbar)
     r.hush_windows(true)
-    // Two crashes in a row: the desk as it was might be what brings us down.
-    r.desk.adopt_all(if history_of(std.os.args()).len() > 1 { "" } else { r.memory.text })
+    if r.store.fresh {
+        // Nothing of yours moves until you leave the welcome: the windows are only met, for it to show.
+        r.desk.waiting = true
+        r.desk.meet_all()
+    } else {
+        r.take_in()
+    }
     r.listen_input()
     r.refresh(win.now_ns())
     if r.store.fresh {
@@ -141,6 +152,12 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     }
     r.finish()
     0
+}
+
+/// Takes over the windows already open, where they were the last time.
+fn Running.take_in(mut r: Running) needs { Outside } {
+    // Two crashes in a row: the desk as it was might be what brings us down.
+    r.desk.adopt_all(if history_of(std.os.args()).len() > 1 { "" } else { r.memory.text })
 }
 
 /// Sleeps until there is a message or something of ours is due.
@@ -183,6 +200,15 @@ fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Rul
     if down { r.mark_focus() }
     if !r.later.is_empty() { r.do_later(now) }
     if r.regroup != 0 && now >= r.regroup { r.refresh(now) }
+    if r.desk.waiting {
+        if r.tour().is_some() {
+            r.greeted = true
+        } else if r.greeted {
+            r.desk.waiting = false
+            r.take_in()
+            r.refresh(now)
+        }
+    }
     let waiting = std.mem.replace(mut r.newcomers, [])
     let changed = false
     for (due, id, tries) in waiting {
@@ -212,6 +238,8 @@ fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Rul
     } else if r.stale_menu {
         r.stale_menu = false
         r.start_menu = win.start_items()
+        r.menu_at = now
+        if r.search.is_some() { r.search_again(now, false) }
     }
 }
 
@@ -455,6 +483,23 @@ test "a title is what the window is about" {
     assert tidy_title("⠋", "WezTerm") == "⠋" && tidy_title("a b", "WezTerm") == "a b"
 }
 
+/// A character past the first 65536 arrives as two halves, one message each. `held` is the first one
+/// while it waits for the other; what comes back is what waits now and what has been typed.
+fn joined(held: u16, unit: u16) -> (u16, str) {
+    if unit >= 0xD800 && unit <= 0xDBFF { return (unit, "") }
+    if held != 0 && unit >= 0xDC00 && unit <= 0xDFFF { return (0, std.utf16.utf16_to_utf8_lossy([held, unit])) }
+    (0, std.utf16.utf16_to_utf8_lossy([unit]))
+}
+
+test "the two halves of a character are typed as one" {
+    let (held, typed) = joined(0, 0xD83D)
+    assert held == 0xD83D && typed == ""
+    let (left, whole) = joined(held, 0xDE00)
+    assert left == 0 && whole == "\u{1F600}"
+    let (none, plain) = joined(0xD83D, 0x61)
+    assert none == 0 && plain == "a"
+}
+
 // ---------------------------------------------------------------- messages
 
 fn Running.hear(mut r: Running, m: win.Msg) needs { Outside, std.Unsafe, glass.Ruler } {
@@ -633,6 +678,8 @@ fn Running.tapped(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe,
 fn Running.start_search(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.fold(now)
     r.open_on = r.desk.world.focused_monitor() ?? 0
+    // It is read again once the search is on screen.
+    if now - r.menu_at > 60 * SECOND { r.stale_menu = true }
     r.search = .Some(Search {})
     r.search_again(now, true)
     r.take_keyboard()
@@ -643,7 +690,6 @@ fn Running.end_search(mut r: Running, back: bool, now: u64) needs { Outside, std
     if r.search.is_none() { return }
     r.search = .None
     r.wanted.clear()
-    r.stale_menu = true
     r.draw_islands(now)
     r.soon(now + r.kit.span(0.4), .Cover)
     win.hide(r.typing)
@@ -730,9 +776,12 @@ fn Running.typed(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, 
     }
     if m.message == win.WM_CHAR {
         if m.wparam >= 32 && m.wparam != 127 {
+            let (held, typed) = joined(r.half, m.wparam.to_u16())
+            r.half = held
+            if typed.is_empty() { return true }
             let taken = std.mem.replace(mut r.search, .None)
             if move taken is .Some(s) {
-                s.text.push(std.utf16.utf16_to_utf8_lossy([m.wparam.to_u16()]))
+                s.text.push(typed)
                 r.search = .Some(move s)
             }
             r.search_again(now, true)
@@ -842,6 +891,7 @@ fn Running.gone(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, 
     let mine = r.desk.scene.focus == .Some(id)
     if !r.desk.left(id) { return }
     r.calls.retain { x => x != id }
+    r.recent.retain { x => x != id }
     r.desk.scene.focus = r.desk.world.scene().focus
     if mine {
         r.hold = now + SECOND / 4

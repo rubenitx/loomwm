@@ -1144,6 +1144,7 @@ fn Running.describe(r: Running) -> str needs { win.Os } {
     let d = r.desk
     let out: str = ""
     for m in d.world.monitors { out.push("monitor ${m.name} ${m.bounds} work ${m.work} scale ${m.scale} shows ${d.world.shown_on(m.id) ?? 0}\n") }
+    out.push("open ${r.opened()}${if r.paused { " paused" } else { "" }}\n")
     for s in d.scene.seats {
         let real = to_rect(win.frame_of(s.id))
         let name = if d.program_of(s.id) is .Some(p) { p.name.clone() } else { "?" }
@@ -1151,6 +1152,15 @@ fn Running.describe(r: Running) -> str needs { win.Os } {
         out.push("$mark w${s.space} ${s.kind} shown=${s.shown} want ${s.rect.x},${s.rect.y} ${s.rect.w}x${s.rect.h} real ${real.x},${real.y} ${real.w}x${real.h} $name | ${win.title_of(s.id)}\n")
     }
     out
+}
+
+/// What is open, in a word or two.
+fn Running.opened(r: Running) -> str {
+    if r.desk.far { return "overview" }
+    if r.search.is_some() { return "search" }
+    if r.tour() is .Some(t) { return "welcome ${t.step}" }
+    if r.panel is .Some(p) { return "settings ${p.page}" }
+    if r.status.is_some() { "clock" } else { "nothing" }
 }
 
 fn Running.finish(mut r: Running) needs { win.Os, std.sys.Fs, std.Unsafe, glass.Ruler } {

@@ -1,0 +1,214 @@
+namespace loom.settings_tests
+
+fn paths(text: str) -> Vec<str> {
+    let (_, problems) = loom.Settings.load(text)
+    let out: Vec<str> = []
+    for p in problems { out.push(p.path.clone()) }
+    out
+}
+
+fn bound(s: loom.Settings, chord: str) -> Option<loom.Command> {
+    let want = loom.Chord.parse(chord, s.mod_key)
+    for b in s.shortcuts {
+        if want == .Some(b.chord) { return .Some(b.command) }
+    }
+    .None
+}
+
+test "E15 an empty file is the documented defaults" {
+    let (s, problems) = loom.Settings.load("")
+    assert problems.is_empty()
+    assert s.mod_key == loom.MOD_ALT
+    assert s.layout.gap == 12 && s.layout.centering == .Never && s.layout.solo_fills
+    assert s.layout.widths == [0.3333, 0.5, 0.6667, 1.0] && s.layout.default_share == 0.5
+    assert s.layout.pins.is_empty() && s.rules.is_empty() && s.input.remap.is_empty()
+    assert s.look.appearance == .Auto && s.look.light == .App && s.look.focus == .Thread && s.look.motion == 1.0
+    assert s.island.clock && s.island.battery && s.island.title
+    assert !s.input.natural_scroll && s.input.double_tap.is_empty()
+    assert s.taskbar == .Standard
+    assert bound(s, "alt+left") == .Some(.Focus(.Left))
+    assert bound(s, "mod+shift+3") == .Some(.SendTo(3))
+}
+
+test "E15 the default shortcuts do not collide and reach no unknown key" {
+    let (s, _) = loom.Settings.load("")
+    for i in 0..s.shortcuts.len() {
+        for j in 0..i { assert s.shortcuts[i].chord != s.shortcuts[j].chord }
+    }
+    assert s.shortcuts.len() >= 40
+}
+
+test "E15 every section is read" {
+    let text = """
+        [keys]
+        mod = "win"
+        [shortcuts]
+        "mod+g" = "float"
+        "mod+left" = "none"
+        [layout]
+        gap = 0
+        centering = "always"
+        solo = false
+        widths = [0.25, 0.75]
+        default_width = 0.25
+        [look]
+        appearance = "dark"
+        light = "#ff8800"
+        focus = "aura"
+        motion = 0
+        [island]
+        clock = false
+        battery = false
+        title = false
+        [input]
+        natural_scroll = true
+        remap = { capslock = "ctrl" }
+        double_tap = { ctrl = "search" }
+        [taskbar]
+        style = "transparent"
+        [[workspace]]
+        number = 2
+        name = "web"
+        monitor = "DISPLAY2"
+        [[rule]]
+        app = "calc.exe"
+        floating = true
+        space = 3
+        share = 0.4
+        """
+    let (s, problems) = loom.Settings.load(text)
+    assert problems.is_empty()
+    assert s.mod_key == loom.MOD_WIN
+    assert bound(s, "win+g") == .Some(.Float) && bound(s, "win+left").is_none()
+    assert s.layout.gap == 0 && s.layout.centering == .Always && !s.layout.solo_fills
+    assert s.layout.widths == [0.25, 0.75] && s.layout.default_share == 0.25
+    assert s.look.appearance == .Dark && s.look.light == .Color(0xff8800) && s.look.focus == .Aura && s.look.motion == 0.0
+    assert !s.island.clock && !s.island.battery && !s.island.title
+    assert s.input.natural_scroll
+    assert s.input.remap == [loom.Remap { from: 0x14, to: 0xA2 }]
+    assert s.input.double_tap == [loom.DoubleTap { mods: loom.MOD_CTRL, command: .Search }]
+    assert s.taskbar == .Transparent
+    assert s.layout.pins == [loom.Pin { number: 2, name: .Some("web"), monitor: .Some("DISPLAY2") }]
+    assert s.rules.len() == 1 && s.rules[0].app == .Some("calc.exe") && s.rules[0].space == .Some(3)
+    assert s.rules[0].floating == .Some(true) && s.rules[0].share == .Some(0.4)
+}
+
+test "E15 wrong values fall back and are reported" {
+    let text = """
+        nonsense = 1
+        [keys]
+        mod = "hyper"
+        [shortcuts]
+        "mod+nokey" = "float"
+        "mod+g" = "fly"
+        "mod+h" = 4
+        [layout]
+        gap = -3
+        centering = "sideways"
+        solo = "yes"
+        widths = [2.0]
+        default_width = "half"
+        extra = true
+        [look]
+        motion = 5
+        light = "#zzz"
+        [input]
+        remap = { capslock = "nothing" }
+        [[workspace]]
+        number = 12
+        [[rule]]
+        floating = true
+        """
+    let (s, problems) = loom.Settings.load(text)
+    assert s.mod_key == loom.MOD_ALT && s.layout.gap == 12 && s.layout.centering == .Never
+    assert s.layout.solo_fills && s.layout.widths.len() == 4 && s.layout.default_share == 0.5
+    assert s.look.motion == 1.0 && s.look.light == .App
+    assert s.input.remap.is_empty() && s.layout.pins.is_empty() && s.rules.is_empty()
+    assert bound(s, "mod+g").is_none()
+    let p = paths(text)
+    for want in [
+        "nonsense", "keys.mod", "shortcuts.mod+nokey", "shortcuts.mod+g", "shortcuts.mod+h"
+        "layout.gap", "layout.centering", "layout.solo", "layout.widths", "layout.default_width", "layout.extra"
+        "look.motion", "look.light", "input.remap.capslock", "workspace[0].number", "rule[0]"
+    ] {
+        assert p.contains(want)
+    }
+    assert problems.len() == 16
+}
+
+test "E15 two spellings of one chord are a conflict and the first wins" {
+    let text = "[shortcuts]\n\"mod+g\" = \"float\"\n\"alt+g\" = \"mosaic\"\n"
+    let (s, problems) = loom.Settings.load(text)
+    assert bound(s, "alt+g") == .Some(.Float)
+    assert problems.len() == 1 && problems[0].path == "shortcuts.alt+g"
+}
+
+test "E15 a file that is not TOML gives the defaults and one problem" {
+    for bad in ["[layout\ngap = 2", "a = = 1", "x = \"open"] {
+        let (s, problems) = loom.Settings.load(bad)
+        assert s.layout.gap == 12 && problems.len() == 1 && !problems[0].message.is_empty()
+    }
+    assert paths("layout = 3") == ["layout"]
+    assert paths("rule = 3") == ["rule"]
+}
+
+test "E15 writing one value keeps the comments" {
+    let text = "# mine\n[layout]\ngap = 8 # tight\n"
+    assert loom.write_setting(text, "layout.gap", "4") == .Some("# mine\n[layout]\ngap = 4 # tight\n")
+    let added = loom.write_setting(text, "shortcuts.\"mod+g\"", "\"float\"") ?? ""
+    assert added.starts_with(text)
+    let (s, problems) = loom.Settings.load(added)
+    assert problems.is_empty() && bound(s, "mod+g") == .Some(.Float)
+    assert loom.write_setting("a = = 1", "layout.gap", "4").is_none()
+}
+
+test "E15 chords survive parse and show" {
+    for text in [
+        "mod+a", "mod+shift+z", "ctrl+shift+0", "f1", "shift+f24", "win+left", "mod+right", "mod+up", "mod+down"
+        "mod+home", "mod+end", "mod+pageup", "mod+pagedown", "mod+enter", "mod+space", "mod+tab", "mod+escape"
+        "mod+backspace", "mod+delete", "mod+minus", "mod+equal", "mod+comma", "mod+period", "mod+slash"
+        "mod+semicolon", "mod+quote", "mod+backquote", "mod+bracketleft", "mod+bracketright", "mod+backslash"
+        "mod+ctrl+shift+win+9"
+    ] {
+        let c = loom.Chord.parse(text, loom.MOD_ALT) ?? loom.Chord { mods: 0, key: 0 }
+        assert c.key != 0
+        assert c.show(loom.MOD_ALT) == text
+    }
+    assert loom.Chord.parse(" Mod + Left ", loom.MOD_WIN) == .Some(loom.Chord { mods: loom.MOD_WIN, key: 0x25 })
+}
+
+test "E15 bad chords are refused" {
+    for text in ["", "mod", "mod+", "+a", "mod+aa", "mod+f25", "mod+f0", "a+mod", "mod++a"] {
+        assert loom.Chord.parse(text, loom.MOD_ALT).is_none()
+    }
+}
+
+// ---------------------------------------------------------------- E14
+
+test "E14 rules match case-insensitive substrings and all given must match" {
+    let rules = [loom.Rule { app: .Some("code"), title: .Some("settings"), floating: .Some(true) }]
+    assert loom.judge(rules, "Code.exe", "My SETTINGS", "x").floating
+    assert !loom.judge(rules, "Code.exe", "main", "x").floating
+    assert !loom.judge(rules, "vim.exe", "settings", "x").floating
+    let by_class = [loom.Rule { class: .Some("dialog"), ignore: .Some(true) }]
+    assert loom.judge(by_class, "a.exe", "", "MyDialogClass").ignore
+}
+
+test "E14 the first match wins for each field" {
+    let rules = [
+        loom.Rule { app: .Some("a.exe"), space: .Some(2) }
+        loom.Rule { app: .Some("a.exe"), space: .Some(3), share: .Some(1.0), floating: .Some(false) }
+        loom.Rule { title: .Some("pop"), floating: .Some(true) }
+    ]
+    let v = loom.judge(rules, "a.exe", "popup", "")
+    assert v.space == .Some(2) && v.share == .Some(1.0) && !v.floating && !v.ignore
+}
+
+test "E14 launchers are ignored unless a rule of yours says otherwise" {
+    for app in ["Raycast.exe", "PowerToys.PowerLauncher.exe", "Flow.Launcher.exe", "EverythingToolbar.exe"] {
+        assert loom.judge([], app, "", "").ignore
+    }
+    assert !loom.judge([], "notepad.exe", "", "").ignore
+    let mine = [loom.Rule { app: .Some("raycast"), ignore: .Some(false) }]
+    assert !loom.judge(mine, "Raycast.exe", "", "").ignore
+}

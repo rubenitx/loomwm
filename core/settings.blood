@@ -1,0 +1,136 @@
+/// The settings file: TOML where every key is optional. A wrong value never aborts: it keeps its
+/// default and is reported.
+namespace loom
+
+/// `path` is the key, like `layout.gap` or `rule[0].space`; empty when the file is not TOML.
+@derive(Eq, Show)
+pub struct Problem {
+    pub path: str
+    pub message: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct Shortcut {
+    pub chord: Chord
+    pub command: Command
+}
+
+@derive(Copy, Eq, Show)
+pub enum Appearance { Auto, Dark, Light }
+
+/// The colour of the light: taken from the focused application, or fixed as `0xRRGGBB`.
+@derive(Copy, Eq, Show)
+pub enum Light {
+    App
+    Color(u32)
+}
+
+@derive(Copy, Eq, Show)
+pub enum FocusMark { Thread, Aura, Off }
+
+@derive(Copy, Eq, Show)
+pub enum TaskbarStyle { Standard, Transparent }
+
+/// `[look]`: appearance "auto", light "app", focus "thread", motion 1.
+@derive(Copy, Eq, Show)
+pub struct Look {
+    pub appearance: Appearance = .Auto
+    pub light: Light = .App
+    pub focus: FocusMark = .Thread
+    /// 0 is no animation, 2 the slowest.
+    pub motion: f64 = 1.0
+}
+
+/// `[island]`: all shown.
+@derive(Copy, Eq, Show)
+pub struct Island {
+    pub clock: bool = true
+    pub battery: bool = true
+    pub title: bool = true
+}
+
+/// One key acting as another, as virtual-key codes.
+@derive(Copy, Eq, Show)
+pub struct Remap {
+    pub from: u8
+    pub to: u8
+}
+
+/// A modifier tapped twice.
+@derive(Copy, Eq, Show)
+pub struct DoubleTap {
+    pub mods: u8
+    pub command: Command
+}
+
+/// `[input]`: nothing remapped, natural scroll off.
+pub struct Input {
+    pub remap: Vec<Remap> = []
+    pub natural_scroll: bool = false
+    pub double_tap: Vec<DoubleTap> = []
+}
+
+pub struct Settings {
+    /// `[keys] mod`, "alt" by default: `MOD_*` bits.
+    pub mod_key: u8 = MOD_ALT
+    /// `[shortcuts]` over the defaults; `"none"` unbinds one.
+    pub shortcuts: Vec<Shortcut> = []
+    /// `[layout]` and `[[workspace]]`.
+    pub layout: Layout = Layout {}
+    pub look: Look = Look {}
+    pub island: Island = Island {}
+    pub input: Input = Input {}
+    /// `[taskbar] style`: "default" or "transparent".
+    pub taskbar: TaskbarStyle = .Standard
+    /// `[[rule]]`, in order.
+    pub rules: Vec<Rule> = []
+}
+
+const DEFAULT_SHORTCUTS: [(str, str); 51] = [
+    ("mod+left", "focus-left"), ("mod+right", "focus-right"), ("mod+up", "focus-up"), ("mod+down", "focus-down")
+    ("mod+shift+left", "move-left"), ("mod+shift+right", "move-right"), ("mod+shift+up", "move-up"), ("mod+shift+down", "move-down")
+    ("mod+home", "focus-first"), ("mod+end", "focus-last")
+    ("mod+pagedown", "workspace-next"), ("mod+pageup", "workspace-previous"), ("mod+backquote", "workspace-back")
+    ("mod+period", "monitor-next"), ("mod+shift+period", "move-to-monitor-next")
+    ("mod+comma", "stack"), ("mod+shift+comma", "unstack")
+    ("mod+r", "width-next"), ("mod+shift+r", "width-previous"), ("mod+equal", "wider"), ("mod+minus", "narrower")
+    ("mod+shift+equal", "taller"), ("mod+shift+minus", "shorter"), ("mod+f", "wide"), ("mod+shift+f", "fullscreen")
+    ("mod+c", "center"), ("mod+shift+c", "even-out"), ("mod+m", "mosaic"), ("mod+v", "float"), ("mod+s", "pocket")
+    ("mod+q", "close"), ("mod+o", "overview"), ("mod+space", "search")
+    ("mod+1", "workspace-1"), ("mod+2", "workspace-2"), ("mod+3", "workspace-3"), ("mod+4", "workspace-4"), ("mod+5", "workspace-5")
+    ("mod+6", "workspace-6"), ("mod+7", "workspace-7"), ("mod+8", "workspace-8"), ("mod+9", "workspace-9")
+    ("mod+shift+1", "move-to-workspace-1"), ("mod+shift+2", "move-to-workspace-2"), ("mod+shift+3", "move-to-workspace-3")
+    ("mod+shift+4", "move-to-workspace-4"), ("mod+shift+5", "move-to-workspace-5"), ("mod+shift+6", "move-to-workspace-6")
+    ("mod+shift+7", "move-to-workspace-7"), ("mod+shift+8", "move-to-workspace-8"), ("mod+shift+9", "move-to-workspace-9")
+]
+
+const OTHER_SHORTCUTS: [(str, str); 4] = [
+    ("mod+slash", "settings"), ("mod+shift+p", "pause"), ("mod+shift+backspace", "reload"), ("mod+shift+e", "quit")
+]
+
+const SECTIONS: [str; 8] = ["keys", "shortcuts", "layout", "look", "island", "input", "taskbar", "workspace"]
+
+fn report(mut problems: Vec<Problem>, path: str, message: str) {
+    problems.push(Problem { path: path.clone(), message: message.clone() })
+}
+
+/// The settings a file asks for, and what in it could not be used.
+pub fn Settings.load(text: str) -> (Settings, Vec<Problem>) {
+    let problems: Vec<Problem> = []
+    let s = Settings {}
+    let doc = try toml.parse(text)
+    match doc {
+        .Ok(root) => read_document(mut s, root, mut problems)
+        .Err(e) => {
+            report(mut problems, "", "line ${e.line}: ${e.msg}")
+            add_shortcuts(mut s, [], mut problems)
+        }
+    }
+    (s, problems)
+}
+
+/// Writes one value, `raw` being TOML text, and keeps everything else of the file, comments
+/// included. `None` when the file cannot be edited.
+pub fn write_setting(text: str, path: str, raw: str) -> Option<str> {
+    (try toml.set_value(text, path, raw)).ok()
+}

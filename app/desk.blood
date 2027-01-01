@@ -50,6 +50,10 @@ pub struct Desk {
     priv known: Map<u64, Known>
     /// Windows put aside that were not on top of everything when they left.
     priv level: Vec<u64> = []
+    /// The rules the windows were last judged by.
+    priv judged: Vec<loom.Rule>
+    /// The welcome is open for the first time: no window is taken in yet.
+    pub waiting: bool = false
     pub programs: Map<u64, Program>
     pub stages: Vec<Stage> = []
     /// What the screen shows now.
@@ -100,8 +104,9 @@ pub enum Dropping {
 
 pub fn Desk.new(move settings: loom.Settings, lang: loom.Lang) -> Desk {
     let layout = settings.layout.clone()
+    let judged = settings.rules.clone()
     Desk {
-        lang
+        lang, judged: move judged
         world: loom.World.new(move layout), settings: move settings
         known: Map.new(), programs: Map.new(), scene: loom.Scene { seats: [], focus: .None }
     }
@@ -119,6 +124,8 @@ pub fn Desk.read_screens(mut d: Desk, k: Kit) -> bool needs { win.Os, std.Unsafe
             id: s.id, name: s.name.clone(), bounds: to_rect(s.bounds), work: to_rect(s.work), scale: s.scale.to_f64(), primary: s.primary
         })
     }
+    // Windows lists them in an order of its own.
+    let list = loom.ordered(move list)
     if list.is_empty() || list == d.world.monitors { return false }
     d.world.set_monitors(move list)
     for s in mut d.stages { s.close(k) }
@@ -151,10 +158,9 @@ fn Desk.consider(mut d: Desk, id: u64) -> Option<loom.Opening> needs { win.Os } 
     .Some(loom.Opening { id, rect, floating: verdict.floating || !win.is_resizable(id), space: verdict.space, share: verdict.share, least_w: least.x, least_h: least.y })
 }
 
-/// Scale of the monitor that has the middle of a rect.
+/// Scale of the monitor a rect belongs to.
 fn Desk.scale_at(d: Desk, r: loom.Rect) -> f32 {
-    for m in d.world.monitors { if m.bounds.contains(r.center_x(), r.center_y()) { return m.scale.to_f32() } }
-    if d.world.monitors.is_empty() { 1.0 } else { d.world.monitors[0].scale.to_f32() }
+    if loom.monitor_for(d.world.monitors, r) is .Some(i) { d.world.monitors[i].scale.to_f32() } else { 1.0 }
 }
 
 /// The borders a window will have on a monitor of another scale.
@@ -215,8 +221,19 @@ pub fn Desk.adopt_all(mut d: Desk, saved: str) needs { win.Os } {
     let _ = d.world.focused_by_os(win.User.foreground())
 }
 
+/// Gets to know the programs with a window open, without looking after any of them.
+pub fn Desk.meet_all(mut d: Desk) needs { win.Os } {
+    for id in win.top_windows() {
+        if !win.is_app_window(id) { continue }
+        let (path, face) = win.program_of(id)
+        let exe = path[file_start(path)..].clone()
+        if exe != win.STORE_FRAME && !loom.judge(d.settings.rules, exe, win.title_of(id), win.class_of(id)).ignore { let _ = d.meet(path, exe, face) }
+    }
+}
+
 /// A window may have appeared, or come back. True when we took it in.
 pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
+    if d.waiting { return false }
     // Windows can bring one back on top of everything (the one you were in, with Win+D). Nobody pins a
     // window that is out of sight, so it did not ask for it. It is taken in at the next look.
     if d.level.contains(id) && d.world.is_shelved(id) && win.is_on_top(id) { win.off_top(id) }
@@ -226,16 +243,61 @@ pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
 }
 
 /// A window has gone, or is out of sight for a while: minimised, hidden or on another virtual desktop.
-pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os } {
+pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os, std.Unsafe } {
     let gone = win.User.is_window(id) == 0
-    if gone { d.world.forget_shelved(id) }
+    if gone { d.forget_aside(id) }
     let .Some(k) = d.known.lookup(id) else { return false }
     if k.tucked && !gone { return false }
     let _ = d.known.remove(id)
+    // The shell is not to think that it still takes the whole monitor.
+    if k.full && !gone { win.tell_fullscreen(id, false) }
     d.level.retain { x => x != id }
     if gone { return d.world.close(id) }
     if !win.is_on_top(id) { d.level.push(id) }
     d.world.shelve(id)
+}
+
+/// Takes the desk as it is after a while of not looking: nothing is held any more, what has gone or
+/// is out of sight leaves, what is new or back comes in, and every window is to be placed again.
+pub fn Desk.catch_up(mut d: Desk) needs { win.Os, std.Unsafe } {
+    d.held = .None
+    for s in d.scene.seats.clone() {
+        if !win.is_there(s.id) {
+            let _ = d.left(s.id)
+        } else if d.known.lookup(s.id) is .Some(k) {
+            // A floating window is wherever it has been taken; the others go back to their place.
+            if s.kind is .Floating && s.shown { let _ = d.world.resized(s.id, to_rect(win.frame_of(s.id))) }
+            d.known.insert(s.id, Known { at: .None, ..k })
+        }
+    }
+    for id in win.top_windows() { let _ = d.appeared(id) }
+    let _ = d.world.focused_by_os(win.User.foreground())
+}
+
+/// A window put aside has died.
+fn Desk.forget_aside(mut d: Desk, id: u64) {
+    d.world.forget_shelved(id)
+    d.level.retain { x => x != id }
+}
+
+/// A window we stop looking after is never left out of sight. Those put aside may still be where they
+/// were parked: each gets a place that can be seen, without being shown or waited for.
+fn Desk.rescue(mut d: Desk) needs { win.Os } {
+    for id in d.world.shelf.map(|x| x.id) {
+        if win.User.is_window(id) == 0 {
+            d.forget_aside(id)
+        } else if win.User.is_iconic(id) != 0 {
+            mend_place(d.world.monitors, id)
+        } else {
+            let r = win.RectL {}
+            if win.User.get_window_rect(id, mut r) == 0 { continue }
+            let at = to_rect(r)
+            if at.is_empty() || in_sight(d.world.monitors, at) { continue }
+            let .Some(m) = loom.monitor_for(d.world.monitors, at) else { continue }
+            let to = at.kept_in(d.world.monitors[m].work)
+            nudge(id, to.x - at.x, to.y - at.y)
+        }
+    }
 }
 
 /// Many programs put a new window where it was the last time, a moment after it appears. We listen to
@@ -307,7 +369,8 @@ pub fn Desk.arrange(mut d: Desk, mut k: Kit, now: u64) needs { win.Os, std.Unsaf
     d.showed.clear()
     for m in 0..d.world.monitors.len() { d.showed.push((d.world.monitors[m].id, d.world.shown[m])) }
     d.scene = move next
-    d.place_with(!plays, followers)
+    // With no stage up there is no end of a journey to wait for.
+    d.place_with(d.stages.find_index(|s| s.is_up()).is_none(), followers)
 }
 
 /// The same, with the camera far away or on its way back.
@@ -329,6 +392,10 @@ fn Desk.arrange_far(mut d: Desk, mut k: Kit, move next: loom.Scene, followers: V
         }
         for i in 0..d.stages.len() {
             if d.stages[i].monitor != monitor { continue }
+            // A window closed from here is not in the plan any more, and what is left of it fades.
+            for id in d.stages[i].players() {
+                if moves.find_index(|x| x.id == id).is_none() { moves.push(Move { id, from: .None, to: .None }) }
+            }
             let others = if d.stages[i].is_up() { [] } else { d.bystanders(bounds, followers) }
             if !d.stages[i].play(mut k, moves, others, spring, now) { continue }
             // The light leaves from around the window as it is now, and goes back with it.
@@ -508,12 +575,21 @@ fn Desk.moves_on(d: Desk, monitor: u64, bounds: loom.Rect, next: loom.Scene, fol
             let sweep = loom.Rect.from_edges(std.num.min(a.x, b.x), std.num.min(a.y, b.y), std.num.max(a.right(), b.right()), std.num.max(a.bottom(), b.bottom()))
             if !sweep.touches(bounds) && !d.on_stage(monitor, s.id) { continue }
             out.push(Move { id: s.id, from, to, focused: next.focus == .Some(s.id) })
+            let put: Option<loom.Rect> = if d.known.lookup(s.id) is .Some(x) { x.at } else { .None }
             for f in followers {
                 if f.owner != s.id { continue }
-                // Beside its owner all the way, wherever that one starts from.
-                let home = if d.known.lookup(s.id) is .Some(x) { x.at ?? a } else { a }
-                let start: Option<loom.Rect> = if from is .Some(r) { .Some(shifted(f.rect, r.x - home.x, r.y - home.y)) } else { .None }
-                let end: Option<loom.Rect> = if to is .Some(r) { .Some(shifted(f.rect, r.x - home.x, r.y - home.y)) } else { .None }
+                let start: Option<loom.Rect> = .None
+                let end: Option<loom.Rect> = .None
+                if put is .Some(home) {
+                    // Beside its owner all the way, wherever that one starts from, if they were together.
+                    let along = in_sight(d.world.monitors, f.rect) == in_sight(d.world.monitors, home)
+                    if from is .Some(r) { start = .Some(if along { shifted(f.rect, r.x - home.x, r.y - home.y) } else { f.rect }) }
+                    if to is .Some(r) { end = .Some(with_owner(f.rect, home, r, d.world.monitors)) }
+                } else {
+                    // Its owner was put somewhere by hand: it stays where it is.
+                    if from.is_some() { start = .Some(f.rect) }
+                    if to.is_some() { end = .Some(f.rect) }
+                }
                 out.push(Move { id: f.id, from: start, to: end })
             }
         }
@@ -621,9 +697,45 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
         for m in d.world.monitors { if m.id == s.monitor { scale = m.scale.to_f32() } }
         let trim = rescaled(k.trim, k.scale, scale)
         seat(s.id, target, trim)
-        if k.at is .Some(was) { for f in followers { if f.owner == s.id { nudge(f.id, target.x - was.x, target.y - was.y) } } }
+        if k.at is .Some(was) {
+            for f in followers {
+                if f.owner != s.id { continue }
+                let to = with_owner(f.rect, was, target, d.world.monitors)
+                nudge(f.id, to.x - f.rect.x, to.y - f.rect.y)
+            }
+        }
         d.known.insert(s.id, Known { at: .Some(target), full, trim, scale, ..k })
     }
+}
+
+fn in_sight(monitors: Vec<loom.Monitor>, r: loom.Rect) -> bool {
+    for m in monitors { if m.bounds.touches(r) { return true } }
+    false
+}
+
+/// Where what hangs from a window goes when that one goes from `was` to `to`. It goes along when they
+/// were together, both in sight or both out of it, and else stays; and it is never out of sight while
+/// its owner is in it.
+fn with_owner(f: loom.Rect, was: loom.Rect, to: loom.Rect, monitors: Vec<loom.Monitor>) -> loom.Rect {
+    let moved = if in_sight(monitors, f) == in_sight(monitors, was) { shifted(f, to.x - was.x, to.y - was.y) } else { f }
+    if in_sight(monitors, moved) || !in_sight(monitors, to) { return moved }
+    if loom.monitor_for(monitors, to) is .Some(i) { moved.kept_in(monitors[i].work) } else { moved }
+}
+
+test "what hangs from a window goes with it only when they were together" {
+    let screens: Vec<loom.Monitor> = [loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }]
+    let column = loom.Rect.of(12, 56, 900, 900)
+    let parked = loom.Rect.of(0, 1240, 900, 900)
+    let dialog = loom.Rect.of(700, 300, 400, 300)
+    // Both in sight, both out of it.
+    assert with_owner(dialog, column, loom.Rect.of(112, 56, 900, 900), screens) == loom.Rect.of(800, 300, 400, 300)
+    assert with_owner(shifted(dialog, 0, 1200), parked, column, screens) == loom.Rect.of(712, 316, 400, 300)
+    assert with_owner(dialog, column, parked, screens) == loom.Rect.of(688, 1484, 400, 300)
+    // In sight while its owner was parked: it stays.
+    assert with_owner(dialog, parked, column, screens) == dialog
+    // Out of sight when its owner was not, or thrown out by the way: kept where its owner is.
+    assert with_owner(loom.Rect.of(3000, 300, 400, 300), column, column, screens) == loom.Rect.of(1520, 300, 400, 300)
+    assert with_owner(loom.Rect.of(1800, 300, 400, 300), column, loom.Rect.of(1012, 56, 900, 900), screens) == loom.Rect.of(1520, 300, 400, 300)
 }
 
 test "borders grow with the scale of the monitor" {
@@ -678,10 +790,24 @@ test "covering a monitor is reaching all its edges" {
 /// is taking all the width. True when the model has changed.
 pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
     let changed = false
+    d.rescue()
     for s in d.scene.seats.clone() {
         let .Some(k) = d.known.lookup(s.id) else { continue }
-        if now < k.calm_at || !s.shown || d.held == .Some(s.id) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }
+        if now < k.calm_at || d.held == .Some(s.id) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }
         let real = to_rect(win.frame_of(s.id))
+        if k.at is .Some(put) {
+            if !in_sight(d.world.monitors, put) {
+                // Parked, and somebody has brought it back on screen: a monitor off and on, its program.
+                if !in_sight(d.world.monitors, real) {
+                    if k.strays != 0 { d.known.insert(s.id, Known { strays: 0, ..k }) }
+                } else if !k.alone && k.strays < 3 {
+                    d.known.insert(s.id, Known { at: .None, strays: k.strays + 1, ..k })
+                    changed = true
+                }
+                continue
+            }
+        }
+        if !s.shown { continue }
         let whole = win.User.is_zoomed(s.id) == 0 && covers(real, d.bounds_of(s.monitor))
         if k.alone != whole && (k.alone || !(s.kind is .Fullscreen)) {
             d.known.insert(s.id, Known { alone: whole, at: if whole { .Some(real) } else { .None }, calm_at: now + SECOND / 4, ..k })
@@ -703,7 +829,9 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
         let trim = win.trim_of(s.id)
         if trim != k.trim {
             // Its borders are not what we counted on, so it is a few pixels off.
-            d.known.insert(s.id, Known { trim, scale: d.scale_at(real), at: if s.kind is .Floating { .Some(real) } else { .None }, ..k })
+            let scale: f32 = k.scale
+            for m in d.world.monitors { if m.id == s.monitor { scale = m.scale.to_f32() } }
+            d.known.insert(s.id, Known { trim, scale, at: if s.kind is .Floating { .Some(real) } else { .None }, ..k })
             if !(s.kind is .Floating) && real != put { changed = true }
             continue
         }
@@ -786,23 +914,29 @@ fn seat(id: u64, r: loom.Rect, b: win.Trim) needs { win.User } {
 }
 
 /// Stops looking after a window and leaves it where it can be seen.
-fn Desk.let_go(mut d: Desk, id: u64) needs { win.Os } {
+fn Desk.let_go(mut d: Desk, id: u64) needs { win.Os, std.Unsafe } {
     let .Some(k) = d.known.lookup(id) else { return }
     if seat_in(d.scene, id) is .Some(s) {
         let m = d.bounds_of(s.monitor)
         let at = if s.shown && s.rect.touches(m) { s.rect.kept_in(m) } else { k.before.kept_in(m) }
         seat(id, at, k.trim)
     }
+    if k.full { win.tell_fullscreen(id, false) }
     let _ = d.known.remove(id)
     let _ = d.world.close(id)
 }
 
 /// The rules have changed: looks at every window again.
-pub fn Desk.judge_again(mut d: Desk) needs { win.Os } {
+pub fn Desk.judge_again(mut d: Desk) needs { win.Os, std.Unsafe } {
     let focus = d.scene.focus
+    let old = std.mem.replace(mut d.judged, d.settings.rules.clone())
     for s in d.scene.seats.clone() {
+        // What was done by hand stays done unless the rules now say something else about the window,
+        // and the one in the pocket stays there.
+        if d.world.pocket is .Some(p) && p.id == s.id { continue }
         let app: str = ""
         if d.program_of(s.id) is .Some(p) { app = p.path[file_start(p.path)..].clone() }
+        if !loom.verdict_changed(old, d.settings.rules, app, win.title_of(s.id), win.class_of(s.id)) { continue }
         let verdict = loom.judge(d.settings.rules, app, win.title_of(s.id), win.class_of(s.id))
         let floats = verdict.floating || !win.is_resizable(s.id)
         if verdict.ignore {
@@ -851,24 +985,45 @@ pub fn Desk.faces(d: Desk) -> Vec<(u64, u32)> {
 
 /// A minimised window goes back to where it was when it is opened again; if that is where we had put
 /// it away, it would open out of sight.
+fn mend_place(monitors: Vec<loom.Monitor>, id: u64) needs { win.Os } {
+    let p = win.Placement {}
+    if win.User.placement(id, mut p) == 0 { return }
+    let .Some(at) = mended(monitors, to_rect(p.normal)) else { return }
+    p.normal = win.RectL { left: at.x, top: at.y, right: at.right(), bottom: at.bottom() }
+    // 7: SW_SHOWMINNOACTIVE; 4: WPF_ASYNCWINDOWPLACEMENT, a hung program is not waited for.
+    p.show = 7
+    p.flags = p.flags | 4
+    let _ = win.User.set_placement(id, p)
+}
+
+/// A better place for a minimised window that would open where no screen reaches. Windows counts these
+/// places from the work area of the primary monitor, which is not where its screen starts.
+fn mended(monitors: Vec<loom.Monitor>, normal: loom.Rect) -> Option<loom.Rect> {
+    if monitors.is_empty() || normal.is_empty() { return .None }
+    let dx = monitors[0].work.x - monitors[0].bounds.x
+    let dy = monitors[0].work.y - monitors[0].bounds.y
+    let seen = shifted(normal, dx, dy)
+    if in_sight(monitors, seen) { return .None }
+    let .Some(m) = loom.monitor_for(monitors, seen) else { return .None }
+    .Some(shifted(seen.kept_in(monitors[m].work), -dx, -dy))
+}
+
+test "a minimised window parked out of sight is given a place counted from the work area" {
+    let screens: Vec<loom.Monitor> = [loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }]
+    assert mended(screens, loom.Rect.of(0, 1240, 900, 900)) == .Some(loom.Rect.of(0, 88, 900, 900))
+    assert mended(screens, loom.Rect.of(100, 100, 900, 900)).is_none() && mended([], loom.Rect.of(0, 1240, 900, 900)).is_none()
+    // Below the screen as it is written, but not once the strip is counted.
+    assert mended(screens, loom.Rect.of(0, -944, 900, 900)).is_some() && mended(screens, loom.Rect.of(0, -943, 900, 900)).is_none()
+}
+
 fn bring_near(screens: Vec<loom.Monitor>) needs { win.Os } {
     for id in win.top_windows() {
-        if win.User.is_iconic(id) == 0 || win.class_of(id) == win.CLASS_NAME { continue }
-        let p = win.Placement {}
-        if win.User.placement(id, mut p) == 0 { continue }
-        let r = to_rect(p.normal)
-        let seen = false
-        for m in screens { if m.bounds.touches(r) { seen = true } }
-        if seen || screens.is_empty() || r.w <= 0 { continue }
-        let at = r.kept_in(screens[0].work)
-        p.normal = win.RectL { left: at.x, top: at.y, right: at.right(), bottom: at.bottom() }
-        let _ = win.User.set_placement(id, p)
+        if win.User.is_iconic(id) != 0 && win.class_of(id) != win.CLASS_NAME { mend_place(screens, id) }
     }
 }
 
 /// Gives every window back to where it was, or at least to where it can be seen.
 pub fn Desk.give_back(mut d: Desk) needs { win.Os, std.Unsafe } {
-    bring_near(d.world.monitors)
     for s in d.scene.seats {
         let .Some(k) = d.known.lookup(s.id) else { continue }
         if k.alone {
@@ -878,6 +1033,8 @@ pub fn Desk.give_back(mut d: Desk) needs { win.Os, std.Unsafe } {
         if k.full { win.tell_fullscreen(s.id, false) }
         seat(s.id, d.home_of(s, k), k.trim)
     }
+    d.rescue()
+    bring_near(d.world.monitors)
 }
 
 /// Where a window is left when we are not there to move it: visible, on its own monitor.
@@ -905,7 +1062,8 @@ pub fn Desk.focus_real(d: Desk, insist: bool) needs { win.Os } {
     let seat = d.scene.focus ?? win.User.find_window(win.wide("Progman"), 0)
     let front = win.User.foreground()
     // A dialog of the window speaks for it.
-    if seat == 0 || front == seat || win.root_owner(front) == seat { return }
+    // One being minimised along with the rest is not handed the keyboard.
+    if seat == 0 || front == seat || win.root_owner(front) == seat || win.User.is_iconic(seat) != 0 { return }
     let popup = win.User.last_popup(seat)
     let goal = if popup != 0 && win.is_there(popup) { popup } else { seat }
     if !insist && win.is_there(front) && !d.manages(win.root_owner(front)) {
@@ -943,8 +1101,9 @@ pub fn taken_whole(id: u64) -> bool needs { win.Os } {
 pub fn Desk.dropped(mut d: Desk, id: u64, whole: bool) -> bool needs { win.Os } {
     let .Some(k) = d.known.lookup(id) else { return false }
     let at = to_rect(win.frame_of(id))
-    // It is wherever the user left it, so it has to be placed again even if the model stays.
-    d.known.insert(id, Known { at: .Some(at), ..k })
+    // It is wherever the user left it, so it has to be placed again even if the model stays, and what
+    // hangs from it did not come along.
+    d.known.insert(id, Known { at: .None, ..k })
     let tiled = if seat_in(d.scene, id) is .Some(s) { s.kind is .Tiled } else { false }
     if whole && tiled {
         // Near the edge of the screen Windows gives it another size; where it goes is still up to us.
@@ -1003,4 +1162,17 @@ pub fn Desk.drop_held(mut d: Desk, id: u64, at: loom.Rect, sized: bool, x: i32, 
         let _ = d.world.resized(id, at)
     }
     let _ = d.world.focused_by_os(id)
+}
+
+test "a window takes the scale of the monitor that has most of it, or of the nearest one" {
+    let (settings, _) = loom.Settings.load("")
+    let d = Desk.new(move settings, .En)
+    d.world.set_monitors([
+        loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }
+        loom.Monitor { id: 2, name: "B", bounds: loom.Rect.of(1920, 0, 2560, 1440), work: loom.Rect.of(1920, 66, 2560, 1326), scale: 1.5 }
+    ])
+    assert d.scale_at(loom.Rect.of(100, 100, 800, 600)) == 1.0 && d.scale_at(loom.Rect.of(1800, 100, 800, 600)) == 1.5
+    // Its middle on no screen: most of it, or the one next to it.
+    assert d.scale_at(loom.Rect.of(2200, 1300, 900, 900)) == 1.5 && d.scale_at(loom.Rect.of(2200, 2000, 900, 900)) == 1.5
+    assert d.scale_at(loom.Rect.of(100, 2000, 900, 900)) == 1.0
 }

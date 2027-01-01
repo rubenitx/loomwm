@@ -36,6 +36,11 @@ fn matches(want: Option<str>, have: str) -> bool {
 /// The class of every dialog of Windows.
 const DIALOG: str = "#32770"
 
+/// Whether the rules now say something else about a window than they did.
+pub fn verdict_changed(old: Vec<Rule>, new: Vec<Rule>, app: str, title: str, class: str) -> bool {
+    judge(old, app, title, class) != judge(new, app, title, class)
+}
+
 /// For each field the first matching rule that sets it wins. Unless one says otherwise, launchers are
 /// ignored and dialogs float.
 pub fn judge(rules: [Rule], app: str, title: str, class: str) -> Verdict {
@@ -56,4 +61,12 @@ pub fn judge(rules: [Rule], app: str, title: str, class: str) -> Verdict {
         if exe == name { launcher = true }
     }
     Verdict { floating: floating ?? (class == DIALOG), ignore: ignore ?? launcher, space, share }
+}
+
+test "a change of rules touches only the windows it says something else about" {
+    let old: Vec<Rule> = [Rule { app: .Some("calc.exe"), floating: .Some(true) }]
+    let new: Vec<Rule> = [Rule { app: .Some("calc.exe"), floating: .Some(true) }, Rule { app: .Some("code.exe"), space: .Some(2) }]
+    assert verdict_changed(old, new, "Code.exe", "main.rs", "Chrome_WidgetWin_1")
+    assert !verdict_changed(old, new, "calc.exe", "Calculator", "Frame") && !verdict_changed(old, new, "notepad.exe", "notes", "Notepad")
+    assert verdict_changed(old, [], "calc.exe", "Calculator", "Frame")
 }

@@ -7,6 +7,26 @@ fn monitor_before(a: Monitor, b: Monitor) -> bool {
     a.bounds.y < b.bounds.y
 }
 
+/// The monitor a rect belongs to: the one that has most of it or, when it is on none, the nearest one.
+pub fn monitor_for(list: Vec<Monitor>, r: Rect) -> Option<u64> {
+    let best: Option<u64> = .None
+    let most: i64 = 0
+    let near: i64 = 0
+    for i in 0..list.len() {
+        let b = list[i].bounds
+        let seen = b.overlap(r).area()
+        let dx = (r.center_x() - std.num.clamp(r.center_x(), b.x, b.right())).to_i64()
+        let dy = (r.center_y() - std.num.clamp(r.center_y(), b.y, b.bottom())).to_i64()
+        let far = dx * dx + dy * dy
+        if best.is_none() || seen > most || (seen == most && far < near) {
+            best = .Some(i)
+            most = seen
+            near = far
+        }
+    }
+    best
+}
+
 fn remember(mut w: World, monitor: str, number: u32) {
     for r in mut w.remembered {
         if r.monitor == monitor {

@@ -270,7 +270,8 @@ fn Running.ask_icon(mut r: Running, key: u64, move path: str) needs { win.User }
 fn Running.ask_logo(mut r: Running) needs { win.User } {
     if r.asked.contains(LOGO) { return }
     r.asked.push(LOGO)
-    r.helper.ask(.Logo)
+    // It comes packed with us: it does not wait its turn behind icons that are on the disk.
+    r.scribe.ask(.Logo)
 }
 
 fn Running.ask_menu(mut r: Running, now: u64) needs { win.User } {

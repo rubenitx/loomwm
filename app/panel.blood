@@ -95,7 +95,16 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
                 r.look_at_sound(now)
             }
             .Retitle => r.title_changed(now)
-            .Greet { by } => if now >= by || (r.coming == 0 && r.kit.has_picture(HALO)) { r.start_panel(.General, .Some(Tour { again: !r.desk.waiting }), now) } else { r.soon(now + SECOND / 50, .Greet { by }) }
+            .Greet { by } => {
+                // The first time it shows your programs, whose icons are still to come. Asked for later it has
+                // them, and what comes then may be for the search.
+                let met = !r.desk.waiting || r.coming == 0
+                if now >= by || (met && r.kit.has_picture(HALO)) {
+                    r.start_panel(.General, .Some(Tour { again: !r.desk.waiting }), now)
+                } else {
+                    r.soon(now + SECOND / 50, .Greet { by })
+                }
+            }
             .Unveil => r.unveil(now)
             .LookOver | .LookAgain => {
                 r.aura.insist()

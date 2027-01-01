@@ -127,11 +127,19 @@ fn short_name(name: str) -> str {
     "${start.trim_end()}…"
 }
 
-/// How wide a group is, and where its first icon goes.
-fn group_size(g: Group, open: bool) -> (f32, f32) {
-    let letters: u64 = 0
-    for _ in short_name(g.name).chars() { letters += 1 }
-    let label: f32 = if open && !g.name.is_empty() { 24.0 + letters.to_f32() * 7.0 } else { 25.0 }
+const NUMBER: glass.Face = glass.Face { size: 12.5, weight: 650 }
+const NAME: glass.Face = glass.Face { size: 12.5, weight: 550 }
+
+/// How wide a group is, and where its first icon goes: after its number and, on the open one, its
+/// name, as wide as they are set on a monitor of that scale.
+fn group_size(g: Group, open: bool, scale: f32) -> (f32, f32) needs { glass.Ruler } {
+    let label: f32 = 25.0
+    if open && !g.name.is_empty() {
+        let (number, _) = glass.Ruler.text("${g.number}", NUMBER, 200.0, scale)
+        let (name, _) = glass.Ruler.text(short_name(g.name), NAME, 200.0, scale)
+        // 11 before the number, 6 between the two and 8 before the first icon.
+        label = 11.0 + std.f32.ceil(number) + 6.0 + std.f32.ceil(name) + 8.0
+    }
     let first = label + (if g.before > 0 { MORE } else { 0.0 })
     let cells = g.cells.len().to_f32() * (if open { WIDE_CELL } else { SMALL_CELL })
     let end: f32 = if g.after > 0 { MORE } else if g.cells.is_empty() { 0.0 } else if open { 7.0 } else { 4.0 }
@@ -141,17 +149,17 @@ fn group_size(g: Group, open: bool) -> (f32, f32) {
 /// Room for a "+3".
 const MORE: f32 = 26.0
 
-fn total_width(groups: Vec<Group>, shown: u32) -> f32 {
+fn total_width(groups: Vec<Group>, shown: u32, scale: f32) -> f32 needs { glass.Ruler } {
     let total: f32 = 8.0
-    for g in groups { total += group_size(g, g.number == shown).0 }
+    for g in groups { total += group_size(g, g.number == shown, scale).0 }
     total
 }
 
 /// Folds what does not fit in `room`: first the windows of the other workspaces, then those of this
 /// one that are farthest from where you are.
-pub fn fitted(move groups: Vec<Group>, shown: u32, room: f32) -> Vec<Group> {
+pub fn fitted(move groups: Vec<Group>, shown: u32, room: f32, scale: f32 = 1.0) -> Vec<Group> needs { glass.Ruler } {
     for most in [4u64, 2, 0] {
-        if total_width(groups, shown) <= room { return groups }
+        if total_width(groups, shown, scale) <= room { return groups }
         for g in mut groups {
             if g.number == shown || g.cells.len() <= most { continue }
             g.after += g.cells.len() - most
@@ -160,7 +168,7 @@ pub fn fitted(move groups: Vec<Group>, shown: u32, room: f32) -> Vec<Group> {
     }
     for i in 0..groups.len() {
         if groups[i].number != shown { continue }
-        while groups[i].cells.len() > 3 && total_width(groups, shown) > room {
+        while groups[i].cells.len() > 3 && total_width(groups, shown, scale) > room {
             let n = groups[i].cells.len()
             let at: u64 = 0
             for j in 0..n { if groups[i].cells[j].focused { at = j } }
@@ -177,16 +185,17 @@ pub fn fitted(move groups: Vec<Group>, shown: u32, room: f32) -> Vec<Group> {
 }
 
 /// Width of the middle island.
-fn middle_width(b: Bar) -> f32 {
+fn middle_width(b: Bar, scale: f32) -> f32 needs { glass.Ruler } {
     if b.panel is .Some(p) { return p.w }
     if b.search.is_some() { return SEARCH_W }
-    total_width(b.groups, b.shown)
+    total_width(b.groups, b.shown, scale)
 }
 
-pub fn islands(b: Bar) -> glass.View<Tap> {
+/// `scale` is the monitor's, because a name takes the room its letters really need there.
+pub fn islands(b: Bar, scale: f32 = 1.0) -> glass.View<Tap> needs { glass.Ruler } {
     let t = b.theme
     // What is left at each side of the middle island. The others step aside when it is not enough.
-    let side = (b.wide - middle_width(b)) / 2.0 - EDGE * 2.0
+    let side = (b.wide - middle_width(b, scale)) / 2.0 - EDGE * 2.0
     let v = glass.View.new<Tap>()
     v.springs_all(motion.Spring { duration: 0.36, bounce: 0.12 })
     v.stack("bar", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {}) { v =>
@@ -197,7 +206,7 @@ pub fn islands(b: Bar) -> glass.View<Tap> {
         }
         v.row("middle", glass.Frame { w: .Fill(1.0), pad: glass.Edges { top: ISLAND_TOP, ..glass.Edges {} }, justify: .Center }, glass.Look {}) { v =>
             v.enters(.Cut)
-            strip(mut v, b)
+            strip(mut v, b, scale)
         }
         v.row("right", glass.Frame { w: .Fill(1.0), pad: glass.Edges { top: ISLAND_TOP, right: EDGE, ..glass.Edges {} }, justify: .End }, glass.Look {}) { v =>
             v.enters(.Cut)
@@ -258,7 +267,7 @@ fn in_hand(mut v: glass.View<Tap>, b: Bar, room: f32) {
 
 /// Where everything is: one group per workspace, and under the icons the thread, lit along what
 /// the monitor is showing and brightest where you are.
-fn strip(mut v: glass.View<Tap>, b: Bar) {
+fn strip(mut v: glass.View<Tap>, b: Bar, scale: f32) needs { glass.Ruler } {
     let t = b.theme
     if b.panel is .Some(p) {
         let look = glass.Look { top: t.body, bottom: t.body_low, radius: 30.0, rim: t.rim, depth: .High, clip: true }
@@ -279,19 +288,20 @@ fn strip(mut v: glass.View<Tap>, b: Bar) {
         }
         return
     }
-    v.stack("strip", glass.Frame { w: .Fixed(middle_width(b)), h: .Fixed(ISLAND_H) }, island(t)) { v =>
+    let wide = middle_width(b, scale)
+    v.stack("strip", glass.Frame { w: .Fixed(wide), h: .Fixed(ISLAND_H) }, island(t)) { v =>
         v.enters(.Rise(-30.0))
         v.springs(motion.Spring { duration: 0.40, bounce: 0.14 })
-        v.stack("spaces", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(middle_width(b)), h: .Fixed(ISLAND_H), centred: true }, glass.Look {}) { v => spaces(mut v, b) }
+        v.stack("spaces", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(wide), h: .Fixed(ISLAND_H), centred: true }, glass.Look {}) { v => spaces(mut v, b, scale) }
     }
 }
 
-fn spaces(mut v: glass.View<Tap>, b: Bar) {
+fn spaces(mut v: glass.View<Tap>, b: Bar, scale: f32) needs { glass.Ruler } {
     let t = b.theme
     v.springs(motion.Spring { duration: 0.40, bounce: 0.14 })
     let x: f32 = 4.0
     for g in b.groups {
-        let (w, _) = group_size(g, g.number == b.shown)
+        let (w, _) = group_size(g, g.number == b.shown, scale)
         if g.number == b.shown {
             v.block("here", glass.Frame { at: .Some((x, 4.0)), w: .Fixed(w), h: .Fixed(28.0) }, glass.Look { top: t.raised, radius: 14.0, rim: t.rim * 0.35 })
         }
@@ -300,14 +310,14 @@ fn spaces(mut v: glass.View<Tap>, b: Bar) {
     x = 4.0
     for g in b.groups {
         let open = g.number == b.shown
-        let (w, first) = group_size(g, open)
+        let (w, first) = group_size(g, open, scale)
         v.item(g.number.to_u64(), .Stack, glass.Frame { at: .Some((x, 4.0)), w: .Fixed(w), h: .Fixed(28.0) }, glass.Look { radius: 14.0 }) { v =>
             v.enters(.Pop(0.7))
             v.tap(.Space(g.number))
             if !open { v.hot(glass.Look { radius: 14.0, top: t.hint }) }
             v.row("label", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(first), h: .Fixed(28.0), align: .Center, pad: glass.Edges { left: 11.0, ..glass.Edges {} }, gap: 6.0 }, glass.Look {}) { v =>
-                v.text("${g.number}", glass.Face { size: 12.5, weight: 650 }, if open { t.ink } else { t.ink2 })
-                if open && !g.name.is_empty() { v.text(short_name(g.name), glass.Face { size: 12.5, weight: 550 }, t.ink2) }
+                v.text("${g.number}", NUMBER, if open { t.ink } else { t.ink2 })
+                if open && !g.name.is_empty() { v.text(short_name(g.name), NAME, t.ink2) }
             }
         }
         x += w
@@ -315,7 +325,7 @@ fn spaces(mut v: glass.View<Tap>, b: Bar) {
     x = 4.0
     for g in b.groups {
         let open = g.number == b.shown
-        let (w, first) = group_size(g, open)
+        let (w, first) = group_size(g, open, scale)
         let cell = if open { WIDE_CELL } else { SMALL_CELL }
         if g.before > 0 { more(mut v, "before ${g.number}", g.before, x + first - MORE, t) }
         if g.after > 0 { more(mut v, "after ${g.number}", g.after, x + first + g.cells.len().to_f32() * cell, t) }
@@ -396,7 +406,7 @@ fn many(number: u32, n: u64, focused: u64) -> Group {
 test "a window that calls has a dot on its icon, wherever it is" {
     let dots: fn(Bar) -> u64 = { b =>
         let n: u64 = 0
-        for x in islands(b).nodes { if x.look.top == CALL { n += 1 } }
+        provide { glass.Ruler.Plain } { for x in islands(b).nodes { if x.look.top == CALL { n += 1 } } }
         n
     }
     let b = Bar { groups: [many(1, 3, 0), many(2, 2, 9)], shown: 1 }
@@ -406,31 +416,68 @@ test "a window that calls has a dot on its icon, wherever it is" {
 }
 
 test "a strip that fits is left alone" {
-    let g = fitted([many(1, 5, 2), many(2, 3, 9)], 1, 700.0)
-    assert g[0].cells.len() == 5 && g[1].cells.len() == 3 && g[0].before + g[0].after + g[1].after == 0
+    provide { glass.Ruler.Plain } {
+        let g = fitted([many(1, 5, 2), many(2, 3, 9)], 1, 700.0)
+        assert g[0].cells.len() == 5 && g[1].cells.len() == 3 && g[0].before + g[0].after + g[1].after == 0
+    }
 }
 
 test "with too many windows the one you are on stays, and nothing is lost count of" {
-    for at in [0u64, 17, 39] {
-        let g = fitted([many(1, 40, at), many(2, 12, 99), many(3, 1, 99)], 1, 640.0)
-        assert total_width(g, 1) <= 640.0
-        assert g[0].before + g[0].cells.len() + g[0].after == 40 && g[1].cells.len() + g[1].after == 12
-        let there = false
-        for c in g[0].cells { if c.focused && c.window == 1000 + at { there = true } }
-        assert there
+    provide { glass.Ruler.Plain } {
+        for at in [0u64, 17, 39] {
+            let g = fitted([many(1, 40, at), many(2, 12, 99), many(3, 1, 99)], 1, 640.0)
+            assert total_width(g, 1, 1.0) <= 640.0
+            assert g[0].before + g[0].cells.len() + g[0].after == 40 && g[1].cells.len() + g[1].after == 12
+            let there = false
+            for c in g[0].cells { if c.focused && c.window == 1000 + at { there = true } }
+            assert there
+        }
     }
 }
 
 test "C15 a long workspace name takes about fourteen letters on the island and ends in an ellipsis" {
     let said: fn(str) -> str = { name =>
-        let v = islands(Bar { groups: [Group { number: 1, name: name.clone(), cells: [] }], wide: 853.0 })
         let out: str = ""
-        for x in v.nodes { if x.kind is .Text { text, .. } { if text.len() > 3 { out = text.clone() } } }
+        provide { glass.Ruler.Plain } {
+            let v = islands(Bar { groups: [Group { number: 1, name: name.clone(), cells: [] }], wide: 853.0 })
+            for x in v.nodes { if x.kind is .Text { text, .. } { if text.len() > 3 { out = text.clone() } } }
+        }
         out
     }
     let long = "Contabilidad y facturas pendientes de este trimestre"
     assert said(long) == "Contabilidad…"
     assert said("Administración") == "Administración" && said("Administraciones") == "Administracio…"
     assert said("Correo") == "Correo"
-    assert group_size(Group { number: 1, name: long, cells: [] }, true) == group_size(Group { number: 1, name: "Contabilidad…", cells: [] }, true)
+    provide { glass.Ruler.Plain } {
+        assert group_size(Group { number: 1, name: long, cells: [] }, true, 1.0) == group_size(Group { number: 1, name: "Contabilidad…", cells: [] }, true, 1.0)
+    }
+}
+
+/// Letters as wide as the widest of our face, fitted to the monitor's pixels as the real ones are.
+layer WideRuler: glass.Ruler {
+    fn text(text: str, face: glass.Face, max_w: f32, scale: f32) -> (f32, f32) {
+        let w = std.f32.ceil(text.len().to_f32() * face.size * 0.75 * scale) / scale
+        (std.num.min(w, max_w), face.size * 1.25)
+    }
+}
+
+test "C15 a short workspace name is whole on the island at every scale" {
+    provide { WideRuler } {
+        for name in ["Web", "Term", "Comms", "Cursor"] {
+            for scale in [1.0f32, 1.25, 1.5, 2.0] {
+                let g = many(1, 5, 0)
+                g.name = name.clone()
+                let v = islands(Bar { groups: fitted([g], 1, 768.0, scale), shown: 1, wide: 1536.0 }, scale).laid(1536.0, 84.0, scale)
+                let found = false
+                for x in v.nodes {
+                    if x.kind is .Text { text, face, .. } {
+                        if text != name { continue }
+                        found = true
+                        assert x.area.w >= glass.Ruler.text(text, face, 1000.0, scale).0
+                    }
+                }
+                assert found
+            }
+        }
+    }
 }

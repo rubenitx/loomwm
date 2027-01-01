@@ -76,7 +76,11 @@ pub fn Panel.fit(mut p: Panel, wide: f32, tall: f32) {
 /// How far the list of this page can go up.
 pub fn Panel.most_scroll(p: Panel) -> f32 {
     let (rows, seen): (f32, f32) = match p.page {
-        .Shortcuts => (((LISTED.len() + 1) / 2).to_f32() * LINE_H, p.h - p.shortcuts_top() - 12.0)
+        .Shortcuts => {
+            let tall: f32 = 0.0
+            for (_, commands) in shortcut_groups(p.lang) { tall += GROUP_H + ((commands.len() + 1) / 2).to_f32() * LINE_H }
+            (tall, p.h - p.shortcuts_top() - 12.0)
+        }
         .Programs => (p.programs.len().to_f32() * PROGRAM_H, p.h - 188.0)
         _ => (0.0, 0.0)
     }
@@ -358,14 +362,26 @@ fn hex6(c: u32) -> str {
     out
 }
 
-const LISTED: [loom.Command; 28] = [
-    .Focus(.Left), .Focus(.Right), .Focus(.Up), .Focus(.Down), .Carry(.Left), .Carry(.Right), .Carry(.Up), .Carry(.Down)
-    .WidthNext, .Wider, .Narrower, .Wide, .Fullscreen, .Center, .Stack, .Unstack, .EvenOut, .Mosaic, .Float, .Pocket
-    .SpaceNext, .SpacePrevious, .SpaceBack, .CarryMonitorNext, .Overview, .Search, .Close, .Settings
-]
-
 const LINE_H: f32 = 40.0
+const GROUP_H: f32 = 36.0
 const PROGRAM_H: f32 = 58.0
+
+/// Every command, in the order of the shortcuts page, under what it is about.
+fn shortcut_groups(l: loom.Lang) -> Vec<(str, Vec<loom.Command>)> {
+    let spaces: Vec<loom.Command> = []
+    for n in 1..=loom.LAST_SPACE {
+        spaces.push(.Space(n))
+        spaces.push(.SendTo(n))
+    }
+    for c in [loom.Command.SpaceNext, .SpacePrevious, .SpaceBack] { spaces.push(c) }
+    [
+        (l.say("Moverte", "Moving around"), [.Focus(.Left), .Focus(.Right), .Focus(.Up), .Focus(.Down), .FocusFirst, .FocusLast, .MonitorNext, .Overview, .Search])
+        (l.say("Llevarte la ventana", "Taking the window along"), [.Carry(.Left), .Carry(.Right), .Carry(.Up), .Carry(.Down), .CarryMonitorNext, .Pocket])
+        (l.say("Escritorios", "Workspaces"), move spaces)
+        (l.say("Tamaño y forma", "Size and shape"), [.WidthNext, .WidthPrevious, .Wider, .Narrower, .Taller, .Shorter, .Wide, .Fullscreen, .Center, .EvenOut, .Stack, .Unstack, .Mosaic, .Float, .Close])
+        ("loomwm", [.Settings, .Welcome, .Pause, .Reload, .Quit])
+    ]
+}
 
 fn shortcuts_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
@@ -377,13 +393,22 @@ fn shortcuts_page(mut v: glass.View<Tap>, p: Panel) {
     let top = p.shortcuts_top()
     v.column("list", glass.Frame { at: .Some((SIDE, top)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - top - 12.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
         v.enters(.Fade)
-        for row in 0..(LISTED.len() + 1) / 2 {
-            v.item(row, .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(LINE_H), gap: 56.0 }, glass.Look {}) { v =>
+        let line: u64 = 0
+        for (title, commands) in shortcut_groups(l) {
+            v.item(line, .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(GROUP_H), pad: glass.Edges { left: 12.0, bottom: 7.0, ..glass.Edges {} }, align: .End }, glass.Look {}) { v =>
                 v.enters(.Cut)
-                for side in 0..2u64 {
-                    let i = row * 2 + side
-                    if i < LISTED.len() { shortcut_line(mut v, p, LISTED[i]) }
+                v.text(title, glass.Face { size: 12.5, weight: 650 }, t.ink3)
+            }
+            line += 1
+            for row in 0..(commands.len() + 1) / 2 {
+                v.item(line, .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(LINE_H), gap: 56.0 }, glass.Look {}) { v =>
+                    v.enters(.Cut)
+                    for side in 0..2u64 {
+                        let i = row * 2 + side
+                        if i < commands.len() { shortcut_line(mut v, p, commands[i]) } else { v.block("none", glass.Frame { w: .Fill(1.0) }, glass.Look {}) }
+                    }
                 }
+                line += 1
             }
         }
     }
@@ -395,7 +420,8 @@ fn shortcut_line(mut v: glass.View<Tap>, p: Panel, c: loom.Command) {
     v.row(c.name(), glass.Frame { w: .Fill(1.0), h: .Fixed(LINE_H - 2.0), pad: glass.Edges.xy(12.0, 0.0), gap: 12.0, align: .Center }, glass.Look { radius: 12.0, top: if recording { t.raised } else { 0 } }) { v =>
         v.enters(.Cut)
         v.tap(.Record(c))
-        v.hot(glass.Look { radius: 12.0, top: if recording { t.raised } else { t.hint } })
+        // Lighting up promises that the model will show it.
+        if p.model.shows(c) { v.hot(glass.Look { radius: 12.0, top: if recording { t.raised } else { t.hint } }) }
         v.glyph(glyph_of(c), 17.0, t.ink2)
         v.text_in(l.command(c), glass.Face { size: 13.5, weight: 520 }, t.ink, glass.Frame { w: .Fill(1.0) })
         if recording {
@@ -476,7 +502,7 @@ fn general_page(mut v: glass.View<Tap>, p: Panel) {
 fn some_panel(text: str, w: f32, h: f32) -> Panel {
     let screen = loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }
     let (settings, _) = loom.Settings.load(text)
-    Panel { w, h, model: Model.new([screen], settings.layout.clone(), [], 4), settings, lang: .Es, theme: glass.OBSIDIAN }
+    Panel { w, h, model: Model.new([screen], settings.layout.clone(), []), settings, lang: .Es, theme: glass.OBSIDIAN }
 }
 
 fn laid_panel(p: Panel, saying: str = "") -> glass.View<Tap> needs { glass.Ruler } {
@@ -529,6 +555,46 @@ test "C4 in the welcome the chip leaves the way back and the way on free" {
                     assert b.x + b.w <= chip.x || b.x >= chip.x + chip.w
                 }
             }
+        }
+    }
+}
+
+fn shortcuts_panel(h: f32) -> Panel {
+    let p = some_panel("", 1040.0, h)
+    p.page = .Shortcuts
+    p
+}
+
+test "C6 the shortcuts page has every command once, in groups with a title" {
+    let names: Vec<str> = []
+    for (title, commands) in shortcut_groups(.Es) {
+        assert !title.is_empty()
+        for c in commands { assert !names.contains(c.name()); names.push(c.name()) }
+    }
+    assert names.len() == loom.Command.every().len()
+    provide { glass.Ruler.Plain } {
+        let v = laid_panel(shortcuts_panel(720.0))
+        for l in [loom.Lang.Es, .En] { for (title, _) in shortcut_groups(l) { let p = shortcuts_panel(720.0); p.lang = l; assert where_said(laid_panel(p), title).is_some() } }
+        let lines: u64 = 0
+        for x in v.nodes {
+            if x.press is .Some(.Record(c)) {
+                lines += 1
+                assert x.hot.is_some() == !(c is .Close | .Pause | .Reload | .Quit | .Settings | .Welcome | .MonitorNext | .CarryMonitorNext)
+            }
+        }
+        assert lines == loom.Command.every().len()
+    }
+}
+
+test "C6 the list of shortcuts scrolls down to its last line" {
+    provide { glass.Ruler.Plain } {
+        for h in [720.0f32, 408.0] {
+            let p = shortcuts_panel(h)
+            p.scroll = p.most_scroll()
+            let v = laid_panel(p)
+            let lowest: f32 = 0.0
+            for i in 0..v.nodes.len() { if v.nodes[i].press is .Some(.Record(_)) { let a = v.place_of(i); lowest = std.num.max(lowest, a.y + a.h) } }
+            assert lowest <= h - 12.0 && lowest > h - 80.0
         }
     }
 }

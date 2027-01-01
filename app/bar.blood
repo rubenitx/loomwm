@@ -85,7 +85,7 @@ pub fn Strand.show(mut s: Strand, mut k: Kit, b: Bar, open: Option<(u64, u64)>, 
         s.tall = open.is_some()
         if s.tall { s.reach(s.bounds.h) } else { s.lower_at = now + k.span(0.7) }
     }
-    s.ui.show(mut k, islands(b), s.bounds.w, (CANVAS_H * s.scale).to_i32(), now)
+    s.ui.show(mut k, islands(b, s.scale), s.bounds.w, (CANVAS_H * s.scale).to_i32(), now)
     s.panel = .None
     for i in 0..ISLANDS.len() {
         let t = s.touch[i]

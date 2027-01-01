@@ -153,7 +153,7 @@ fn Running.start_panel(mut r: Running, page: Page, tour: Option<Tour>, now: u64)
     r.kit.read_logo()
     r.open_on = r.desk.world.focused_monitor() ?? 0
     let p = Panel {
-        page, tour, model: Model.new(r.desk.world.monitors, r.desk.settings.layout, r.desk.faces(), 4)
+        page, tour, model: Model.new(r.desk.world.monitors, r.desk.settings.layout, r.desk.faces())
         settings: r.desk.settings.clone(), lang: r.lang, theme: r.theme()
         programs: r.desk.lines(), autostart: win.starts_with_windows(), taken: r.taken.clone(), can_clear: win.taskbar_can_clear()
     }
@@ -251,7 +251,7 @@ fn Running.act(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, gl
         .Try(c) => {
             // Back to the start first, so the same shortcut always does the same.
             if r.panel is .Some(p) { if p.recording.is_some() { return } }
-            r.with_panel() { p => p.model.rewind() }
+            r.with_panel() { p => p.model.ready(c) }
             r.soon(now + SECOND * 32 / 100, .Try(c))
             r.draw_islands(now)
         }
@@ -314,7 +314,6 @@ fn Running.step_tour(mut r: Running, by: i32, now: u64) needs { Outside, std.Uns
     r.with_panel() { p =>
         p.tour = .Some(Tour { step: t.step.beside(by), held: t.held })
         p.model.rewind()
-        p.model.searching = false
     }
     r.draw_islands(now)
 }
@@ -326,7 +325,7 @@ fn Running.practise(mut r: Running, c: loom.Command, now: u64) -> bool needs { O
     let vk: u8 = if chord_of(r.desk.settings, c) is .Some(x) { x.vk() } else { 0 }
     let asked = t.step.asks().contains(c)
     r.with_panel() { p =>
-        if c is .Search { p.model.searching = !p.model.searching } else { p.model.run(c) }
+        p.model.run(c)
         p.tour = .Some(Tour { done: t.done || asked, struck: vk, held: p.settings.mod_key, step: t.step })
     }
     r.soon(now + SECOND * 18 / 100, .Unstrike)
@@ -547,6 +546,17 @@ fn Running.picked(mut r: Running, from: u8, to: u8, now: u64) needs { Outside, s
     if to != 0x1B { r.rewrite(loom.write_remap(r.store.text, from, to), now) }
 }
 
+/// The other command that had `chord`, which is about to be `c`'s.
+fn loses(shortcuts: [loom.Shortcut], chord: loom.Chord, c: loom.Command) -> Option<loom.Command> {
+    for s in shortcuts { if s.chord == chord && s.command != c { return .Some(s.command) } }
+    .None
+}
+
+fn lost_words(c: loom.Command, l: loom.Lang) -> str {
+    let name = l.command(c)
+    l.say("«$name» se queda sin ese atajo", "“$name” no longer has that shortcut")
+}
+
 /// A key pressed while a shortcut is being chosen for `c`.
 fn Running.recorded(mut r: Running, c: loom.Command, vk: u8, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     // A modifier by itself is only the beginning.
@@ -561,7 +571,12 @@ fn Running.recorded(mut r: Running, c: loom.Command, vk: u8, now: u64) needs { O
         r.rewrite(loom.write_shortcut(r.store.text, c, .None), now)
     } else if chord.usable() {
         r.stop_recording()
-        r.rewrite(loom.write_shortcut(r.store.text, c, .Some(chord)), now)
+        let lost: Option<loom.Command> = .None
+        if r.panel is .Some(p) { lost = loses(p.settings.shortcuts, chord, c) }
+        let text = loom.write_shortcut(r.store.text, c, .Some(chord))
+        let written = text.is_some()
+        r.rewrite(move text, now)
+        if written && lost is .Some(other) { r.tell(lost_words(other, r.lang), now) }
     }
 }
 
@@ -574,4 +589,14 @@ test "left and right modifiers are told apart" {
     assert sided(0x11, 0x011D_0001) == 0xA3 && sided(0x11, 0x001D_0001) == 0xA2
     assert sided(0x10, 0x0036_0001) == 0xA1 && sided(0x10, 0x002A_0001) == 0xA0
     assert sided(0x12, 0x0138_0001) == 0xA5 && sided(0x14, 0x003A_0001) == 0x14
+}
+
+test "C6 recording a combination another command had says which one loses it" {
+    let (s, _) = loom.Settings.load("")
+    let left = loom.Chord.parse("mod+left", s.mod_key) ?? loom.Chord { mods: 0, key: 0 }
+    let free = loom.Chord.parse("mod+f9", s.mod_key) ?? loom.Chord { mods: 0, key: 0 }
+    assert loses(s.shortcuts, left, .Close) == .Some(.Focus(.Left))
+    assert loses(s.shortcuts, left, .Focus(.Left)).is_none() && loses(s.shortcuts, free, .Close).is_none()
+    assert lost_words(.Float, .Es) == "«Hacer flotar la ventana» se queda sin ese atajo"
+    assert lost_words(.Float, .En) == "“Float the window” no longer has that shortcut"
 }

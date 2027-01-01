@@ -158,7 +158,7 @@ fn Running.start_panel(mut r: Running, page: Page, tour: Option<Tour>, now: u64)
     r.kit.read_logo()
     r.open_on = r.desk.world.focused_monitor() ?? 0
     let p = Panel {
-        page, tour, model: Model.new(r.desk.world.monitors, r.desk.settings.layout, r.desk.faces())
+        page, tour, model: r.model_for(page)
         settings: r.desk.settings.clone(), lang: r.lang, theme: r.theme()
         altgr: win.has_altgr(), signs: move signs, programs: r.desk.lines(), autostart: win.starts_with_windows(), taken: r.taken.clone(), can_clear: win.taskbar_can_clear()
     }
@@ -507,9 +507,15 @@ fn Running.status_key(mut r: Running, key: u64, now: u64) -> bool needs { Outsid
     true
 }
 
+/// The desk in miniature that goes with a page.
+fn Running.model_for(r: Running, page: Page) -> Model { Model.new(r.desk.world.monitors, r.desk.settings.layout, r.desk.faces(), page is .Shortcuts) }
+
 fn Running.turn_to(mut r: Running, page: Page, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.stop_recording()
+    let model = r.model_for(page)
     r.with_panel() { p =>
+        // What was being tried is left behind, and the desk of the shortcuts is a fuller one.
+        if p.page != page { p.model = model.clone() }
         p.page = page
         p.scroll = 0.0
         p.picking = 0

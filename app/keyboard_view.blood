@@ -60,6 +60,7 @@ fn keyboard_page(mut v: glass.View<Tap>, p: Panel) {
             v.column("left", glass.Frame { w: .Fill(1.0), gap: 6.0 }, glass.Look {}) { v => keyboard_left(mut v, p, light) }
             v.column("right", glass.Frame { w: .Fill(1.0), gap: 6.0 }, glass.Look {}) { v => keyboard_right(mut v, p, light) }
         }
+        melts(mut v, p, 66.0)
         return
     }
     let x = (p.w - wide) / 2.0

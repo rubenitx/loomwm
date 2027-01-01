@@ -23,16 +23,21 @@ pub struct Model {
     priv second: u32
 }
 
-/// Your monitors as they are. On the first one, a strip with a stack in it and a window floating above,
-/// and another window on a second workspace; and one window on each other monitor. So that nearly
-/// every command has something to move.
-pub fn Model.new(monitors: Vec<loom.Monitor>, layout: loom.Layout, faces: Vec<(u64, u32)>) -> Model {
+/// Your monitors as they are, with a strip on the first one and a window on each other. A `busy` one
+/// also has a stack in the strip, a window floating above it and another on a second workspace, so that
+/// nearly every command has something to move.
+pub fn Model.new(monitors: Vec<loom.Monitor>, layout: loom.Layout, faces: Vec<(u64, u32)>, busy: bool = false) -> Model {
     let w = loom.World.new(layout.clone())
     w.set_monitors(monitors.clone())
     let m = Model { world: w.clone(), dolls: [], start: move w, second: monitors.len().to_u32() + 1 }
     if monitors.is_empty() { return m }
     let first = monitors[0]
     for id in 1..=4u64 { m.add_doll(faces, loom.Opening { id, monitor: .Some(first.id) }) }
+    for i in 1..monitors.len() { m.add_doll(faces, loom.Opening { id: 6 + i, monitor: .Some(monitors[i].id), focus: false }) }
+    let _ = m.world.focused_by_os(2)
+    m.start = m.world.clone()
+    if !busy { return m }
+    let _ = m.world.focused_by_os(4)
     let _ = m.world.run(.Stack)
     let _ = m.world.run(.Focus(.Up))
     let _ = m.world.focused_by_os(1)
@@ -43,7 +48,6 @@ pub fn Model.new(monitors: Vec<loom.Monitor>, layout: loom.Layout, faces: Vec<(u
     let aside = loom.Rect.of(a.x + a.w * 56 / 100, a.y + a.h / 12, a.w * 3 / 10, a.h * 34 / 100)
     m.add_doll(faces, loom.Opening { id: 5, monitor: .Some(first.id), floating: true, rect: aside, focus: false })
     m.add_doll(faces, loom.Opening { id: 6, space: .Some(m.second), focus: false })
-    for i in 1..monitors.len() { m.add_doll(faces, loom.Opening { id: 6 + i, monitor: .Some(monitors[i].id), focus: false }) }
     // Having been to the second workspace, there is a last one to go back to.
     let _ = m.world.run(.Space(m.second))
     let _ = m.world.run(.Space(1))
@@ -243,7 +247,7 @@ fn screens(n: u64) -> Vec<loom.Monitor> {
 }
 
 test "C6 the model starts with a stack, a window on a second workspace and one floating" {
-    let m = Model.new(screens(1), loom.Layout {}, [])
+    let m = Model.new(screens(1), loom.Layout {}, [], true)
     let scene = m.world.scene()
     let floats: u64 = 0
     let elsewhere: u64 = 0
@@ -260,7 +264,7 @@ test "C6 the model starts with a stack, a window on a second workspace and one f
 
 test "C6 every command that moves something shows it, and the others do not say they will" {
     for n in [1u64, 2] {
-        let m = Model.new(screens(n), loom.Layout {}, [])
+        let m = Model.new(screens(n), loom.Layout {}, [], true)
         for c in loom.Command.every() {
             let silent = c is .Close | .Pause | .Reload | .Quit | .Settings | .Welcome || (n == 1 && c is .MonitorNext | .CarryMonitorNext)
             assert m.shows(c) == !silent
@@ -280,7 +284,7 @@ test "the model keeps your monitors and answers to commands" {
         loom.Monitor { id: 2, name: "B", bounds: loom.Rect.of(1920, 0, 2560, 1440), work: loom.Rect.of(1920, 44, 2560, 1396) }
     ]
     let m = Model.new(screens, loom.Layout {}, [(77, 0xFF112233)])
-    assert m.dolls.len() == 7 && m.world.scene().seats.len() == 7
+    assert m.dolls.len() == 5 && m.world.scene().seats.len() == 5
     assert m.world.scene().focus == .Some(2)
     m.run(.Focus(.Right))
     assert m.world.scene().focus == .Some(3)

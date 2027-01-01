@@ -145,7 +145,7 @@ pub fn Panel.reveal(mut p: Panel) needs { glass.Ruler } {
         let top = a.y - list.y
         let from_start = top + v.nodes[up].frame.offset
         let to = v.nodes[up].frame.offset
-        if top < 0.0 { to += top - 8.0 } else if top + a.h > list.h { to += top + a.h - list.h + 8.0 }
+        if top < MELT { to += top - MELT } else if top + a.h > list.h - MELT { to += top + a.h - list.h + MELT }
         // Near the start, all the way up: what is above the first line is part of it.
         if to < GROUP_H + 8.0 && from_start + a.h <= list.h { to = 0.0 }
         p.scroll = std.num.clamp(to, 0.0, p.most_scroll())
@@ -163,8 +163,9 @@ pub fn Panel.most_scroll(p: Panel) -> f32 needs { glass.Ruler } {
         if !v.nodes[i].frame.scroll { continue }
         let end: f32 = 0.0
         for x in v.nodes { if x.parent == i { end = std.num.max(end, x.area.y + x.area.h) } }
-        let over = end + v.nodes[i].frame.offset - v.nodes[i].area.h
-        return if over > 0.5 { over + 8.0 } else { 0.0 }
+        // At the very end the last line is above where the list melts away.
+        let over = end + v.nodes[i].frame.offset - v.nodes[i].area.h + MELT
+        return if over > 0.5 { over } else { 0.0 }
     }
     0.0
 }
@@ -347,6 +348,30 @@ fn button(mut v: glass.View<Tap>, key: str, says: str, t: glass.Theme, act: Tap)
     }
 }
 
+/// How much of a list melts into the panel at each end.
+const MELT: f32 = 26.0
+
+/// The ends of the list that scrolls from `top` down to `foot` above the edge of the panel melt into it,
+/// so that no line is cut in two there.
+fn melts(mut v: glass.View<Tap>, p: Panel, top: f32, foot: f32 = 12.0) {
+    let low = p.h - foot - MELT
+    let wide = glass.Frame { at: .Some((SIDE, top)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(MELT) }
+    let above = between(p.theme.body, p.theme.body_low, (top + MELT / 2.0) / p.h)
+    let below = between(p.theme.body, p.theme.body_low, (low + MELT / 2.0) / p.h)
+    v.block("above", wide, glass.Look { top: above, bottom: above & 0x00FF_FFFF, fade: if p.scroll > 0.5 { 1.0 } else { 0.0 } })
+    v.block("below", glass.Frame { at: .Some((SIDE, low)), ..wide }, glass.Look { top: below & 0x00FF_FFFF, bottom: below })
+}
+
+/// The colour `part` of the way from `a` to `b`.
+fn between(a: u32, b: u32, part: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [24u32, 16, 8, 0] {
+        let (x, y) = (((a >> shift) & 0xFF).to_f32(), ((b >> shift) & 0xFF).to_f32())
+        out = out | ((x + (y - x) * std.num.clamp(part, 0.0, 1.0)).round().to_u32() << shift)
+    }
+    out
+}
+
 /// What can be changed under the living picture: in two columns, after `lines` of what goes across
 /// them both; or, where two do not fit, one after another in a list that scrolls from `top`.
 fn options(mut v: glass.View<Tap>, p: Panel, top: f32, lines: f32, across: (mut glass.View<Tap>) -> (), left: (mut glass.View<Tap>) -> (), right: (mut glass.View<Tap>) -> ()) {
@@ -357,6 +382,7 @@ fn options(mut v: glass.View<Tap>, p: Panel, top: f32, lines: f32, across: (mut 
             left(mut v)
             right(mut v)
         }
+        melts(mut v, p, top)
         return
     }
     let y = HERO_Y + p.hero() + 32.0
@@ -531,6 +557,7 @@ fn shortcuts_page(mut v: glass.View<Tap>, p: Panel) {
             }
         }
     }
+    melts(mut v, p, top)
 }
 
 fn shortcut_line(mut v: glass.View<Tap>, p: Panel, c: loom.Command) {
@@ -587,6 +614,7 @@ fn programs_page(mut v: glass.View<Tap>, p: Panel) {
             }
         }
     }
+    melts(mut v, p, 176.0)
 }
 
 fn about(mut v: glass.View<Tap>, p: Panel, side: f32) {
@@ -629,7 +657,7 @@ fn general_page(mut v: glass.View<Tap>, p: Panel) {
 fn some_panel(text: str, w: f32, h: f32) -> Panel {
     let screen = loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }
     let (settings, _) = loom.Settings.load(text)
-    Panel { w, h, model: Model.new([screen], settings.layout.clone(), []), settings, lang: .Es, theme: glass.OBSIDIAN }
+    Panel { w, h, model: Model.new([screen], settings.layout.clone(), [], true), settings, lang: .Es, theme: glass.OBSIDIAN }
 }
 
 /// Where a text ended up, and the box around it.

@@ -623,7 +623,7 @@ fn Desk.moves_on(d: Desk, monitor: u64, bounds: loom.Rect, next: loom.Scene, fol
                     // Beside its owner all the way, wherever that one starts from, if they were together.
                     let along = in_sight(d.world.monitors, f.rect) == in_sight(d.world.monitors, home)
                     if from is .Some(r) { start = .Some(if along { shifted(f.rect, r.x - home.x, r.y - home.y) } else { f.rect }) }
-                    if to is .Some(r) { end = .Some(with_owner(f.rect, home, r, d.world.monitors)) }
+                    if to is .Some(r) { end = .Some(with_owner(f.rect, home, r, d.monitor(s.monitor), d.world.monitors)) }
                 } else {
                     // Its owner was put somewhere by hand: it stays where it is.
                     if from.is_some() { start = .Some(f.rect) }
@@ -746,7 +746,7 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
         if k.at is .Some(was) {
             for f in followers {
                 if f.owner != s.id { continue }
-                let to = with_owner(f.rect, was, target, d.world.monitors)
+                let to = with_owner(f.rect, was, target, d.monitor(s.monitor), d.world.monitors)
                 nudge(f.id, to.x - f.rect.x, to.y - f.rect.y)
             }
         }
@@ -807,11 +807,15 @@ fn in_sight(monitors: Vec<loom.Monitor>, r: loom.Rect) -> bool {
 
 /// Where what hangs from a window goes when that one goes from `was` to `to`. It goes along when they
 /// were together, both in sight or both out of it, and else stays; and it is never out of sight while
-/// its owner is in it.
-fn with_owner(f: loom.Rect, was: loom.Rect, to: loom.Rect, monitors: Vec<loom.Monitor>) -> loom.Rect {
-    let moved = if in_sight(monitors, f) == in_sight(monitors, was) { shifted(f, to.x - was.x, to.y - was.y) } else { f }
-    if in_sight(monitors, moved) || !in_sight(monitors, to) { return moved }
-    if loom.monitor_for(monitors, to) is .Some(i) { moved.kept_in(monitors[i].work) } else { moved }
+/// its owner is in it, nor left behind on the monitor they were both on. `on` is the monitor the owner goes
+/// to, which cannot be told from `to`: coming from one of a larger scale it is still too wide for it.
+fn with_owner(f: loom.Rect, was: loom.Rect, to: loom.Rect, on: loom.Monitor, monitors: Vec<loom.Monitor>) -> loom.Rect {
+    let together = in_sight(monitors, f) == in_sight(monitors, was)
+    let moved = if together { shifted(f, to.x - was.x, to.y - was.y) } else { f }
+    if !in_sight(monitors, to) { return moved }
+    let .Some(at) = loom.monitor_for(monitors, moved) else { return moved }
+    let behind = together && loom.monitor_for(monitors, f) == loom.monitor_for(monitors, was) && monitors[at].id != on.id
+    if behind || !in_sight(monitors, moved) { moved.kept_in(on.work) } else { moved }
 }
 
 test "what hangs from a window goes with it only when they were together" {
@@ -820,14 +824,32 @@ test "what hangs from a window goes with it only when they were together" {
     let parked = loom.Rect.of(0, 1240, 900, 900)
     let dialog = loom.Rect.of(700, 300, 400, 300)
     // Both in sight, both out of it.
-    assert with_owner(dialog, column, loom.Rect.of(112, 56, 900, 900), screens) == loom.Rect.of(800, 300, 400, 300)
-    assert with_owner(shifted(dialog, 0, 1200), parked, column, screens) == loom.Rect.of(712, 316, 400, 300)
-    assert with_owner(dialog, column, parked, screens) == loom.Rect.of(688, 1484, 400, 300)
+    assert with_owner(dialog, column, loom.Rect.of(112, 56, 900, 900), screens[0], screens) == loom.Rect.of(800, 300, 400, 300)
+    assert with_owner(shifted(dialog, 0, 1200), parked, column, screens[0], screens) == loom.Rect.of(712, 316, 400, 300)
+    assert with_owner(dialog, column, parked, screens[0], screens) == loom.Rect.of(688, 1484, 400, 300)
     // In sight while its owner was parked: it stays.
-    assert with_owner(dialog, parked, column, screens) == dialog
+    assert with_owner(dialog, parked, column, screens[0], screens) == dialog
     // Out of sight when its owner was not, or thrown out by the way: kept where its owner is.
-    assert with_owner(loom.Rect.of(3000, 300, 400, 300), column, column, screens) == loom.Rect.of(1520, 300, 400, 300)
-    assert with_owner(loom.Rect.of(1800, 300, 400, 300), column, loom.Rect.of(1012, 56, 900, 900), screens) == loom.Rect.of(1520, 300, 400, 300)
+    assert with_owner(loom.Rect.of(3000, 300, 400, 300), column, column, screens[0], screens) == loom.Rect.of(1520, 300, 400, 300)
+    assert with_owner(loom.Rect.of(1800, 300, 400, 300), column, loom.Rect.of(1012, 56, 900, 900), screens[0], screens) == loom.Rect.of(1520, 300, 400, 300)
+}
+
+test "what was on the monitor of its owner goes with it to another one, however far from it it was" {
+    let screens: Vec<loom.Monitor> = [
+        loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }
+        loom.Monitor { id: 2, name: "B", bounds: loom.Rect.of(1920, 0, 1080, 1920), work: loom.Rect.of(1920, 44, 1080, 1828) }
+    ]
+    let big = screens.clone()
+    big.push(loom.Monitor { id: 3, name: "C", bounds: loom.Rect.of(-3840, 0, 3840, 2160), work: loom.Rect.of(-3840, 88, 3840, 1976), scale: 2.0 })
+    let (here, there) = (loom.Rect.of(966, 56, 942, 964), loom.Rect.of(2466, 56, 522, 1804))
+    let dialog = loom.Rect.of(56, 93, 306, 193)
+    assert with_owner(dialog, here, there, screens[1], screens) == loom.Rect.of(1920, 93, 306, 193)
+    // Along the same monitor it only goes as far, and one that its user left on the other stays there.
+    assert with_owner(dialog, here, loom.Rect.of(1066, 56, 942, 964), screens[0], screens) == loom.Rect.of(156, 93, 306, 193)
+    assert with_owner(loom.Rect.of(2000, 93, 306, 193), here, loom.Rect.of(1066, 56, 942, 964), screens[0], screens) == loom.Rect.of(2100, 93, 306, 193)
+    // Coming from one of twice the scale, its owner has for a moment twice the width and most of it is on B.
+    let wide = loom.Rect.of(966, 56, 1884, 1928)
+    assert with_owner(loom.Rect.of(-1050, 133, 298, 189), loom.Rect.of(-1900, 112, 1884, 1928), wide, screens[0], big) == loom.Rect.of(1622, 77, 298, 189)
 }
 
 test "borders grow with the scale of the monitor" {
@@ -1026,6 +1048,11 @@ test "only what happens in quick succession is insisting" {
 fn Desk.bounds_of(d: Desk, monitor: u64) -> loom.Rect {
     for m in d.world.monitors { if m.id == monitor { return m.bounds } }
     loom.Rect {}
+}
+
+fn Desk.monitor(d: Desk, id: u64) -> loom.Monitor {
+    for m in d.world.monitors { if m.id == id { return m.clone() } }
+    d.world.monitors[0].clone()
 }
 
 /// Whether part of it would show on a monitor that is not its own.

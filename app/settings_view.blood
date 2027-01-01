@@ -411,9 +411,7 @@ fn strip_page(mut v: glass.View<Tap>, p: Panel) {
         option(mut v, l.say("Separación", "Spacing"), l.say("El aire entre ventanas", "The air between windows"), t) { v =>
             slider(mut v, .Gap, s.gap, 0, 40, "${s.gap} px", t, light)
         }
-        option(mut v, l.say("Ancho al abrir", "Width when opened"), l.say("Lo que ocupa una ventana nueva", "What a new window takes"), t) { v =>
-            choices(mut v, "layout.default_width", [("⅓", "0.3333"), ("½", "0.5"), ("⅔", "0.6667"), (l.say("Todo", "All"), "1.0")], share_text(s.default_share), t)
-        }
+        option(mut v, l.say("Ancho al abrir", "Width when opened"), l.say("Lo que ocupa una ventana nueva", "What a new window takes"), t) { v => width_choices(mut v, p) }
     }, { v =>
         option(mut v, l.say("Una ventana sola", "A window on its own"), l.say("Ocupa toda la pantalla hasta que abras otra", "Fills the screen until you open another"), t) { v =>
             toggle(mut v, "layout.solo", s.solo_fills, t, light)
@@ -424,7 +422,12 @@ fn strip_page(mut v: glass.View<Tap>, p: Panel) {
     })
 }
 
-fn share_text(x: f64) -> str { if x < 0.4 { "0.3333" } else if x < 0.6 { "0.5" } else if x < 0.9 { "0.6667" } else { "1.0" } }
+/// What a new window takes.
+fn width_choices(mut v: glass.View<Tap>, p: Panel) {
+    let x = p.settings.layout.default_share
+    let now = if x < 0.4 { "0.3333" } else if x < 0.6 { "0.5" } else if x < 0.9 { "0.6667" } else { "1.0" }
+    choices(mut v, "layout.default_width", [("⅓", "0.3333"), ("½", "0.5"), ("⅔", "0.6667"), (p.lang.say("Todo", "All"), "1.0")], now, p.theme)
+}
 
 fn material_choices(mut v: glass.View<Tap>, p: Panel) {
     let l = p.lang
@@ -466,35 +469,45 @@ fn island_page(mut v: glass.View<Tap>, p: Panel) {
 const LIGHTS: [u32; 7] = [0xFFC873, 0xFF9466, 0xFF8FA8, 0xC3A1FF, 0x8BB2FF, 0x6CD2E6, 0x84E2AE]
 
 fn light_page(mut v: glass.View<Tap>, p: Panel) {
-    let (l, t, s) = (p.lang, p.theme, p.settings.look)
-    let mark = match s.focus { .Thread => "\"thread\"", .Aura => "\"aura\"", .Off => "\"off\"" }
-    let pace: str = if s.motion < 0.05 { "0.0" } else if s.motion < 0.9 { "0.7" } else if s.motion < 1.25 { "1.0" } else { "1.6" }
+    let (l, t) = (p.lang, p.theme)
     options(mut v, p, p.under_hero(), 1.0, { v =>
-        option(mut v, l.say("Color", "Colour"), l.say("El de cada programa, o el tuyo", "Each program's own, or yours"), t) { v =>
-            v.row("swatches", glass.Frame { gap: 8.0, align: .Center }, glass.Look {}) { v =>
-                v.one_of()
-                let own = s.light is .App
-                v.chip("own", l.say("Automático", "Automatic"), glass.Face { size: 13.0, weight: if own { 620 } else { 520 } }, if own { t.ink } else { t.ink2 }, glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(12.0, 0.0) }, glass.Look { top: if own { t.raised_hot } else { t.well }, radius: 15.0 })
-                v.last_taps(.Put { path: "look.light", raw: "\"app\"" })
-                for i in 0..LIGHTS.len() {
-                    let c = LIGHTS[i]
-                    let on = s.light == loom.Light.Color(c)
-                    v.item(i, .Stack, glass.Frame { w: .Fixed(24.0), h: .Fixed(24.0) }, glass.Look { top: 0xFF00_0000 | c, radius: 12.0, glow: if on { 0xFF00_0000 | c } else { 0 }, scale: if on { 1.0 } else { 0.8 } }) { v =>
-                        v.tap(.Put { path: "look.light", raw: "\"#${hex6(c)}\"" })
-                        v.hot(glass.Look { top: 0xFF00_0000 | c, radius: 12.0, glow: if on { 0xFF00_0000 | c } else { 0 } })
-                    }
-                }
+        option(mut v, l.say("Color", "Colour"), l.say("El de cada programa, o el tuyo", "Each program's own, or yours"), t) { v => swatches(mut v, p) }
+    }, { v =>
+        option(mut v, l.say("Marca", "Mark"), l.say("Qué ventana tiene el teclado", "Which window has the keyboard"), t) { v => mark_choices(mut v, p) }
+    }, { v =>
+        option(mut v, l.say("Movimiento", "Motion"), l.say("El ritmo de las animaciones", "The pace of animations"), t) { v => pace_choices(mut v, p) }
+    })
+}
+
+/// The colour of the light: each program's, or one of ours.
+fn swatches(mut v: glass.View<Tap>, p: Panel) {
+    let (l, t, s) = (p.lang, p.theme, p.settings.look)
+    v.row("swatches", glass.Frame { gap: 8.0, align: .Center }, glass.Look {}) { v =>
+        v.one_of()
+        let own = s.light is .App
+        v.chip("own", l.say("Automático", "Automatic"), glass.Face { size: 13.0, weight: if own { 620 } else { 520 } }, if own { t.ink } else { t.ink2 }, glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(12.0, 0.0) }, glass.Look { top: if own { t.raised_hot } else { t.well }, radius: 15.0 })
+        v.last_taps(.Put { path: "look.light", raw: "\"app\"" })
+        for i in 0..LIGHTS.len() {
+            let c = LIGHTS[i]
+            let on = s.light == loom.Light.Color(c)
+            v.item(i, .Stack, glass.Frame { w: .Fixed(24.0), h: .Fixed(24.0) }, glass.Look { top: 0xFF00_0000 | c, radius: 12.0, glow: if on { 0xFF00_0000 | c } else { 0 }, scale: if on { 1.0 } else { 0.8 } }) { v =>
+                v.tap(.Put { path: "look.light", raw: "\"#${hex6(c)}\"" })
+                v.hot(glass.Look { top: 0xFF00_0000 | c, radius: 12.0, glow: if on { 0xFF00_0000 | c } else { 0 } })
             }
         }
-    }, { v =>
-        option(mut v, l.say("Marca", "Mark"), l.say("Qué ventana tiene el teclado", "Which window has the keyboard"), t) { v =>
-            choices(mut v, "look.focus", [(l.say("Hilo", "Thread"), "\"thread\""), ("Aura", "\"aura\""), (l.say("Nada", "None"), "\"off\"")], mark, t)
-        }
-    }, { v =>
-        option(mut v, l.say("Movimiento", "Motion"), l.say("El ritmo de las animaciones", "The pace of animations"), t) { v =>
-            choices(mut v, "look.motion", [(l.say("Nada", "None"), "0.0"), (l.say("Ágil", "Swift"), "0.7"), ("Normal", "1.0"), (l.say("Calma", "Calm"), "1.6")], pace, t)
-        }
-    })
+    }
+}
+
+fn mark_choices(mut v: glass.View<Tap>, p: Panel) {
+    let l = p.lang
+    let mark = match p.settings.look.focus { .Thread => "\"thread\"", .Aura => "\"aura\"", .Off => "\"off\"" }
+    choices(mut v, "look.focus", [(l.say("Hilo", "Thread"), "\"thread\""), ("Aura", "\"aura\""), (l.say("Nada", "None"), "\"off\"")], mark, p.theme)
+}
+
+fn pace_choices(mut v: glass.View<Tap>, p: Panel) {
+    let (l, m) = (p.lang, p.settings.look.motion)
+    let pace: str = if m < 0.05 { "0.0" } else if m < 0.9 { "0.7" } else if m < 1.25 { "1.0" } else { "1.6" }
+    choices(mut v, "look.motion", [(l.say("Nada", "None"), "0.0"), (l.say("Ágil", "Swift"), "0.7"), ("Normal", "1.0"), (l.say("Calma", "Calm"), "1.6")], pace, p.theme)
 }
 
 fn hex6(c: u32) -> str {
@@ -709,7 +722,7 @@ test "C4 in the welcome the chip leaves the way back and the way on free" {
     provide { glass.Ruler.Plain } {
         for (w, h) in [(1040.0f32, 720.0f32), (821.0, 408.0)] {
             let p = some_panel("", w, h)
-            p.tour = .Some(Tour { step: .Choose })
+            p.tour = .Some(Tour { step: .Open })
             let v = p.shown("2 atajos los tiene otro programa")
             assert where_said(v, "2 atajos los tiene otro programa").is_some()
             let (_, chip) = where_said(v, "2 atajos los tiene otro programa") ?? (0, glass.Area {})
@@ -776,7 +789,7 @@ fn offered(altgr: bool, step: Option<Step>) -> Vec<str> needs { glass.Ruler } {
 
 test "C11 Win is never offered, Ctrl Alt only without AltGr, and one answer is no question" {
     provide { glass.Ruler.Plain } {
-        for step in [Option<Step>.None, .Some(.Choose)] {
+        for step in [Option<Step>.None, .Some(.Walk)] {
             assert offered(false, step) == ["\"alt\"", "\"ctrl+alt\""]
             assert offered(true, step).is_empty()
         }
@@ -846,7 +859,7 @@ test "C9 on a small monitor everything is reached, no title is cut and the foote
     provide { glass.Ruler.Plain } {
         let cases: Vec<(Page, Option<Step>)> = []
         for page in PAGES { cases.push((page, .None)) }
-        for step in [Step.Hello, .Walk, .Find, .Choose, .Done] { cases.push((.General, .Some(step))) }
+        for step in STEPS { cases.push((.General, .Some(step))) }
         for (w, h) in [(821.0f32, 408.0f32), (928.0, 468.0), (1040.0, 648.0), (1040.0, 720.0)] {
             for (page, step) in cases {
                 for lang in [loom.Lang.Es, .En] {

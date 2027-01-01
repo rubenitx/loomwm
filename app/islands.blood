@@ -103,6 +103,8 @@ pub enum Tap {
     OpenFile
     /// Goes this many steps on with the welcome.
     Next(i32)
+    /// One more pretend window in the welcome.
+    Another
     Do(loom.Command)
 }
 

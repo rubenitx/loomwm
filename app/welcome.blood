@@ -1,19 +1,47 @@
-/// The first minutes: what the strip is, tried out with the real keys on the model of the desk.
+/// The first minutes: one idea a page. The model of the desk shows it in motion, then it is your turn
+/// with the real keys, and what the page is about is chosen right there.
 namespace app
 
 @derive(Copy, Eq, Show)
-pub enum Step { Hello, Walk, Carry, Down, Find, Choose, Done }
+pub enum Step { Hello, Open, Walk, Carry, Width, Down, Find, Light, Done }
 
-const STEPS: [Step; 7] = [.Hello, .Walk, .Carry, .Down, .Find, .Choose, .Done]
+const STEPS: [Step; 9] = [.Hello, .Open, .Walk, .Carry, .Width, .Down, .Find, .Light, .Done]
+
+/// One beat of the story a page tells by itself.
+@derive(Copy, Eq, Show)
+pub enum Beat {
+    /// A command, with its keys going down on screen.
+    Do(loom.Command)
+    /// Another window opens.
+    Open
+    /// Something is typed in the search, and then what it found is picked.
+    Type
+    Pick
+    /// Everything back where the story starts.
+    Back
+}
+
+/// How long a page waits before its story starts, between beats, at its end, and after you touch it.
+pub const START: u64 = 900_000_000
+const BEAT: u64 = 1_100_000_000
+const REST: u64 = 2_200_000_000
+pub const AWAY: u64 = 5_000_000_000
 
 @derive(Copy, Eq, Show)
 pub struct Tour {
     pub step: Step = .Hello
-    /// What this step asks for has been done.
+    /// What this page asks for has been done.
     pub done: bool = false
     /// Modifiers held right now, and the key that has just been struck, to press them on screen too.
     pub held: u8 = 0
     pub struck: u8 = 0
+    /// The beat of the story to come, and the one whose keys are down.
+    pub at: u64 = 0
+    pub played: Option<Beat> = .None
+    /// We come from the page after this one.
+    pub back: bool = false
+    /// Opened again from the settings: no window is waiting for it to end.
+    pub again: bool = false
 }
 
 fn Step.place(s: Step) -> u64 {
@@ -26,133 +54,531 @@ pub fn Step.beside(s: Step, by: i32) -> Step {
     STEPS[to.to_u64()]
 }
 
-/// The commands each step is about, which are also the keys it shows.
+/// The commands each page is about, which are also the keys it shows.
 pub fn Step.asks(s: Step) -> Vec<loom.Command> {
     match s {
         .Walk => [.Focus(.Left), .Focus(.Right)]
         .Carry => [.Carry(.Left), .Carry(.Right)]
+        .Width => [.WidthPrevious, .WidthNext]
         .Down => [.Focus(.Down), .Focus(.Up)]
         .Find => [.Search]
         _ => []
     }
 }
 
-fn words(s: Step, l: loom.Lang) -> (str, str) {
+fn Step.story(s: Step) -> Vec<Beat> {
     match s {
-        .Hello => (l.say("Tus ventanas, en una tira", "Your windows, on a strip"), l.say("Una al lado de otra, siempre a la vista o a una tecla. Te lo enseño en un minuto, con las manos en el teclado.", "Side by side, always in sight or one key away. It takes a minute, with your hands on the keyboard."))
-        .Walk => (l.say("Muévete por la tira", "Walk along the strip"), l.say("Lo que no cabe espera fuera y entra cuando vas hacia ello. Pruébalo: aquí no se mueve nada tuyo.", "What does not fit waits outside and comes in as you go. Try it: nothing of yours moves here."))
-        .Carry => (l.say("Llévate la ventana", "Take the window along"), l.say("Lo mismo con Mayús, y la ventana va contigo. Todas le hacen sitio.", "The same with Shift, and the window goes with you. The others make room."))
-        .Down => (l.say("Debajo hay más sitio", "There is more room below"), l.say("Al bajar de la última encuentras otro escritorio, con su propia tira. Se crea solo y se va cuando se vacía.", "Going down takes you to another workspace with its own strip. It appears by itself and leaves when it is empty."))
-        .Find => (l.say("Y si no sabes dónde está, búscalo", "And if you cannot see it, search"), l.say("Ventanas abiertas, programas y todo lo que loomwm sabe hacer, en el mismo sitio.", "Open windows, programs and everything loomwm can do, in one place."))
-        .Choose => (l.say("A tu manera", "Your way"), l.say("Lo puedes cambiar cuando quieras en los ajustes.", "You can change it any time in the settings."))
-        .Done => (l.say("Listo", "All set"), l.say("Tus ventanas ya están en la tira. Haz clic en la marca de arriba a la izquierda para ver los ajustes.", "Your windows are on the strip. Click the mark at the top left to see the settings."))
+        .Open => [.Open, .Open, .Open, .Open]
+        .Walk => [.Do(.Focus(.Right)), .Do(.Focus(.Right)), .Do(.Focus(.Right)), .Do(.Focus(.Left)), .Do(.Focus(.Left)), .Do(.Focus(.Left))]
+        .Carry => [.Do(.Carry(.Right)), .Do(.Carry(.Right)), .Do(.Carry(.Left)), .Do(.Carry(.Left))]
+        .Width => [.Do(.WidthNext), .Do(.WidthNext), .Do(.WidthNext), .Do(.WidthNext), .Do(.WidthPrevious)]
+        .Down => [.Do(.Focus(.Down)), .Do(.Focus(.Down)), .Do(.Focus(.Up)), .Do(.Focus(.Up))]
+        .Find => [.Do(.Search), .Type, .Pick]
+        .Light => [.Do(.Focus(.Right)), .Do(.Focus(.Right)), .Do(.Focus(.Left)), .Do(.Focus(.Left))]
+        _ => []
     }
 }
 
+/// The story goes round until you have done it yourself; the light is only there to be looked at.
+fn Tour.loops(t: Tour) -> bool { !t.done || t.step is .Light }
+
+/// The beat that is due, the page after it and how long until the next one, if there is one.
+pub fn Tour.turn(t: Tour) -> (Option<Beat>, Tour, Option<u64>) {
+    let story = t.step.story()
+    if story.is_empty() { return (.None, t, .None) }
+    if t.at >= story.len() {
+        if !t.loops() { return (.None, t, .None) }
+        return (.Some(.Back), Tour { at: 0, played: .None, ..t }, .Some(START))
+    }
+    let beat = story[t.at]
+    let next = t.at + 1
+    let wait: Option<u64> = if next < story.len() { .Some(BEAT) } else if t.loops() { .Some(REST) } else { .None }
+    (.Some(beat), Tour { at: next, played: .Some(beat), ..t }, wait)
+}
+
+// ---------------------------------------------------------------- words
+
+/// The title and the text of a page. The last one is another when the welcome is opened `again`.
+fn words(s: Step, l: loom.Lang, again: bool = false) -> (str, str) {
+    if again && s is .Done { return (l.say("Listo", "All set"), l.say("Ya sabes lo que hace falta. Lo demás está en los ajustes.", "That is all you need. The rest is in the settings.")) }
+    match s {
+        .Hello => (l.say("Tus ventanas, en una tira", "Your windows, on a strip"), l.say("Se colocan solas, una al lado de otra, y ninguna tapa a otra. En un minuto lo manejas y queda a tu gusto.", "They settle side by side and none covers another. In a minute you will have the hang of it, set up your way."))
+        .Open => (l.say("Se hacen sitio solas", "They make room by themselves"), l.say("La primera ocupa la pantalla. Abres otra y la comparten. Abres más y la tira sigue hacia los lados.", "The first one takes the screen. Open another and they share it. Open more and the strip goes on to the sides."))
+        .Walk => (l.say("Muévete por la tira", "Walk along the strip"), l.say("Lo que no cabe espera a los lados. Ve hacia ello y entra.", "What does not fit waits at the sides. Go towards it and it comes in."))
+        .Carry => (l.say("Llévate la ventana", "Take the window along"), l.say("Lo mismo con Mayús, y va contigo. Las demás le hacen sitio.", "The same with Shift, and it goes with you. The others make room."))
+        .Width => (l.say("Del ancho que quieras", "As wide as you like"), l.say("Un tercio, la mitad, dos tercios o todo: la misma tecla va pasando de uno a otro.", "A third, half, two thirds or all of it: the same key goes from one to the next."))
+        .Down => (l.say("Debajo hay más sitio", "There is more room below"), l.say("Cada escritorio es otra tira. Baja y aparece uno nuevo; cuando se vacía, se va solo.", "Each workspace is another strip. Go down and a new one appears; when it is empty it leaves by itself."))
+        .Find => (l.say("Y si no la ves, búscala", "And if you cannot see it, search"), l.say("Ventanas abiertas, programas y todo lo que sabe hacer loomwm. Escribe y pulsa Intro.", "Open windows, programs and everything loomwm can do. Type and press Enter."))
+        .Light => (l.say("Una luz te dice dónde estás", "A light tells you where you are"), l.say("La ventana que tiene el teclado lleva la suya: la de su programa, o la que elijas.", "The window with the keyboard has its own: its program's, or the one you choose."))
+        .Done => (l.say("Listo", "All set"), l.say("En cuanto cierres esto, tus ventanas pasan a la tira.", "As soon as you close this, your windows go to the strip."))
+    }
+}
+
+/// The other way of doing what a page is about, on the real desk, with the mouse.
+fn mouse_words(s: Step, l: loom.Lang) -> str {
+    match s {
+        .Walk => l.say("o haz clic en su icono, arriba en el centro", "or click its icon, top centre")
+        .Carry => l.say("o arrástrala por su título y suéltala entre dos", "or drag it by its title and drop it between two")
+        .Width => l.say("o estírala por un borde", "or stretch it by an edge")
+        .Down => l.say("o haz clic en su número, arriba", "or click its number, at the top")
+        _ => ""
+    }
+}
+
+/// Where a paragraph is best cut in two, so that both lines can be centred: at the space nearest the
+/// middle, or after a sentence or clause that ends not far from it. Short ones stay whole.
+fn balanced(text: str) -> (str, str) {
+    let whole: u64 = 70
+    if text.len() <= whole { return (text.clone(), "") }
+    let b: [u8] = text
+    let half = b.len() / 2
+    let best: u64 = 0
+    let score = b.len()
+    for i in 1..b.len() {
+        if b[i] != ' ' { continue }
+        let off = if i > half { i - half } else { half - i }
+        let before = b[i - 1]
+        let cost = if before == '.' || before == ':' || before == ';' || before == ',' { off } else { off + 16 }
+        if cost < score {
+            score = cost
+            best = i
+        }
+    }
+    if best == 0 { return (text.clone(), "") }
+    (text[..best].clone(), text[best + 1..].clone())
+}
+
+// ---------------------------------------------------------------- choices
+
+@derive(Copy, Eq, Show)
+enum Choice { Look, Opening, YourKey, Motion, Gap, Alone, Taskbar, Twice, Colour, Mark, Autostart }
+
+/// What is chosen on each page. Your key is only asked where there is more than one answer.
+fn asked_on(s: Step, asks_mod: bool) -> Vec<Choice> {
+    match s {
+        .Hello => [.Look]
+        .Open => [.Opening]
+        .Walk => if asks_mod { [.YourKey, .Motion] } else { [.Motion] }
+        .Carry => [.Gap]
+        .Width => [.Alone]
+        .Down => [.Taskbar]
+        .Find => [.Twice]
+        .Light => [.Colour, .Mark]
+        .Done => [.Autostart]
+    }
+}
+
+fn Choice.words(c: Choice, p: Panel) -> (str, str) {
+    let l = p.lang
+    match c {
+        .Look => (l.say("Aspecto", "Look"), l.say("Oscuro o claro", "Dark or light"))
+        .Opening => (l.say("Al abrir una ventana", "When a window opens"), l.say("Lo que ocupa", "How much it takes"))
+        .YourKey => (l.say("Tu tecla", "Your key"), l.say("La de todos los atajos", "For every shortcut"))
+        .Motion => (l.say("Movimiento", "Motion"), l.say("El ritmo de las animaciones", "The pace of animations"))
+        .Gap => (l.say("Separación", "Gap"), l.say("El aire entre ventanas", "The air between windows"))
+        .Alone => (l.say("Una ventana sola", "A window alone"), l.say("Ocupa toda la pantalla hasta que abras otra", "Fills the screen until you open another"))
+        .Taskbar => (l.say("Barra de tareas", "Taskbar"), l.say("La de Windows, abajo", "The one of Windows, at the bottom"))
+        .Twice => {
+            let what = if p.taken.contains(.Search) {
+                let keys = search_keys(p)
+                l.say("Otro programa usa $keys: así lo abres igual", "Another program uses $keys: this opens it all the same")
+            } else {
+                l.say("También abren el buscador", "Open the search too")
+            }
+            (l.say("Dos toques de Ctrl", "Ctrl twice"), move what)
+        }
+        .Colour => (l.say("Color", "Colour"), l.say("El de cada programa, o el tuyo", "Each program's own, or yours"))
+        .Mark => (l.say("Marca", "Mark"), l.say("Qué ventana tiene el teclado", "Which window has the keyboard"))
+        .Autostart => (l.say("Arrancar con Windows", "Start with Windows"), l.say("Listo en cuanto entras", "Ready as soon as you sign in"))
+    }
+}
+
+/// The shortcut of the search as it is said: "Alt Espacio".
+fn search_keys(p: Panel) -> str {
+    let out: str = ""
+    for name in names_of(p, .Search) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(name)
+    }
+    out
+}
+
+fn Choice.control(c: Choice, mut v: glass.View<Tap>, p: Panel, light: u32) {
+    let (l, t, s) = (p.lang, p.theme, p.settings.clone())
+    match c {
+        .Look => material_choices(mut v, p)
+        .Opening => width_choices(mut v, p)
+        .YourKey => mod_choices(mut v, p)
+        .Motion => pace_choices(mut v, p)
+        .Gap => slider(mut v, .Gap, s.layout.gap, 0, 40, "${s.layout.gap} px", t, light)
+        .Alone => toggle(mut v, "layout.solo", s.layout.solo_fills, t, light)
+        .Taskbar => {
+            // A taskbar the settings made see-through stays so.
+            let stays = if s.taskbar is .Transparent { "\"transparent\"" } else { "\"default\"" }
+            choices(mut v, "taskbar.style", [(l.say("Se queda", "Stays"), stays.clone()), (l.say("Se esconde", "Hides"), "\"hidden\"")], if s.taskbar is .Hidden { "\"hidden\"" } else { stays.clone() }, t)
+        }
+        .Twice => {
+            let on = twice_does(s).is_some()
+            switch(mut v, on, .DoubleTap(!on), t, light)
+        }
+        .Colour => swatches(mut v, p)
+        .Mark => mark_choices(mut v, p)
+        .Autostart => switch(mut v, p.autostart, .Autostart(!p.autostart), t, light)
+    }
+}
+
+// ---------------------------------------------------------------- where things go
+
+/// The places of what a page shows, from the top of the panel down.
+@derive(Copy)
+struct Bands {
+    /// The picture; no height when there is no room for it.
+    hero_y: f32
+    hero: f32
+    title_y: f32
+    title_h: f32
+    text_y: f32
+    text_h: f32
+    keys_y: f32
+    key_h: f32
+    try_y: f32
+    line_h: f32
+    /// No room for it on the smallest screens, after the picture has gone.
+    mouse: bool
+    mouse_y: f32
+    choice_y: f32
+    row_h: f32
+    pad: f32
+}
+
+/// The footer starts this far above the bottom of the panel.
+const WAY_ON: f32 = 64.0
+
+/// Whether a page has keys, or a button in their place, with the lines under them.
+fn Step.tries(s: Step) -> bool { s is .Open || !s.asks().is_empty() }
+
+/// Measured from the way on upwards, so that words, keys and choices stay where they are from one page
+/// to the next and the picture takes what is left.
+fn plan(p: Panel, s: Step) -> Bands {
+    let c = p.compact()
+    let rows = asked_on(s, p.asks_mod()).len().to_f32()
+    let row_h: f32 = if c { 44.0 } else { 52.0 }
+    let pad: f32 = if c { 4.0 } else { 6.0 }
+    let choice_y = p.h - WAY_ON - (if c { 6.0 } else { 10.0 }) - rows * row_h - pad * 2.0
+    let title_h: f32 = if c { 28.0 } else { 36.0 }
+    let text_h: f32 = if c { 36.0 } else { 44.0 }
+    let key_h: f32 = if c { 38.0 } else { 46.0 }
+    let line_h: f32 = if c { 17.0 } else { 18.0 }
+    let hero_y: f32 = if c { 10.0 } else { 24.0 }
+    let out = Bands { hero_y, hero: 0.0, title_y: 0.0, title_h, text_y: 0.0, text_h, keys_y: 0.0, key_h, try_y: 0.0, line_h, mouse: !mouse_words(s, p.lang).is_empty(), mouse_y: 0.0, choice_y, row_h, pad }
+    // The mouse line keeps its room even on a page without one, so that the rest does not move.
+    let mouse_room = line_h
+    for pass in 0..2u64 {
+        if pass == 1 {
+            if out.title_y >= 4.0 { break }
+            out.mouse = false
+            mouse_room = 0.0
+        }
+        let above = choice_y - (if c { 6.0 } else { 14.0 })
+        if s.tries() {
+            out.mouse_y = above - mouse_room
+            out.try_y = out.mouse_y - line_h - 1.0
+            out.keys_y = out.try_y - (if c { 4.0 } else { 10.0 }) - key_h
+            out.text_y = out.keys_y - (if c { 8.0 } else { 18.0 }) - text_h
+        } else {
+            out.text_y = above - text_h
+        }
+        out.title_y = out.text_y - (if c { 2.0 } else { 6.0 }) - title_h
+    }
+    let room = out.title_y - (if c { 8.0 } else { 16.0 }) - hero_y
+    out.hero = if room < 40.0 { 0.0 } else { room }
+    out
+}
+
+// ---------------------------------------------------------------- the page
+
 /// Fills the open island.
 pub fn welcome_view(mut v: glass.View<Tap>, p: Panel, tour: Tour, saying: str = "") {
-    let (l, t) = (p.lang, p.theme)
-    let light = accent(p)
-    v.springs_all(motion.Spring { duration: 0.38, bounce: 0.0 })
-    let hero = std.num.max(p.h - 332.0, 120.0)
-    // With little room, choosing takes the picture's place: the islands themselves show the material.
-    let listed = p.compact() && tour.step is .Choose
-    if listed {
-    } else if tour.step is .Hello | .Done {
-        let side = std.num.min(hero + 20.0, 380.0)
-        v.stack("logo", glass.Frame { at: .Some(((p.w - side) / 2.0, 26.0)), w: .Fixed(side), h: .Fixed(side) }, glass.Look {}) { v =>
-            v.enters(.Cut)
-            let all = glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(side), h: .Fixed(side) }
-            v.image(HALO, glass.Frame { at: .Some((side * -0.3, side * -0.3)), w: .Fixed(side * 1.6), h: .Fixed(side * 1.6) }, glass.Look { fade: if t.dark { 0.55 } else { 0.8 } })
-            v.last_enters(.Pop(0.6), 0.45)
-            v.image(LOGO_LEFT, all, glass.Look {})
-            v.last_enters(.Slide(-70.0), 0.10)
-            v.image(LOGO_RIGHT, all, glass.Look {})
-            v.last_enters(.Slide(70.0), 0.10)
-            v.image(LOGO_LIT, all, glass.Look {})
-            v.last_enters(.Rise(46.0), 0.28)
-        }
-    } else {
-        v.stack("hero", glass.Frame { at: .Some((SIDE, 30.0)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(hero) }, glass.Look {}) { v =>
-            v.enters(.Pop(0.94))
-            model_view(mut v, p.model, p.settings.look, p.settings.island, glass_for(p.settings.look, t), p.w - SIDE * 2.0, hero)
+    let t = p.theme
+    let light = steady_light(p)
+    v.springs_all(motion.Spring { duration: 0.42, bounce: 0.0 })
+    // Words, keys and choices come from the side one goes to, and what was there leaves by the other.
+    v.travel = if tour.back { -44.0 } else { 44.0 }
+    let at = plan(p, tour.step)
+    match tour.step {
+        .Hello => logo_view(mut v, p, at)
+        .Done => {}
+        _ => if at.hero > 0.0 {
+            // The picture stays from page to page and glides to its new size and content.
+            let y = std.f32.floor(at.hero_y / 4.0) * 4.0
+            v.stack("desk", glass.Frame { at: .Some((0.0, y)), w: .Fixed(p.w), h: .Fixed(at.hero) }, glass.Look {}) { v =>
+                v.enters(.Pop(0.96), 0.08)
+                let shot = Shot {
+                    w: p.w, h: at.hero
+                    // Small enough for the icons of the workspaces above and below to be seen.
+                    part: if tour.step is .Down { 0.5 } else { 1.0 }
+                    bar: if tour.step is .Down { .Some(p.settings.taskbar is .Hidden) } else { .None }
+                    sizes: tour.step is .Width
+                }
+                desk_view(mut v, p.model, p.settings.look, p.settings.island, glass_for(p.settings.look, t), shot)
+                if tour.step is .Down { melts_down(mut v, p, y, at.hero) }
+            }
         }
     }
-    let (title, text) = words(tour.step, l)
-    let y: f32 = if listed { 22.0 } else { hero + 48.0 }
-    v.column("words ${tour.step}", glass.Frame { at: .Some((0.0, y)), w: .Fixed(p.w), align: .Center, gap: 8.0 }, glass.Look {}) { v =>
-        v.enters(.Slide(40.0), 0.04)
-        v.text(title, glass.Face { size: 28.0, weight: 660 }, t.ink)
-        v.text_in(text, glass.Face { size: 15.0, weight: 470, wrap: true }, t.ink2, glass.Frame { max_w: std.num.min(p.w - 120.0, 760.0) })
-    }
-    let below = y + 92.0
-    if listed {
-        v.column("list", glass.Frame { at: .Some((SIDE, 112.0)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - 112.0 - 76.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
-            v.enters(.Fade)
-            chosen_left(mut v, p, light)
-            chosen_right(mut v, p, light)
+    // One box for each page, so that all of it goes and comes together.
+    v.stack("page ${tour.step}", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(p.w), h: .Fixed(p.h - WAY_ON) }, glass.Look {}) { v =>
+        // A moment after what was there has begun to leave.
+        v.enters(.Turn, 0.09)
+        if tour.step is .Done {
+            done_view(mut v, p, tour, light)
+        } else {
+            words_view(mut v, p, tour, at)
+            if tour.step.tries() {
+                if tour.step is .Open { another(mut v, p, tour, at, light) } else { struck_keys(mut v, p, tour, at, light) }
+                try_line(mut v, p, tour, at, light)
+                if at.mouse { mouse_line(mut v, p, tour.step, at) }
+            }
+            choice_box(mut v, p, tour.step, at.choice_y, at.row_h, at.pad, light)
         }
-        melts(mut v, p, 112.0, 76.0)
-    } else if tour.step is .Choose {
-        chosen(mut v, p, below - 14.0, light)
-    } else {
-        struck_keys(mut v, p, tour, below + 4.0, light)
     }
     footer(mut v, p, tour, light, saying)
 }
 
-/// The keys of this step, large, going down with yours.
-fn struck_keys(mut v: glass.View<Tap>, p: Panel, tour: Tour, y: f32, light: u32) {
-    let asked = tour.step.asks()
-    if asked.is_empty() { return }
-    let chords: Vec<loom.Chord> = []
-    for c in asked { if chord_of(p.settings, c) is .Some(x) { chords.push(x) } }
+/// The colour of what is pressed here. The light of the picture goes from program to program with the
+/// story; the buttons would change colour with it at every beat.
+fn steady_light(p: Panel) -> u32 {
+    glass.shine(match p.settings.look.light { .App => glass.PLAIN_LIGHT, .Color(c) => 0xFF00_0000 | c }, p.theme)
+}
+
+/// What is above and below the picture melts into the panel instead of being cut short.
+fn melts_down(mut v: glass.View<Tap>, p: Panel, y: f32, h: f32) {
+    let deep = std.num.min(h * 0.07, 20.0)
+    let above = between(p.theme.body, p.theme.body_low, y / p.h)
+    let below = between(p.theme.body, p.theme.body_low, (y + h) / p.h)
+    v.block("above", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(p.w), h: .Fixed(deep) }, glass.Look { top: above, bottom: above & 0x00FF_FFFF })
+    v.block("below", glass.Frame { at: .Some((0.0, h - deep)), w: .Fixed(p.w), h: .Fixed(deep) }, glass.Look { top: below & 0x00FF_FFFF, bottom: below })
+}
+
+/// The logo, coming together.
+fn logo_view(mut v: glass.View<Tap>, p: Panel, at: Bands) {
+    if at.hero <= 0.0 { return }
+    let t = p.theme
+    let side = std.num.min(at.hero, 340.0)
+    v.stack("logo", glass.Frame { at: .Some(((p.w - side) / 2.0, at.hero_y + (at.hero - side) / 2.0)), w: .Fixed(side), h: .Fixed(side) }, glass.Look {}) { v =>
+        v.enters(.Cut)
+        let all = glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(side), h: .Fixed(side) }
+        v.image(HALO, glass.Frame { at: .Some((side * -0.3, side * -0.3)), w: .Fixed(side * 1.6), h: .Fixed(side * 1.6) }, glass.Look { fade: if t.dark { 0.55 } else { 0.8 } })
+        v.last_enters(.Pop(0.6), 0.45)
+        v.image(LOGO_LEFT, all, glass.Look {})
+        v.last_enters(.Slide(-70.0), 0.10)
+        v.image(LOGO_RIGHT, all, glass.Look {})
+        v.last_enters(.Slide(70.0), 0.10)
+        v.image(LOGO_LIT, all, glass.Look {})
+        v.last_enters(.Rise(46.0), 0.28)
+    }
+}
+
+/// The title and, under it, what it means in one or two lines, all centred.
+fn words_view(mut v: glass.View<Tap>, p: Panel, tour: Tour, at: Bands) {
+    let t = p.theme
+    let c = p.compact()
+    let (title, text) = words(tour.step, p.lang, tour.again)
+    v.stack("title", glass.Frame { at: .Some((0.0, at.title_y)), w: .Fixed(p.w), h: .Fixed(at.title_h), align: .Center, justify: .Center }, glass.Look {}) { v =>
+        v.text(title, glass.Face { size: if c { 22.0 } else { 28.0 }, weight: 660 }, t.ink)
+    }
+    let (first, second) = balanced(text)
+    let face = glass.Face { size: if c { 13.5 } else { 15.0 }, weight: 470 }
+    v.column("text", glass.Frame { at: .Some((0.0, at.text_y)), w: .Fixed(p.w), h: .Fixed(at.text_h), align: .Center, gap: if c { 1.0 } else { 3.0 } }, glass.Look {}) { v =>
+        v.text_in(first, face, t.ink2, glass.Frame { max_w: p.w - 40.0 })
+        if !second.is_empty() { v.text_in(second, face, t.ink2, glass.Frame { max_w: p.w - 40.0 }) }
+    }
+}
+
+/// How a key drawn on screen is: up, pressed by the story, or pressed by you.
+@derive(Copy, Eq, Show)
+enum Press { Up, Shown, Yours }
+
+fn big_key(mut v: glass.View<Tap>, name: str, state: Press, high: f32, t: glass.Theme, light: u32) {
+    let look = match state {
+        .Up => glass.Look { top: t.raised, radius: 13.0, rim: t.rim * 0.7, depth: .Low }
+        .Shown => glass.Look { top: glass.with_alpha(light, 0.34), radius: 13.0, rim: 1.0, scale: 0.92 }
+        .Yours => glass.Look { top: light, radius: 13.0, rim: 0.9, glow: light, scale: 0.92 }
+    }
+    v.chip(name, name, glass.Face { size: 17.0, weight: 620 }, if state is .Yours { glass.ink_on(light) } else { t.ink }, glass.Frame { h: .Fixed(high), min_w: high + 4.0, pad: glass.Edges.xy(16.0, 0.0) }, look)
+}
+
+/// The keys of this page, large, going down with yours and with the story's. Yours light up.
+fn struck_keys(mut v: glass.View<Tap>, p: Panel, tour: Tour, at: Bands, light: u32) {
+    let chords: Vec<(loom.Command, loom.Chord)> = []
+    for c in tour.step.asks() { if chord_of(p.settings, c) is .Some(x) { chords.push((c, x)) } }
     if chords.is_empty() { return }
-    v.row("keys ${tour.step}", glass.Frame { at: .Some((0.0, y)), w: .Fixed(p.w), justify: .Center, align: .Center, gap: 8.0 }, glass.Look {}) { v =>
-        v.enters(.Rise(16.0), 0.14)
+    let playing: Option<loom.Chord> = .None
+    if tour.played is .Some(.Do(c)) { playing = chord_of(p.settings, c) }
+    let t = p.theme
+    v.row("keys", glass.Frame { at: .Some((0.0, at.keys_y)), w: .Fixed(p.w), h: .Fixed(at.key_h), justify: .Center, align: .Center, gap: 8.0 }, glass.Look {}) { v =>
+        let mods = chords[0].1.mods
         for (bit, name) in [(loom.MOD_CTRL, "Ctrl"), (loom.MOD_ALT, "Alt"), (loom.MOD_WIN, "Win"), (loom.MOD_SHIFT, "Mayús")] {
-            if (chords[0].mods & bit) == 0 { continue }
-            big_key(mut v, if bit == loom.MOD_SHIFT { p.lang.say("Mayús", "Shift") } else { name.clone() }, (tour.held & bit) != 0, p.theme, light)
+            if (mods & bit) == 0 { continue }
+            let shown = if bit == loom.MOD_SHIFT { p.lang.say("Mayús", "Shift") } else { name.clone() }
+            let state: Press = if (tour.held & bit) != 0 { .Yours } else if playing is .Some(x) && (x.mods & bit) != 0 { .Shown } else { .Up }
+            big_key(mut v, shown, state, at.key_h, t, light)
         }
-        for c in chords {
-            let names = chord_keys(c, p.lang, p.signs)
-            big_key(mut v, names[names.len() - 1], tour.struck == c.vk(), p.theme, light)
+        for (command, chord) in chords {
+            let names = chord_keys(chord, p.lang, p.signs)
+            let state: Press = if tour.struck == chord.vk() { .Yours } else if playing == .Some(chord) { .Shown } else { .Up }
+            big_key(mut v, names[names.len() - 1], state, at.key_h, t, light)
+            // Clicking it does what pressing it does.
+            v.last_taps(.Do(command))
+            v.last_hot(glass.Look { top: if state is .Yours { light } else { t.raised_hot }, radius: 13.0, rim: 0.9, glow: if state is .Yours { light } else { 0 } })
         }
     }
 }
 
-fn big_key(mut v: glass.View<Tap>, name: str, down: bool, t: glass.Theme, light: u32) {
-    let look = glass.Look { top: if down { light } else { t.raised }, radius: 13.0, rim: if down { 0.9 } else { t.rim * 0.7 }, depth: if down { .None } else { .Low }, glow: if down { light } else { 0 }, scale: if down { 0.93 } else { 1.0 } }
-    v.chip(name, name, glass.Face { size: 17.0, weight: 620 }, if down { glass.ink_on(light) } else { t.ink }, glass.Frame { h: .Fixed(46.0), min_w: 50.0, pad: glass.Edges.xy(16.0, 0.0) }, look)
-}
-
-/// What most people want to choose at the start.
-fn chosen(mut v: glass.View<Tap>, p: Panel, y: f32, light: u32) {
-    v.row("options", glass.Frame { at: .Some((SIDE, y)), w: .Fixed(p.w - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
-        v.column("left", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v => chosen_left(mut v, p, light) }
-        v.column("right", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v => chosen_right(mut v, p, light) }
+/// Opening a program is not a shortcut of ours: a button stands for it.
+fn another(mut v: glass.View<Tap>, p: Panel, tour: Tour, at: Bands, light: u32) {
+    let t = p.theme
+    let down = tour.played == .Some(.Open)
+    v.row("keys", glass.Frame { at: .Some((0.0, at.keys_y)), w: .Fixed(p.w), h: .Fixed(at.key_h), justify: .Center, align: .Center }, glass.Look {}) { v =>
+        v.row("another", glass.Frame { h: .Fixed(at.key_h), pad: glass.Edges.xy(20.0, 0.0), gap: 9.0, align: .Center }, glass.Look { top: if down { glass.with_alpha(light, 0.34) } else { t.raised }, radius: 13.0, rim: if down { 1.0 } else { t.rim * 0.7 }, depth: if down { .None } else { .Low }, scale: if down { 0.94 } else { 1.0 } }) { v =>
+            v.tap(.Another)
+            v.hot(glass.Look { top: t.raised_hot, radius: 13.0, rim: 0.9 })
+            v.glyph(.Plus, 18.0, t.ink)
+            v.label("says", p.lang.say("Abrir otra", "Open another"), glass.Face { size: 15.0, weight: 620 }, t.ink)
+        }
     }
 }
 
-/// Both columns as even as what is asked allows.
-fn chosen_left(mut v: glass.View<Tap>, p: Panel, light: u32) {
-    let (l, t) = (p.lang, p.theme)
-    if p.asks_mod() { option(mut v, l.say("Tu tecla", "Your key"), l.say("La de todos los atajos", "For every shortcut"), t) { v => mod_choices(mut v, p) } }
-    option(mut v, l.say("Material", "Material"), l.say("De las islas", "Of the islands"), t) { v => material_choices(mut v, p) }
-    if !p.asks_mod() { capital(mut v, p, light) }
+fn try_words(p: Panel, tour: Tour) -> str {
+    let l = p.lang
+    if tour.done { return l.say("Eso es.", "That's it.") }
+    if tour.step is .Find && p.taken.contains(.Search) { return l.say("Otro programa usa este atajo.", "Another program uses this shortcut.") }
+    l.say("Pruébalo: aquí no se mueve nada tuyo.", "Try it: nothing of yours moves here.")
 }
 
-fn chosen_right(mut v: glass.View<Tap>, p: Panel, light: u32) {
-    let (l, t) = (p.lang, p.theme)
-    option(mut v, l.say("Arrancar con Windows", "Start with Windows"), l.say("Listo en cuanto entras", "Ready as soon as you sign in"), t) { v => switch(mut v, p.autostart, .Autostart(!p.autostart), t, light) }
-    if p.asks_mod() { capital(mut v, p, light) }
+fn try_line(mut v: glass.View<Tap>, p: Panel, tour: Tour, at: Bands, light: u32) {
+    let t = p.theme
+    v.row("try", glass.Frame { at: .Some((0.0, at.try_y)), w: .Fixed(p.w), h: .Fixed(at.line_h), justify: .Center, align: .Center, gap: 6.0 }, glass.Look {}) { v =>
+        if tour.done { v.glyph(.Check, 15.0, light) }
+        v.text(try_words(p, tour), glass.Face { size: 13.0, weight: if tour.done { 640 } else { 500 } }, if tour.done { t.ink } else { t.ink2 })
+    }
 }
 
-fn capital(mut v: glass.View<Tap>, p: Panel, light: u32) {
-    let (l, t) = (p.lang, p.theme)
-    let on = stands_for(p.settings, 0x14) == 0xA2
-    option(mut v, l.say("Bloq Mayús como Ctrl", "Caps Lock as Ctrl"), l.say("La tecla más cómoda, para lo que más usas", "The handiest key for what you use most"), t) { v => switch(mut v, on, .Remap { from: 0x14, to: if on { 0 } else { 0xA2 } }, t, light) }
+fn mouse_line(mut v: glass.View<Tap>, p: Panel, s: Step, at: Bands) {
+    let t = p.theme
+    v.row("mouse", glass.Frame { at: .Some((0.0, at.mouse_y)), w: .Fixed(p.w), h: .Fixed(at.line_h), justify: .Center, align: .Center, gap: 6.0 }, glass.Look {}) { v =>
+        v.glyph(.Mouse, 14.0, t.ink3)
+        v.text(mouse_words(s, p.lang), glass.Face { size: 12.5, weight: 480 }, t.ink3)
+    }
 }
+
+/// The soft box with what this page lets you choose.
+fn choice_box(mut v: glass.View<Tap>, p: Panel, s: Step, y: f32, row_h: f32, pad: f32, light: u32) {
+    let t = p.theme
+    let wide = std.num.min(p.w - (if p.compact() { 48.0 } else { SIDE * 2.0 }), 660.0)
+    v.column("choice", glass.Frame { at: .Some(((p.w - wide) / 2.0, y)), w: .Fixed(wide), pad: glass.Edges { left: 22.0, right: 12.0, top: pad, bottom: pad } }, glass.Look { top: t.well, radius: 20.0, rim: t.rim * 0.25 }) { v =>
+        for c in asked_on(s, p.asks_mod()) {
+            let (name, what) = c.words(p)
+            v.row(name, glass.Frame { w: .Fill(1.0), h: .Fixed(row_h), gap: 16.0, align: .Center }, glass.Look {}) { v =>
+                v.column("words", glass.Frame { w: .Fill(1.0), gap: 1.0 }, glass.Look {}) { v =>
+                    v.text(name, glass.Face { size: 14.0, weight: 620 }, t.ink)
+                    v.text(what, glass.Face { size: 12.5, weight: 460 }, t.ink2)
+                }
+                c.control(mut v, p, light)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the last page
+
+/// The names of the keys of `c` as they are now.
+fn names_of(p: Panel, c: loom.Command) -> Vec<str> {
+    if chord_of(p.settings, c) is .Some(x) { chord_keys(x, p.lang, p.signs) } else { [] }
+}
+
+/// Two commands that go together are said once: "Alt ← →".
+fn keys_of_both(p: Panel, a: loom.Command, b: loom.Command) -> Vec<str> {
+    let out = names_of(p, a)
+    let other = names_of(p, b)
+    if !out.is_empty() && !other.is_empty() { out.push(other[other.len() - 1].clone()) }
+    out
+}
+
+/// What is used every day.
+fn everyday(p: Panel) -> Vec<(str, Vec<str>)> {
+    let l = p.lang
+    [
+        (l.say("Otra ventana", "Another window"), keys_of_both(p, .Focus(.Left), .Focus(.Right)))
+        (l.say("Llevártela", "Take it along"), keys_of_both(p, .Carry(.Left), .Carry(.Right)))
+        (l.say("Cambiar su ancho", "Change its width"), names_of(p, .WidthNext))
+        (l.say("Otro escritorio", "Another workspace"), keys_of_both(p, .Focus(.Up), .Focus(.Down)))
+        (l.say("Buscar", "Search"), names_of(p, .Search))
+        (l.say("Ajustes", "Settings"), names_of(p, .Settings))
+    ]
+}
+
+/// Holding your key shows the shortcuts, while the settings say so.
+fn remind_words(p: Panel) -> str {
+    let key: str = ""
+    for (bit, name) in [(loom.MOD_CTRL, "Ctrl"), (loom.MOD_ALT, "Alt"), (loom.MOD_WIN, "Win"), (loom.MOD_SHIFT, p.lang.say("Mayús", "Shift"))] {
+        if (p.settings.mod_key & bit) == 0 { continue }
+        if !key.is_empty() { key.push(" ") }
+        key.push(name)
+    }
+    p.lang.say("Mantén pulsada $key y te los recuerdo.", "Hold $key and I will remind you.")
+}
+
+/// No picture here: what to remember, in two columns, and the last choice.
+fn done_view(mut v: glass.View<Tap>, p: Panel, tour: Tour, light: u32) {
+    let t = p.theme
+    let c = p.compact()
+    let row_h: f32 = if c { 44.0 } else { 52.0 }
+    let pad: f32 = if c { 4.0 } else { 6.0 }
+    let line: f32 = if c { 31.0 } else { 44.0 }
+    let gap: f32 = if c { 8.0 } else { 22.0 }
+    let words_at = Bands { hero_y: 0.0, hero: 0.0, title_y: 0.0, title_h: if c { 28.0 } else { 36.0 }, text_y: if c { 28.0 } else { 40.0 }, text_h: if c { 20.0 } else { 24.0 }, keys_y: 0.0, key_h: 0.0, try_y: 0.0, line_h: 0.0, mouse: false, mouse_y: 0.0, choice_y: 0.0, row_h, pad }
+    let heading = words_at.text_y + words_at.text_h
+    let remind: f32 = if p.settings.remind { if c { 20.0 } else { 30.0 } } else { 0.0 }
+    let rest = heading + gap + line * 3.0 + remind + gap + row_h + pad * 2.0
+    let room = p.h - WAY_ON
+    let side = std.num.min(room - rest - gap - 16.0, 128.0)
+    let logo: f32 = if side < 40.0 { 0.0 } else { side }
+    // The whole block sits in the middle.
+    let y = std.num.max((room - rest - (if logo > 0.0 { logo + gap } else { 0.0 })) / 2.0, 4.0)
+    if logo > 0.0 {
+        v.image(LOGO, glass.Frame { at: .Some(((p.w - logo) / 2.0, y)), w: .Fixed(logo), h: .Fixed(logo) }, glass.Look {})
+        v.last_enters(.Pop(0.7), 0.1)
+        y += logo + gap
+    }
+    words_view(mut v, p, tour, Bands { title_y: y, text_y: y + words_at.text_y, ..words_at })
+    y += heading + gap
+    let wide = std.num.min(p.w - (if c { 48.0 } else { SIDE * 2.0 }), 720.0)
+    let column = (wide - 40.0) / 2.0
+    let all = everyday(p)
+    v.stack("everyday", glass.Frame { at: .Some(((p.w - wide) / 2.0, y)), w: .Fixed(wide), h: .Fixed(line * 3.0) }, glass.Look {}) { v =>
+        for i in 0..all.len() {
+            let (name, keys) = all[i].clone()
+            let x = (i / 3).to_f32() * (column + 40.0)
+            v.row(name, glass.Frame { at: .Some((x, (i % 3).to_f32() * line)), w: .Fixed(column), h: .Fixed(line), pad: glass.Edges.xy(8.0, 0.0), gap: 10.0, align: .Center }, glass.Look {}) { v =>
+                v.enters(.Rise(12.0), 0.12 + i.to_f32() * 0.04)
+                v.text_in(name, glass.Face { size: 14.0, weight: 560 }, t.ink, glass.Frame { w: .Fill(1.0) })
+                if keys.is_empty() { v.text(p.lang.say("Sin atajo", "No shortcut"), glass.Face { size: 12.5, weight: 480 }, t.ink3) } else { keycaps(mut v, keys, t) }
+            }
+            if i % 3 != 0 { v.block("rule $i", glass.Frame { at: .Some((x + 8.0, (i % 3).to_f32() * line)), w: .Fixed(column - 16.0), h: .Fixed(1.0) }, glass.Look { top: t.line }) }
+        }
+    }
+    y += line * 3.0
+    if p.settings.remind {
+        v.stack("remind", glass.Frame { at: .Some((0.0, y)), w: .Fixed(p.w), h: .Fixed(remind), align: .End, justify: .Center }, glass.Look {}) { v =>
+            v.text(remind_words(p), glass.Face { size: 12.5, weight: 480 }, t.ink3)
+        }
+        y += remind
+    }
+    y += gap
+    choice_box(mut v, p, .Done, y, row_h, pad, light)
+}
+
+// ---------------------------------------------------------------- the way on
 
 /// How far along you are, and the way on.
 fn footer(mut v: glass.View<Tap>, p: Panel, tour: Tour, light: u32, saying: str) {
@@ -162,24 +588,24 @@ fn footer(mut v: glass.View<Tap>, p: Panel, tour: Tour, light: u32, saying: str)
     if !saying.is_empty() {
         note_chip(mut v, saying, p.w, p.h, p.w - 440.0, t)
     } else {
-        v.row("dots", glass.Frame { at: .Some((0.0, p.h - 46.0)), w: .Fixed(p.w), h: .Fixed(8.0), justify: .Center, gap: 7.0 }, glass.Look {}) { v =>
+        v.row("dots", glass.Frame { at: .Some((0.0, p.h - 48.0)), w: .Fixed(p.w), h: .Fixed(8.0), justify: .Center, gap: 7.0 }, glass.Look {}) { v =>
             for i in 0..STEPS.len() {
-                v.item(i, .Row, glass.Frame { w: .Fixed(if i == here { 26.0 } else { 8.0 }), h: .Fixed(8.0) }, glass.Look { top: if i == here { light } else if i < here { t.ink2 } else { t.raised_hot }, radius: 4.0, glow: if i == here { light } else { 0 } }) { v => v.enters(.Cut) }
+                v.item(i, .Row, glass.Frame { w: .Fixed(if i == here { 24.0 } else { 8.0 }), h: .Fixed(8.0) }, glass.Look { top: if i == here { light } else if i < here { t.ink3 } else { t.raised_hot }, radius: 4.0, glow: if i == here { light } else { 0 } }) { v => v.enters(.Cut) }
             }
         }
     }
     let last = tour.step is .Done
-    let lit = tour.done || tour.step is .Hello | .Done
-    v.row("on", glass.Frame { at: .Some((0.0, p.h - 64.0)), w: .Fixed(p.w - 30.0), h: .Fixed(40.0), justify: .End, align: .Center }, glass.Look {}) { v =>
+    let lit = tour.done || tour.step is .Hello | .Light | .Done
+    v.row("on", glass.Frame { at: .Some((0.0, p.h - WAY_ON)), w: .Fixed(p.w - 24.0), h: .Fixed(40.0), justify: .End, align: .Center }, glass.Look {}) { v =>
         v.row("next", glass.Frame { h: .Fixed(40.0), pad: glass.Edges.xy(20.0, 0.0), gap: 9.0, align: .Center }, glass.Look { top: if lit { light } else { t.raised }, radius: 20.0, rim: if lit { 0.7 } else { t.rim * 0.5 }, glow: if lit { light } else { 0 } }) { v =>
             v.tap(.Next(1))
             v.hot(glass.Look { top: if lit { light } else { t.raised_hot }, radius: 20.0, rim: 0.9, glow: if lit { light } else { 0 }, scale: 1.03 })
             let ink: u32 = if lit { glass.ink_on(light) } else { t.ink }
             if tour.done { v.glyph(.Check, 17.0, ink) }
-            v.label("says", if last { l.say("Empezar a usarlo", "Start using it") } else if tour.step is .Hello { l.say("Enséñame", "Show me") } else { l.say("Seguir", "Go on") }, glass.Face { size: 14.5, weight: 650 }, ink)
+            v.label("says", if last { if tour.again { l.say("Cerrar", "Close") } else { l.say("Empezar a usarlo", "Start using it") } } else if tour.step is .Hello { l.say("Enséñame", "Show me") } else { l.say("Seguir", "Go on") }, glass.Face { size: 14.5, weight: 650 }, ink)
         }
     }
-    v.row("back", glass.Frame { at: .Some((30.0, p.h - 64.0)), h: .Fixed(40.0), align: .Center }, glass.Look {}) { v =>
+    v.row("back", glass.Frame { at: .Some((24.0, p.h - WAY_ON)), h: .Fixed(40.0), align: .Center }, glass.Look {}) { v =>
         let says = if here == 0 { l.say("Saltar", "Skip") } else { l.say("Atrás", "Back") }
         v.row("button", glass.Frame { h: .Fixed(40.0), pad: glass.Edges.xy(16.0, 0.0), align: .Center }, glass.Look { radius: 20.0 }) { v =>
             v.tap(if here == 0 { .Close } else { .Next(-1) })
@@ -189,15 +615,233 @@ fn footer(mut v: glass.View<Tap>, p: Panel, tour: Tour, light: u32, saying: str)
     }
 }
 
-test "the steps go one after another and stop at the ends" {
-    assert Step.Hello.beside(1) == .Walk && Step.Hello.beside(-1) == .Hello && Step.Done.beside(1) == .Done
-    assert Step.Carry.beside(-1) == .Walk
+// ---------------------------------------------------------------- tests
+
+fn tour_panel(w: f32, h: f32, step: Step, lang: loom.Lang) -> Panel {
+    let screen = loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }
+    let (settings, _) = loom.Settings.load("")
+    let model = Model.tour([screen], 1, settings.layout.clone(), [], step, false)
+    Panel { w, h, model, settings, lang, theme: glass.OBSIDIAN, tour: .Some(Tour { step }) }
 }
 
-test "every step has something to say in both languages" {
+/// The place of the box called `name`, wherever it is.
+fn named(v: glass.View<Tap>, name: str) -> Option<glass.Area> {
+    let part = glass.name_key(name)
+    for i in 1..v.nodes.len() {
+        let n = v.nodes[i]
+        if n.key == glass.child_key(v.nodes[n.parent].key, part) { return .Some(v.place_of(i)) }
+    }
+    .None
+}
+
+test "the steps go one after another and stop at the ends" {
+    assert Step.Hello.beside(1) == .Open && Step.Hello.beside(-1) == .Hello && Step.Done.beside(1) == .Done
+    assert Step.Carry.beside(-1) == .Walk && Step.Light.beside(1) == .Done
+}
+
+test "C9 opened again, the last page does not promise what has already happened" {
+    for l in [loom.Lang.Es, .En] {
+        assert words(.Done, l, true).1 != words(.Done, l).1
+        for s in STEPS { if !(s is .Done) { assert words(s, l, true) == words(s, l) } }
+    }
+}
+
+test "C9 the buttons keep their colour while the story goes from program to program" {
+    let p = tour_panel(1040.0, 720.0, .Walk, .Es)
+    p.model.dolls = p.model.dolls.map(|d| Doll { light: 0xFF00_0000 | (d.id * 40).to_u32(), ..d })
+    let before = steady_light(p)
+    p.model.play(.Do(.Focus(.Right)))
+    assert steady_light(p) == before
+    p.settings.look.light = .Color(0x6CD2E6)
+    assert steady_light(p) != before
+}
+
+test "C9 every page has its words in both languages and its choice" {
     for s in STEPS {
         let (a, b) = words(s, .Es)
         let (c, d) = words(s, .En)
         assert !a.is_empty() && !b.is_empty() && a != c && b != d
+        assert mouse_words(s, .Es).is_empty() == !(s is .Walk | .Carry | .Width | .Down)
+        let choices = asked_on(s, true)
+        assert !choices.is_empty() && choices.len() <= 2
+        for x in choices {
+            let es = x.words(tour_panel(1040.0, 720.0, s, .Es))
+            let en = x.words(tour_panel(1040.0, 720.0, s, .En))
+            assert !es.0.is_empty() && !es.1.is_empty() && es.0 != en.0 && es.1 != en.1
+        }
     }
+    assert asked_on(.Walk, true) == [.YourKey, .Motion] && asked_on(.Walk, false) == [.Motion]
+    assert asked_on(.Light, false) == [.Colour, .Mark] && asked_on(.Done, false) == [.Autostart]
+}
+
+test "C9 when another program has the search, the page says how to open it all the same" {
+    let p = tour_panel(1040.0, 720.0, .Find, .Es)
+    assert try_words(p, Tour { step: .Find }) == "Pruébalo: aquí no se mueve nada tuyo."
+    p.taken = [.Search]
+    assert Choice.Twice.words(p).1 == "Otro programa usa Alt Espacio: así lo abres igual"
+    assert try_words(p, Tour { step: .Find }) == "Otro programa usa este atajo."
+    assert try_words(p, Tour { step: .Find, done: true }) == "Eso es."
+}
+
+/// The beats a page plays from `t`, and how long it waits after each, until it comes back or stops.
+fn played(from: Tour) -> (Vec<Beat>, Vec<u64>) {
+    let t = from
+    let beats: Vec<Beat> = []
+    let waits: Vec<u64> = []
+    for _ in 0..20u64 {
+        let (beat, next, wait) = t.turn()
+        t = next
+        let .Some(b) = beat else { break }
+        beats.push(b)
+        let .Some(w) = wait else { break }
+        waits.push(w)
+        if b is .Back { break }
+    }
+    (move beats, move waits)
+}
+
+test "C9 W2 a page plays its story a beat at a time, rests, goes back and begins again" {
+    let (beats, waits) = played(Tour { step: .Find })
+    assert beats == [.Do(.Search), .Type, .Pick, .Back]
+    assert waits == [BEAT, BEAT, REST, START]
+    assert Tour { step: .Find, at: 3 }.turn().1.at == 0
+    for s in [Step.Hello, .Done] { assert Tour { step: s }.turn().0.is_none() }
+    for s in STEPS { assert s.story().is_empty() == (s is .Hello | .Done) }
+}
+
+test "C9 W2 once you have done it the story plays out and stops; the light goes on" {
+    let (beats, waits) = played(Tour { step: .Find, done: true })
+    assert beats == [.Do(.Search), .Type, .Pick] && waits == [BEAT, BEAT]
+    assert Tour { step: .Find, done: true, at: 3 }.turn().0.is_none()
+    let (light, _) = played(Tour { step: .Light, done: true })
+    assert light[light.len() - 1] == .Back
+}
+
+test "C9 W2 every beat of every story changes the model" {
+    for s in STEPS {
+        let p = tour_panel(1040.0, 720.0, s, .Es)
+        let m = p.model
+        for b in s.story() {
+            let before = "${m.searching} ${m.typed} ${m.world.shown_on(1) ?? 0}"
+            let scene = m.world.scene()
+            m.play(b)
+            assert scene != m.world.scene() || before != "${m.searching} ${m.typed} ${m.world.shown_on(1) ?? 0}"
+        }
+    }
+}
+
+test "C9 W2 the windows open one by one up to four, and a fifth starts again" {
+    let m = tour_panel(1040.0, 720.0, .Open, .Es).model
+    assert m.world.scene().seats.is_empty()
+    m.play(.Open)
+    assert m.world.scene().seats.len() == 1 && m.world.scene().seats[0].rect.w > 1800
+    m.play(.Open)
+    assert m.world.scene().seats[0].rect.w < 1000
+    m.play(.Open)
+    m.play(.Open)
+    assert m.world.scene().seats.len() == 4
+    m.play(.Open)
+    assert m.world.scene().seats.len() == 1
+}
+
+test "C9 below there is a second workspace, and going on down makes a new one" {
+    let m = tour_panel(1040.0, 720.0, .Down, .Es).model
+    assert m.world.shown_on(1) == .Some(1) && m.world.scene().seats.len() == 5
+    m.play(.Do(.Focus(.Down)))
+    assert m.world.shown_on(1) == .Some(2)
+    m.play(.Do(.Focus(.Down)))
+    assert m.world.shown_on(1) == .Some(3)
+    m.play(.Do(.Focus(.Up)))
+    m.play(.Do(.Focus(.Up)))
+    assert m.world.shown_on(1) == .Some(1)
+}
+
+test "C9 a hidden taskbar gives its room to the windows, and one window alone is shown" {
+    let m = tour_panel(1040.0, 720.0, .Walk, .Es).model
+    let high = m.world.scene().seats[0].rect.h
+    m.fit_bar(true)
+    assert m.world.scene().seats[0].rect.h == high + 48
+    m.rewind()
+    assert m.world.scene().seats[0].rect.h == high + 48
+    m.leave_one()
+    assert m.world.scene().seats.len() == 1 && m.world.scene().seats[0].rect.w > 1800
+    m.run(.Focus(.Right))
+    assert m.world.scene().seats.len() == 4
+}
+
+test "C9 W6 a paragraph is cut in two lines of much the same length" {
+    let (a, b) = balanced("La primera ocupa la pantalla. Abres otra y la comparten. Abres más y la tira sigue hacia los lados.")
+    assert a == "La primera ocupa la pantalla. Abres otra y la comparten."
+    assert b == "Abres más y la tira sigue hacia los lados."
+    assert balanced("Lo que no cabe espera a los lados. Ve hacia ello y entra.").1 == ""
+    for s in STEPS {
+        for l in [loom.Lang.Es, .En] {
+            let (x, y) = balanced(words(s, l).1)
+            assert x.len() <= 80 && y.len() <= 80
+        }
+    }
+}
+
+test "C9 W9 nothing overlaps nor leaves the panel, on every page, in both languages and at every size" {
+    provide { glass.Ruler.Plain } {
+        for (w, h) in [(821.0f32, 408.0f32), (928.0, 468.0), (1040.0, 648.0), (1040.0, 720.0)] {
+            for step in STEPS {
+                for lang in [loom.Lang.Es, .En] {
+                    let p = tour_panel(w, h, step, lang)
+                    p.tour = .Some(Tour { step, done: true })
+                    let v = p.shown()
+                    // Words, marks and buttons stay inside.
+                    for i in 0..v.nodes.len() {
+                        if !(v.nodes[i].kind is .Text { .. } | .Glyph { .. }) && v.nodes[i].press.is_none() { continue }
+                        let a = v.place_of(i)
+                        assert a.x >= -0.5 && a.y >= -0.5 && a.x + a.w <= w + 0.5 && a.y + a.h <= h + 0.5
+                        if v.nodes[i].kind is .Text { text, face, .. } { assert a.w + 1.0 >= text.len().to_f32() * face.size * 0.5 }
+                    }
+                    // The blocks go one under another.
+                    let last: f32 = 0.0
+                    for name in ["desk", "title", "text", "keys", "try", "mouse", "choice"] {
+                        if name == "desk" && step is .Hello | .Done { continue }
+                        let .Some(a) = named(v, name) else { continue }
+                        if name == "title" && step is .Done { last = 0.0 }
+                        assert a.y + 0.5 >= last && a.y + a.h <= h - WAY_ON + 0.5
+                        last = a.y + a.h
+                    }
+                    assert named(v, "title").is_some() && named(v, "choice").is_some()
+                    assert step is .Done || named(v, "keys").is_some() == step.tries()
+                    if step is .Done {
+                        let grid = named(v, "everyday") ?? glass.Area {}
+                        let box_ = named(v, "choice") ?? glass.Area {}
+                        let text = named(v, "text") ?? glass.Area {}
+                        let line = named(v, "remind") ?? glass.Area {}
+                        assert text.y + text.h <= grid.y + 0.5 && grid.y + grid.h <= line.y + 0.5 && line.y + line.h <= box_.y + 0.5
+                    }
+                    // The controls of a choice do not run into its words.
+                    if named(v, "choice") is .Some(box_) {
+                        for i in 0..v.nodes.len() {
+                            if !(v.nodes[i].press is .Some(.Put { .. }) | .Some(.DoubleTap(_)) | .Some(.Autostart(_)) | .Some(.Slide { .. })) { continue }
+                            let a = v.place_of(i)
+                            assert a.x >= box_.x && a.x + a.w <= box_.x + box_.w + 0.5 && a.y + a.h <= box_.y + box_.h + 0.5
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "C9 C10 the last page says that holding your key reminds you, only while it does" {
+    provide { glass.Ruler.Plain } {
+        let p = tour_panel(1040.0, 720.0, .Done, .Es)
+        assert is_said(p.shown(), "Mantén pulsada Alt y te los recuerdo.")
+        p.lang = .En
+        p.settings.mod_key = loom.MOD_CTRL | loom.MOD_ALT
+        assert is_said(p.shown(), "Hold Ctrl Alt and I will remind you.")
+        p.settings.remind = false
+        assert !is_said(p.shown(), "Hold Ctrl Alt and I will remind you.") && named(p.shown(), "remind").is_none()
+    }
+}
+
+fn is_said(v: glass.View<Tap>, what: str) -> bool {
+    for n in v.nodes { if n.kind is .Text { text, .. } { if text == what { return true } } }
+    false
 }

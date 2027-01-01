@@ -21,8 +21,9 @@ Windows 11. No administrator.
 irm https://github.com/rubenitx/loomwm/releases/latest/download/install.ps1 | iex
 ```
 
-A short welcome opens the first time, and you learn by doing: you press the real keys and a model of your desk answers. Nothing
-of yours moves until you leave it.
+A short welcome opens the first time. Each page shows one idea in motion on a model of your desk, then you try it with the
+real keys and set it up right there: look, width, gap, taskbar, light. Nothing of yours moves until you leave it. It comes back
+any time from Settings, General.
 
 To take it away, settings included: `.\install.ps1 -Remove`.
 

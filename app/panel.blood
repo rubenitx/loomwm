@@ -14,6 +14,8 @@ enum Later {
     Quiet
     /// A key drawn in the welcome comes up again.
     Unstrike
+    /// The next beat of the story the welcome is telling.
+    Beat
     /// The welcome, once the pictures it is going to show have been read, or at `by`.
     Greet { by: u64 }
     /// Something has been read that is on screen without it.
@@ -77,7 +79,7 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             .Cover => r.cover_strands()
             .Pulse => r.look_around(now)
             .Retitle => r.title_changed(now)
-            .Greet { by } => if now >= by || (r.coming == 0 && r.kit.has_picture(HALO)) { r.start_panel(.General, .Some(Tour {}), now) } else { r.soon(now + SECOND / 50, .Greet { by }) }
+            .Greet { by } => if now >= by || (r.coming == 0 && r.kit.has_picture(HALO)) { r.start_panel(.General, .Some(Tour { again: !r.desk.waiting }), now) } else { r.soon(now + SECOND / 50, .Greet { by }) }
             .Unveil => r.unveil(now)
             .LookOver => {
                 if r.desk.stop_watching(now) is .Some(until) { r.soon(until, .LookOver) }
@@ -88,9 +90,10 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             .Remember => r.keep_desk()
             .Unstrike => {
                 let held = mods_held()
-                if r.tour() is .Some(t) { r.with_panel() { p => p.tour = .Some(Tour { struck: 0, held, ..t }) } }
+                if r.tour() is .Some(t) { r.with_panel() { p => p.tour = .Some(Tour { struck: 0, played: .None, held, ..t }) } }
                 r.draw_islands(now)
             }
+            .Beat => r.beat_tour(now)
             .Try(c) => {
                 r.with_panel() { p => p.model.run(c) }
                 r.draw_islands(now)
@@ -171,7 +174,7 @@ fn Running.start_panel(mut r: Running, page: Page, tour: Option<Tour>, now: u64)
     r.ask_logo()
     r.open_on = r.desk.world.focused_monitor() ?? 0
     let p = Panel {
-        page, tour, model: r.model_for(page)
+        page, tour, model: if tour is .Some(t) { r.welcome_model(t.step) } else { r.model_for(page) }
         settings: r.desk.settings.clone(), lang: r.lang, theme: r.theme()
         altgr: win.has_altgr(), signs: move signs, programs: r.desk.lines(), autostart: win.starts_with_windows(), taken: r.taken.clone(), can_clear: win.taskbar_can_clear()
     }
@@ -192,6 +195,7 @@ fn Running.end_panel(mut r: Running, back: bool, now: u64) needs { Outside, std.
     // However it is left, the welcome is over: with no file, the next start would give it again.
     if welcomed && !r.store.keep_first() { r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now) }
     r.forget(.Try(.Quit))
+    r.forget(.Beat)
     r.draw_islands(now)
     r.soon(now + r.kit.span(0.4), .Cover)
     win.hide(r.typing)
@@ -229,6 +233,7 @@ fn Running.renew_panel(mut r: Running, now: u64) needs { Outside, std.Unsafe, gl
         p.settings = settings.clone()
         p.programs = lines.clone()
         p.theme = theme
+        if p.tour.is_some() { p.model.fit_bar(settings.taskbar is .Hidden) }
     }
     r.draw_islands(now)
 }
@@ -250,6 +255,7 @@ fn Running.rewrite(mut r: Running, move text: Option<str>, now: u64) needs { Out
         p.model.world.configure(s.layout.clone())
         p.theme = theme
         p.settings = s.clone()
+        if p.tour.is_some() { p.model.fit_bar(s.taskbar is .Hidden) }
     }
     r.soon(now + SECOND * 14 / 100, .Commit)
     r.draw_islands(now)
@@ -301,6 +307,14 @@ fn Running.act(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, gl
         }
         .Do(c) => r.obey(c, now)
         .Next(by) => r.step_tour(by, now)
+        .Another => {
+            r.forget(.Beat)
+            r.with_panel() { p =>
+                p.model.play(.Open)
+                if p.tour is .Some(t) { p.tour = .Some(Tour { done: true, played: .None, ..t }) }
+            }
+            r.draw_islands(now)
+        }
         .Slid { what: .Gap, to } => r.rewrite(loom.write_setting(r.store.text, "layout.gap", "$to"), now)
         .Slid { what: .Volume, to } => r.make_loud(to.to_f32() / 100.0, now)
         .Mute => {
@@ -318,6 +332,11 @@ fn Running.act(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, gl
         }
         _ => {}
     }
+    match t {
+        .Put { path, .. } => r.chosen_in_tour(path, now)
+        .Slid { .. } | .DoubleTap(_) | .Autostart(_) => r.chosen_in_tour("", now)
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------- the welcome
@@ -330,13 +349,63 @@ fn Running.step_tour(mut r: Running, by: i32, now: u64) needs { Outside, std.Uns
         r.end_panel(true, now)
         return
     }
+    let step = t.step.beside(by)
+    if step == t.step { return }
     r.with_panel() { p =>
-        p.tour = .Some(Tour { step: t.step.beside(by), held: t.held })
-        p.model.rewind()
-        p.scroll = 0.0
+        p.tour = .Some(Tour { step, held: t.held, back: by < 0, again: t.again })
+        p.model.turn(step, p.settings.layout.clone(), p.settings.taskbar is .Hidden)
     }
+    r.soon(now + START, .Beat)
     r.hand_to({ t => t is .Next(1) }, now)
     r.draw_islands(now)
+}
+
+/// The desk of the welcome: only the monitor it is on.
+fn Running.welcome_model(r: Running, step: Step) -> Model {
+    Model.tour(r.desk.world.monitors, r.open_on, r.desk.settings.layout.clone(), r.desk.faces(), step, r.desk.settings.taskbar is .Hidden)
+}
+
+/// One beat of the story, and the next one planned.
+fn Running.beat_tour(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let .Some(t) = r.tour() else { return }
+    let (beat, next, wait) = t.turn()
+    let .Some(b) = beat else { return }
+    r.with_panel() { p =>
+        p.model.play(b)
+        p.tour = .Some(next)
+    }
+    if wait is .Some(d) { r.soon(now + d, .Beat) }
+    // Long enough down to be seen.
+    r.soon(now + SECOND * 32 / 100, .Unstrike)
+    r.draw_islands(now)
+}
+
+/// You have touched what the page teaches: its story waits.
+fn Running.put_off(mut r: Running, now: u64) {
+    if r.later.find_index(|x| x.1 is .Beat).is_some() { r.soon(now + AWAY, .Beat) }
+}
+
+/// Something has been chosen during the welcome.
+fn Running.chosen_in_tour(mut r: Running, path: str, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let .Some(t) = r.tour() else { return }
+    // A width or a pace is seen by watching the story again with it.
+    if path == "layout.default_width" || path == "look.motion" {
+        r.with_panel() { p =>
+            p.model.turn(t.step, p.settings.layout.clone(), p.settings.taskbar is .Hidden)
+            p.tour = .Some(Tour { at: 0, played: .None, ..t })
+        }
+        r.soon(now + SECOND / 2, .Beat)
+        r.draw_islands(now)
+        return
+    }
+    if path == "layout.solo" {
+        r.with_panel() { p =>
+            p.model.leave_one()
+            p.tour = .Some(Tour { at: t.step.story().len(), played: .None, ..t })
+        }
+        r.draw_islands(now)
+    }
+    r.put_off(now)
 }
 
 /// A shortcut pressed during the welcome acts on the model. False for those that are not for it.
@@ -347,8 +416,10 @@ fn Running.practise(mut r: Running, c: loom.Command, now: u64) -> bool needs { O
     let asked = t.step.asks().contains(c)
     r.with_panel() { p =>
         p.model.run(c)
-        p.tour = .Some(Tour { done: t.done || asked, struck: vk, held: p.settings.mod_key, step: t.step })
+        p.tour = .Some(Tour { done: t.done || asked, struck: vk, played: .None, held: p.settings.mod_key, ..t })
     }
+    // Done by you, it need not be told again.
+    if asked { r.forget(.Beat) } else { r.put_off(now) }
     r.soon(now + SECOND * 18 / 100, .Unstrike)
     r.draw_islands(now)
     true

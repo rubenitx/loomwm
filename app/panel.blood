@@ -150,7 +150,9 @@ fn Running.adopt(mut r: Running, move s: loom.Settings, now: u64) needs { Outsid
     r.desk.world.configure(s.layout.clone())
     r.kit.pace = s.look.motion.to_f32()
     r.desk.settings = move s
-    if keys { r.bind_keys() }
+    // While a shortcut is being recorded we have none; they are taken back when it ends.
+    let recording = if r.panel is .Some(p) { p.recording.is_some() } else { false }
+    if keys && !recording { r.bind_keys() }
     // Paused, the rules wait for the way back.
     if rules && !r.paused { r.desk.judge_again() }
     if input { r.listen_input() }
@@ -693,6 +695,12 @@ fn Running.typed_in_panel(mut r: Running, m: win.Msg, now: u64) -> bool needs { 
         page = p.page
         picking = p.picking
         recording = p.recording
+    }
+    if picking != 0 || recording.is_some() {
+        // The key nobody uses, which is us sending it.
+        if m.wparam == 0xE8 { return true }
+        // Win let go by itself would open the Start menu, and the island would fold.
+        if m.wparam == 0x5B || m.wparam == 0x5C { win.mask_modifier() }
     }
     if picking != 0 {
         r.picked(picking, sided(m.wparam, m.lparam), now)

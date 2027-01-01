@@ -57,6 +57,8 @@ pub struct Desk {
     pub world: loom.World
     pub settings: loom.Settings
     priv known: Map<u64, Known>
+    /// Windows put aside because their program has hidden them, and when.
+    priv hidden: Vec<(u64, u64)> = []
     /// Windows put aside that were not on top of everything when they left.
     priv level: Vec<u64> = []
     /// The rules the windows were last judged by.
@@ -296,6 +298,11 @@ pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
     let monitor: loom.Rect = if loom.monitor_for(d.world.monitors, o.rect) is .Some(i) { d.world.monitors[i].bounds } else { loom.Rect {} }
     let whole = is_whole(id, o.rect, monitor)
     let .Some(k) = d.known.lookup(id) else { return false }
+    if d.hidden.find_index(|x| x.0 == id) is .Some(i) {
+        let away = win.now_ns() - d.hidden[i].1
+        d.hidden.retain { x => x.0 != id }
+        if opens_anew(d.world, id, away) { d.world.forget_shelved(id) }
+    }
     let taken = if d.world.is_shelved(id) { d.world.unshelve(o) } else {
         // A new one has nothing painted yet that should stay whole, so it takes its size at once.
         d.known.insert(id, Known { at: .None, ..k })
@@ -307,6 +314,24 @@ pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
         let _ = d.world.filled(id, true)
     }
     taken
+}
+
+/// Whether a window that its program had hidden for so long opens like a new one where you are: closed to its
+/// icon in another workspace, and opened again in this one. One that comes back at once was only changing.
+fn opens_anew(w: loom.World, id: u64, away: u64) -> bool {
+    if away < 2 * SECOND { return false }
+    for x in w.shelf { if x.id == id { return !w.shown.contains(x.space) } }
+    false
+}
+
+test "a program closed to its icon opens again where you are, and one that only blinks where it was" {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([loom.Monitor { id: 7, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }])
+    assert w.open(loom.Opening { id: 1 }) && w.open(loom.Opening { id: 2 }) && w.shelve(1)
+    // Its workspace is in view: it goes back to its place.
+    assert !opens_anew(w, 1, 9 * SECOND)
+    assert w.run(.Space(3)) == .Changed && !opens_anew(w, 1, SECOND) && opens_anew(w, 1, 9 * SECOND)
+    assert !opens_anew(w, 2, 9 * SECOND)
 }
 
 /// Whether a window, seen at `real`, has taken a whole monitor by itself.
@@ -334,6 +359,7 @@ pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os, std.Unsafe } {
     d.level.retain { x => x != id }
     if gone { return d.world.close(id) }
     if !win.is_on_top(id) { d.level.push(id) }
+    if win.User.is_window_visible(id) == 0 { d.hidden.push((id, win.now_ns())) }
     d.world.shelve(id)
 }
 
@@ -357,6 +383,7 @@ pub fn Desk.catch_up(mut d: Desk) needs { win.Os, std.Unsafe } {
 /// A window put aside has died.
 fn Desk.forget_aside(mut d: Desk, id: u64) {
     d.world.forget_shelved(id)
+    d.hidden.retain { x => x.0 != id }
     d.level.retain { x => x != id }
 }
 

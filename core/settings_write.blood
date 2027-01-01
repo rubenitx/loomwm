@@ -117,11 +117,11 @@ test "a new shortcut replaces the default one and keeps the comments" {
 }
 
 test "a shortcut taken from another command leaves that one without it" {
-    let out = write_shortcut("", .Pocket, Chord.parse("mod+m", MOD_ALT)) ?? ""
-    assert chords_in(out, .Pocket) == ["mod+m"] && chords_in(out, .Mosaic).is_empty()
+    let out = write_shortcut("", .Pocket, Chord.parse("mod+shift+m", MOD_ALT)) ?? ""
+    assert chords_in(out, .Pocket) == ["mod+shift+m"] && chords_in(out, .Mosaic).is_empty()
     // And back again, with the line already there.
-    let back = write_shortcut(out, .Mosaic, Chord.parse("mod+m", MOD_ALT)) ?? ""
-    assert chords_in(back, .Mosaic) == ["mod+m"] && chords_in(back, .Pocket).is_empty()
+    let back = write_shortcut(out, .Mosaic, Chord.parse("mod+shift+m", MOD_ALT)) ?? ""
+    assert chords_in(back, .Mosaic) == ["mod+shift+m"] && chords_in(back, .Pocket).is_empty()
 }
 
 test "a command can be left without shortcut" {

@@ -17,8 +17,8 @@ pub struct Found {
     pub icon: u64 = 0
     pub chord: Option<loom.Chord> = .None
     pub score: i64 = 0
-    /// It has what was typed as it was typed, not its letters scattered.
-    pub clear: bool = false
+    /// See [[clearness]].
+    pub clear: u8 = 0
 }
 
 /// Something that can be found.
@@ -60,29 +60,30 @@ pub fn Search.look(mut s: Search, entries: Vec<Entry>) {
         if title == 0 && all == 0 { continue }
         let bonus: i64 = match e.hit { .Window(_) => 12, .Program(_) => 4, .Do(_) => 0 }
         let score = std.num.max(title * 2, all) + bonus
-        let clear = says("${e.title} ${e.detail}", plain)
+        let clear = clearness("${e.title} ${e.detail}", plain)
         let at: u64 = 0
-        for f in s.found { if (f.clear && !clear) || (f.clear == clear && f.score >= score) { at += 1 } }
+        for f in s.found { if f.clear > clear || (f.clear == clear && f.score >= score) { at += 1 } }
         if at >= MOST_FOUND { continue }
         loom.place(mut s.found, at, Found { hit: e.hit, title: e.title.clone(), detail: e.detail.clone(), icon: e.icon, chord: e.chord, score, clear })
         if s.found.len() > MOST_FOUND { s.found.truncate(MOST_FOUND) }
     }
-    // Beside something that has it clearly, scattered letters are noise; and so is what barely
+    // Scattered letters are noise beside something that says it, and so is, among them, what barely
     // resembles the best one.
     let n: u64 = 0
-    while n < s.found.len() && s.found[n].clear == s.found[0].clear && s.found[n].score * 2 > s.found[0].score { n += 1 }
+    while n < s.found.len() && (s.found[n].clear > 0 || (s.found[0].clear == 0 && s.found[n].score * 2 > s.found[0].score)) { n += 1 }
     s.found.truncate(n)
 }
 
-/// Whether a text has every word typed, or its initials are what was typed: "vsc" for Visual Studio Code.
-fn says(text: str, typed: str) -> bool {
-    let have = std.text.ascii_lower_str(without_accents(text))
+/// How clearly a text says what was typed: 3 when every word typed starts a word of it, 2 when they are
+/// inside, 1 when they are its initials ("vsc" for Visual Studio Code) and 0 when at most its letters are.
+fn clearness(text: str, typed: str) -> u8 {
+    let have = " ${std.text.ascii_lower_str(without_accents(text))}"
     let want = std.text.ascii_lower_str(typed)
-    let all = true
-    for w in want.split(" ") { if !have.contains(w) { all = false } }
+    let level: u8 = 3
     let initials: str = ""
     for w in have.split(" ") { if !w.is_empty() { initials.push(w[..1]) } }
-    all || initials.contains(want)
+    for w in want.split(" ") { level = std.num.min(level, if have.contains(" $w") { 3 } else if have.contains(w) { 2 } else { 0 }) }
+    if level == 0 && initials.contains(want) { 1 } else { level }
 }
 
 /// So that "musica" finds "Música".
@@ -283,6 +284,12 @@ test "what is clearly there leaves scattered letters out" {
     s.text = "vsc"
     s.look(list)
     assert s.found.map(|f| f.hit) == [Hit.Program(1)]
+    // A window called that comes before an action with those initials, whatever its program is.
+    list.push(Entry { hit: .Window(4), title: "Notepad", detail: "W2" })
+    list.push(Entry { hit: .Do(.Space(2)), title: "Go to workspace 2", detail: "Action" })
+    s.text = "w2"
+    s.look(list)
+    assert s.found.map(|f| f.hit) == [Hit.Window(4), .Do(.Space(2))]
     // Nothing says it clearly: then the letters in order are enough.
     s.text = "wztm"
     s.look(list)

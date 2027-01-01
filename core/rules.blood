@@ -22,9 +22,10 @@ pub struct Verdict {
     pub share: Option<f64>
 }
 
-const LAUNCHERS: [str; 9] = [
+const LAUNCHERS: [str; 13] = [
     "raycast.exe", "powertoys.powerlauncher.exe", "microsoft.cmdpal.ui.exe", "flow.launcher.exe"
     "everythingtoolbar.exe", "everythingtoolbar.launcher.exe", "listary.exe", "ueli.exe", "wox.exe"
+    "powertoys.run.exe", "powertoys.cmdpal.exe", "keypirinha.exe", "searchhost.exe"
 ]
 
 fn matches(want: Option<str>, have: str) -> bool {
@@ -32,7 +33,11 @@ fn matches(want: Option<str>, have: str) -> bool {
     std.text.ascii_lower_str(have).contains(std.text.ascii_lower_str(w))
 }
 
-/// For each field the first matching rule that sets it wins; launchers are ignored unless one says no.
+/// The class of every dialog of Windows.
+const DIALOG: str = "#32770"
+
+/// For each field the first matching rule that sets it wins. Unless one says otherwise, launchers are
+/// ignored and dialogs float.
 pub fn judge(rules: [Rule], app: str, title: str, class: str) -> Verdict {
     let floating: Option<bool> = .None
     let ignore: Option<bool> = .None
@@ -50,5 +55,5 @@ pub fn judge(rules: [Rule], app: str, title: str, class: str) -> Verdict {
     for name in LAUNCHERS {
         if exe == name { launcher = true }
     }
-    Verdict { floating: floating ?? false, ignore: ignore ?? launcher, space, share }
+    Verdict { floating: floating ?? (class == DIALOG), ignore: ignore ?? launcher, space, share }
 }

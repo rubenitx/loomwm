@@ -20,6 +20,8 @@ struct Known {
     full: bool = false
     /// It has taken the whole monitor by itself (a video, a game), and we leave it alone.
     alone: bool = false
+    /// We have minimised it, because its workspace is out of sight.
+    tucked: bool = false
     /// Times in a row it has been found somewhere else than where we put it.
     strays: u32 = 0
     /// It is still undoing a maximise: nothing to conclude from it until then.
@@ -219,7 +221,8 @@ pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
 pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os } {
     let gone = win.User.is_window(id) == 0
     if gone { d.world.forget_shelved(id) }
-    if !d.known.contains(id) { return false }
+    let .Some(k) = d.known.lookup(id) else { return false }
+    if k.tucked && !gone { return false }
     let _ = d.known.remove(id)
     if gone { d.world.close(id) } else { d.world.shelve(id) }
 }
@@ -581,8 +584,15 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
         let bounds = d.bounds_of(s.monitor)
         // A floating window is where its user left it, even across two screens.
         let wanted: Option<loom.Rect> = if s.shown && s.rect.touches(bounds) && (s.kind is .Floating || !d.spills(s.rect, s.monitor)) { .Some(s.rect) } else { .None }
-        let alone = k.alone && s.kind is .Fullscreen
-        if alone && wanted.is_some() && k.at is .Some(now) && now.touches(bounds) { continue }
+        if k.alone && s.kind is .Fullscreen {
+            // Its last image travels on the stage, so it goes at the end and comes back at the start.
+            let away = wanted.is_none()
+            if away != k.tucked && (last || !away) {
+                win.tuck(s.id, away)
+                d.known.insert(s.id, Known { tucked: away, calm_at: win.now_ns() + SECOND / 2, ..k })
+            }
+            continue
+        }
         let target = wanted ?? parked(s.rect, bounds, d.world.monitors)
         if !last && k.at is .Some(now) {
             if wanted.is_some() {
@@ -594,13 +604,12 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
             }
         }
         if k.at == .Some(target) { continue }
-        let full = s.kind is .Fullscreen && wanted.is_some() && !alone
+        let full = s.kind is .Fullscreen && wanted.is_some()
         if full != k.full { win.tell_fullscreen(s.id, full) }
         let scale: f32 = k.scale
         for m in d.world.monitors { if m.id == s.monitor { scale = m.scale.to_f32() } }
         let trim = rescaled(k.trim, k.scale, scale)
-        // Without its frame it has no borders either.
-        seat(s.id, target, if alone { win.Trim {} } else { trim })
+        seat(s.id, target, trim)
         if k.at is .Some(was) { for f in followers { if f.owner == s.id { nudge(f.id, target.x - was.x, target.y - was.y) } } }
         d.known.insert(s.id, Known { at: .Some(target), full, trim, scale, ..k })
     }
@@ -851,6 +860,10 @@ pub fn Desk.give_back(mut d: Desk) needs { win.Os, std.Unsafe } {
     bring_near(d.world.monitors)
     for s in d.scene.seats {
         let .Some(k) = d.known.lookup(s.id) else { continue }
+        if k.alone {
+            if k.tucked { win.tuck(s.id, false) }
+            continue
+        }
         if k.full { win.tell_fullscreen(s.id, false) }
         seat(s.id, d.home_of(s, k), k.trim)
     }

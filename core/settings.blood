@@ -86,17 +86,18 @@ pub struct Settings {
     pub rules: Vec<Rule> = []
 }
 
+/// Letters always with Shift: alone with Alt they open menus, and terminals and editors have their own.
 const DEFAULT_SHORTCUTS: [(str, str); 51] = [
     ("mod+left", "focus-left"), ("mod+right", "focus-right"), ("mod+up", "focus-up"), ("mod+down", "focus-down")
     ("mod+shift+left", "move-left"), ("mod+shift+right", "move-right"), ("mod+shift+up", "move-up"), ("mod+shift+down", "move-down")
     ("mod+home", "focus-first"), ("mod+end", "focus-last")
     ("mod+pagedown", "workspace-next"), ("mod+pageup", "workspace-previous"), ("mod+backquote", "workspace-back")
-    ("mod+period", "monitor-next"), ("mod+shift+period", "move-to-monitor-next")
-    ("mod+comma", "stack"), ("mod+shift+comma", "unstack")
-    ("mod+r", "width-next"), ("mod+shift+r", "width-previous"), ("mod+equal", "wider"), ("mod+minus", "narrower")
-    ("mod+shift+equal", "taller"), ("mod+shift+minus", "shorter"), ("mod+f", "wide"), ("mod+shift+f", "fullscreen")
-    ("mod+c", "center"), ("mod+shift+c", "even-out"), ("mod+m", "mosaic"), ("mod+v", "float"), ("mod+s", "pocket")
-    ("mod+q", "close"), ("mod+o", "overview"), ("mod+space", "search")
+    ("mod+backslash", "monitor-next"), ("mod+shift+backslash", "move-to-monitor-next")
+    ("mod+period", "width-next"), ("mod+comma", "width-previous"), ("mod+equal", "wider"), ("mod+minus", "narrower")
+    ("mod+shift+equal", "taller"), ("mod+shift+minus", "shorter"), ("mod+shift+f", "wide"), ("mod+shift+enter", "fullscreen")
+    ("mod+shift+comma", "stack"), ("mod+shift+period", "unstack")
+    ("mod+shift+c", "center"), ("mod+shift+b", "even-out"), ("mod+shift+m", "mosaic"), ("mod+shift+space", "float"), ("mod+shift+s", "pocket")
+    ("mod+shift+q", "close"), ("mod+shift+o", "overview"), ("mod+space", "search")
     ("mod+1", "workspace-1"), ("mod+2", "workspace-2"), ("mod+3", "workspace-3"), ("mod+4", "workspace-4"), ("mod+5", "workspace-5")
     ("mod+6", "workspace-6"), ("mod+7", "workspace-7"), ("mod+8", "workspace-8"), ("mod+9", "workspace-9")
     ("mod+shift+1", "move-to-workspace-1"), ("mod+shift+2", "move-to-workspace-2"), ("mod+shift+3", "move-to-workspace-3")
@@ -105,7 +106,7 @@ const DEFAULT_SHORTCUTS: [(str, str); 51] = [
 ]
 
 const OTHER_SHORTCUTS: [(str, str); 4] = [
-    ("mod+slash", "settings"), ("mod+shift+p", "pause"), ("mod+shift+backspace", "reload"), ("mod+shift+e", "quit")
+    ("mod+slash", "settings"), ("mod+shift+p", "pause"), ("mod+shift+r", "reload"), ("mod+shift+e", "quit")
 ]
 
 const SECTIONS: [str; 8] = ["keys", "shortcuts", "layout", "look", "island", "input", "taskbar", "workspace"]

@@ -28,6 +28,8 @@ test "E15 an empty file is the documented defaults" {
     assert s.taskbar == .Standard
     assert bound(s, "alt+left") == .Some(.Focus(.Left))
     assert bound(s, "mod+shift+3") == .Some(.SendTo(3))
+    // A letter with Alt alone is a menu, or something of a terminal or an editor.
+    for x in s.shortcuts { assert x.chord.key < 0x41 || x.chord.key > 0x5A || (x.chord.mods & loom.MOD_SHIFT) != 0 }
 }
 
 test "E15 the default shortcuts do not collide and reach no unknown key" {
@@ -211,4 +213,10 @@ test "E14 launchers are ignored unless a rule of yours says otherwise" {
     assert !loom.judge([], "notepad.exe", "", "").ignore
     let mine = [loom.Rule { app: .Some("raycast"), ignore: .Some(false) }]
     assert !loom.judge(mine, "Raycast.exe", "", "").ignore
+}
+
+test "E14 dialogs float unless a rule of yours says otherwise" {
+    assert loom.judge([], "setup.exe", "Setup", "#32770").floating
+    let mine = [loom.Rule { app: .Some("setup"), floating: .Some(false) }]
+    assert !loom.judge(mine, "setup.exe", "Setup", "#32770").floating
 }

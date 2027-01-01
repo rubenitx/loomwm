@@ -109,6 +109,14 @@ pub fn least_size_of(hwnd: u64, t: Trim) -> Point needs { User } {
     Point { x: std.num.max(limits.least.x - t.left - t.right, 0), y: std.num.max(limits.least.y - t.top - t.bottom, 0) }
 }
 
+/// Puts a window out of sight by minimising it, without the animation and without touching the keyboard,
+/// or brings it back. For those in full screen, which do not let themselves be put anywhere else.
+pub fn tuck(hwnd: u64, away: bool) needs { User, Dwm } {
+    // 3: DWMWA_TRANSITIONS_FORCEDISABLED; 7: SW_SHOWMINNOACTIVE; 4: SW_SHOWNOACTIVATE.
+    let _ = Dwm.set_attribute(hwnd, 3, Word { value: if away { 1 } else { 0 } }, 4)
+    let _ = User.show_window_async(hwnd, if away { 7 } else { 4 })
+}
+
 /// Whether we may move a window: Windows does not let us touch those of a program run as administrator
 /// unless we are too.
 pub fn can_move(hwnd: u64) -> bool needs { User } {

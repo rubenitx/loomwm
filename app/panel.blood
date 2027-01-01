@@ -14,8 +14,10 @@ enum Later {
     Quiet
     /// A key drawn in the welcome comes up again.
     Unstrike
-    /// The welcome, once the icons it is going to show have been read.
-    Greet
+    /// The welcome, once the pictures it is going to show have been read, or at `by`.
+    Greet { by: u64 }
+    /// Something has been read that is on screen without it.
+    Unveil
     /// Looks whether every window is where it was put.
     LookOver
     /// The title of the window in hand has changed again a moment ago.
@@ -33,6 +35,7 @@ enum Later {
 fn same_kind(a: Later, b: Later) -> bool {
     match (a, b) {
         (.Try(_), .Try(_)) => true
+        (.Greet { .. }, .Greet { .. }) => true
         _ => a == b
     }
 }
@@ -74,7 +77,8 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             .Cover => r.cover_strands()
             .Pulse => r.look_around(now)
             .Retitle => r.title_changed(now)
-            .Greet => if r.desk.unread.is_empty() { r.obey(.Welcome, now) } else { r.soon(now + SECOND / 5, .Greet) }
+            .Greet { by } => if now >= by || (r.coming == 0 && r.kit.has_picture(HALO)) { r.start_panel(.General, .Some(Tour {}), now) } else { r.soon(now + SECOND / 50, .Greet { by }) }
+            .Unveil => r.unveil(now)
             .LookOver => {
                 if r.desk.stop_watching(now) is .Some(until) { r.soon(until, .LookOver) }
                 if !r.dragging && !r.desk.far && r.desk.look_over(now) { r.refresh(now) }
@@ -150,12 +154,19 @@ fn Running.adopt(mut r: Running, move s: loom.Settings, now: u64) needs { Outsid
 
 // ---------------------------------------------------------------- opening and closing
 
+/// Opens the welcome in a moment, when there is something to see in it.
+fn Running.greet(mut r: Running, now: u64, wait: u64) needs { win.Os } {
+    r.ask_logo()
+    r.kit.want_wall(r.helper)
+    r.soon(now + wait, .Greet { by: now + wait + 2 * SECOND })
+}
+
 fn Running.start_panel(mut r: Running, page: Page, tour: Option<Tour>, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.fold(now)
     let signs = Signs.read()
     if r.store.text.trim().is_empty() { r.store.text = first_file(r.lang, signs) }
-    r.kit.read_wall()
-    r.kit.read_logo()
+    r.kit.want_wall(r.helper)
+    r.ask_logo()
     r.open_on = r.desk.world.focused_monitor() ?? 0
     let p = Panel {
         page, tour, model: r.model_for(page)

@@ -6,7 +6,7 @@ Package {
     windows: Windows { icon: "loomwm.ico", product: "loomwm", description: "loomwm" }
     caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
     ffi: Ffi {
-        symbols: ["@indirect"]
+        symbols: ["@indirect", "loom_helper_thread"]
         // No console window when it is started from the Start menu.
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }

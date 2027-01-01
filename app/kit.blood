@@ -20,9 +20,9 @@ pub struct Kit {
     priv stamps: Map<u64, Stamp>
     /// App icons by executable, as stretchable pictures.
     priv pictures: Map<u64, u64>
-    /// Which wallpaper the haze was made from, and which one the small copy.
-    priv haze: u64 = 0
-    priv wall: u64 = 0
+    /// The file of the desktop picture the haze was asked for, and the small copy.
+    priv haze: str = ""
+    priv wall: str = ""
     /// The pace of every movement: 2 takes twice as long as 1, and 0 is no movement at all.
     pub pace: f32 = 1.0
 }
@@ -48,7 +48,9 @@ pub fn Kit.open() -> Option<Kit> needs { win.Os, std.Unsafe } {
     if any == 0 { return .None }
     let .Some(c) = win.Compositor.adopt(any) else { return .None }
     let .Some(p) = win.Painter.open(mut c, app.font.DATA, "Loom Sans") else { return .None }
-    .Some(Kit { c: move c, p: move p, commit, stamps: Map.new(), pictures: Map.new() })
+    let k = Kit { c: move c, p: move p, commit, stamps: Map.new(), pictures: Map.new() }
+    k.keep_plain_desktop()
+    .Some(move k)
 }
 
 /// Whether live windows can be shown (see [[PARTNER]]).
@@ -162,32 +164,34 @@ pub layer TypeRuler(p: win.Painter): glass.Ruler needs { win.Com, std.Unsafe } {
 /// The number of the desktop picture out of focus, kept like an icon.
 pub const HAZE: u64 = 0x4841_5A45
 
-/// Prepares the out-of-focus desktop that goes behind things, once per wallpaper.
-pub fn Kit.read_haze(mut k: Kit) needs { win.Os, std.Unsafe } {
+/// Asks for the desktop picture that goes out of focus behind things, unless it is the one we have.
+pub fn Kit.want_haze(mut k: Kit, h: Helper) needs { win.Os } {
     let path = win.wallpaper_path()
-    let key = glass.name_key(path)
-    if k.haze == key && k.has_picture(HAZE) { return }
-    k.haze = key
-    let .Some(px) = win.preview_of(path, 128, 72) else {
-        k.keep_picture(HAZE, [46, 34, 30, 255], 1, 1)
-        return
-    }
-    k.keep_picture(HAZE, glass.soften(px.bgra, px.w, px.h, 5, 0.62), px.w, px.h)
+    if path == k.haze { return }
+    k.haze = path.clone()
+    h.ask(.Haze { path })
 }
 
 /// The number of a small sharp copy of the desktop picture, for the model in the settings.
 pub const WALL: u64 = 0x5741_4C4C
 
-pub fn Kit.read_wall(mut k: Kit) needs { win.Os, std.Unsafe } {
+pub fn Kit.want_wall(mut k: Kit, h: Helper) needs { win.Os } {
     let path = win.wallpaper_path()
-    let key = glass.name_key(path)
-    if k.wall == key && k.has_picture(WALL) { return }
-    k.wall = key
-    if win.preview_of(path, 768, 432) is .Some(px) {
-        k.keep_picture(WALL, px.bgra, px.w, px.h)
-    } else {
-        k.keep_picture(WALL, [74, 52, 42, 255], 1, 1)
-    }
+    if path == k.wall { return }
+    k.wall = path.clone()
+    h.ask(.Wall { path })
+}
+
+/// What is seen of a desktop without a picture, and until it has been read.
+pub fn Kit.keep_plain_desktop(mut k: Kit) needs { win.Os, std.Unsafe } {
+    k.keep_picture(HAZE, [46, 34, 30, 255], 1, 1)
+    k.keep_picture(WALL, [74, 52, 42, 255], 1, 1)
+}
+
+/// The desktop picture is another one, whatever its file is called.
+pub fn Kit.forget_desktop(mut k: Kit) {
+    k.haze = ""
+    k.wall = ""
 }
 
 /// The numbers of the logo: whole, small enough to stand beside a word, and its three panes; each
@@ -199,18 +203,3 @@ pub const LOGO_LIT: u64 = 0x4C4F_4752
 pub const LOGO_RIGHT: u64 = 0x4C4F_4753
 pub const HALO: u64 = 0x4C4F_4754
 
-/// Unpacks the logo the first time it is going to be seen.
-pub fn Kit.read_logo(mut k: Kit) needs { win.Os, std.Unsafe } {
-    if k.has_picture(LOGO) { return }
-    k.keep_packed(LOGO_LEFT, app.logo.LEFT)
-    k.keep_packed(LOGO_LIT, app.logo.LIT)
-    k.keep_packed(LOGO_RIGHT, app.logo.RIGHT)
-    k.keep_packed(LOGO, app.logo.WHOLE)
-    k.keep_packed(LOGO_SMALL, app.logo.SMALL)
-    k.keep_picture(HALO, glass.halo(160, 0xFFB45A), 160, 160)
-}
-
-fn Kit.keep_packed(mut k: Kit, id: u64, packed: [u8]) needs { win.Os, std.Unsafe } {
-    let read: Option<image.Image> = try image.decode(packed, image.Caps.default())
-    if move read is .Some(p) { k.keep_picture(id, glass.premultiplied(p.pixels), p.w, p.h) }
-}

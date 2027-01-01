@@ -320,7 +320,10 @@ fn Surface.update<M>(mut s: Surface<M>, mut k: Kit, i: u64, at: u64, x: f32, y: 
         }
     }
     if look != n.look || ow != w || oh != h { s.restyle(mut k, mut n, look, w, h, spring, now) }
+    let drawn = n.drawn
     draw_leaf(mut k, mut n, s.view.nodes[i].kind, w, h, s.scale)
+    // A picture that has taken its time comes in, instead of being suddenly there.
+    if s.view.nodes[i].kind is .Picture { .. } && n.drawn != drawn { come(k, mut n, 0.0, look.fade, now, 0.0) }
     s.shown[at] = n
 }
 
@@ -599,10 +602,10 @@ fn draw_leaf(mut k: Kit, mut n: Shown, kind: glass.Kind, w: f32, h: f32, scale: 
                 recolor(k, mut n, color)
             }
         }
-        .Picture { id, .. } => if n.drawn != id || n.drawn == 0 {
+        .Picture { id, .. } => {
             let brush = k.picture(id)
-            if brush != 0 {
-                n.drawn = id
+            if brush != n.drawn && brush != 0 {
+                n.drawn = brush
                 n.layer.paint_with(brush)
             }
         }

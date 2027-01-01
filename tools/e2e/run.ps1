@@ -126,6 +126,17 @@ Loom focus-first; $first = Front; Loom focus-right; $second = Front; Loom focus-
 [void][E2E.W]::SetCursorPos([int]([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / 2), 20); Start-Sleep -Milliseconds 300
 $down = Fingers 0x800 -12; $up = Fingers 0x800 12; $right = Fingers 0x1000 12; $left = Fingers 0x1000 -12
 Check 'two fingers over the islands go one window at a time' ("$down $up $right $left" -eq "$second $first $second $first") "$down $up $right $left"
+Loom search; $other = Start-Process notepad -PassThru; Start-Sleep -Seconds 3
+Check 'another program taking the keyboard folds the search' (-not (Open) -and (Front) -ne 'loomwm search') "$(Open) $(Front)"; if (Open) { Loom search }
+Stop-Process -Id $other.Id -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1
+$mid = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
+Click 30 26; Start-Sleep -Milliseconds 900; [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 900
+# One move of the pointer, as a touch screen gives: the click still acts on what is under it.
+Click ($mid - 78) 26; Start-Sleep -Milliseconds 900
+Check 'one click on the clock opens its panel, coming from the mark' ([bool]((& "$Bin\loomc.exe" state) -match '^open clock')) (& "$Bin\loomc.exe" state | Select-String '^open'); if (Open) { Loom clock }
+Loom pause; Click ($mid - 78) 26; Start-Sleep -Milliseconds 900; Click ($mid - 101) 486; Start-Sleep -Milliseconds 1200
+Check 'paused, the button of the settings under the clock still opens them' ([bool]((& "$Bin\loomc.exe" state) -match '^open settings.*paused')) (& "$Bin\loomc.exe" state | Select-String '^open')
+if (Open) { Loom settings }; Loom pause; Start-Sleep -Seconds 1
 
 'anything in any order'
 $all = & "$Bin\loomc.exe" list | ForEach-Object { ($_ -split ' ')[0] } | Where-Object { $_ -notin 'quit', 'close', 'pause', 'reload', 'welcome' }

@@ -3,7 +3,7 @@ namespace glass
 
 @derive(Copy, Eq, Show)
 pub enum Glyph {
-    Mark, Search, Gear, Close, Check, Plus, Minus, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, ArrowRight, ArrowUp, ArrowDown
+    Mark, Search, Gear, Close, Check, Plus, Minus, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, ArrowToStart, ArrowToEnd
     Strip, Mosaic, Float, Pocket, Overview, Fullscreen, Keyboard, Mouse, Sun, Moon, Spark, Monitor, Window, Power, Pause, Play
     Battery, Bolt, Volume, Mute, Wifi, Cpu, Memory, Info, Undo, Trash, Folder, Link, Star, Command, Clock
 }
@@ -15,8 +15,8 @@ pub fn Glyph.index(g: Glyph) -> u64 {
     0
 }
 
-const EVERY: [Glyph; 45] = [
-    .Mark, .Search, .Gear, .Close, .Check, .Plus, .Minus, .ChevronLeft, .ChevronRight, .ChevronDown, .ArrowLeft, .ArrowRight, .ArrowUp, .ArrowDown
+const EVERY: [Glyph; 47] = [
+    .Mark, .Search, .Gear, .Close, .Check, .Plus, .Minus, .ChevronLeft, .ChevronRight, .ChevronDown, .ArrowLeft, .ArrowRight, .ArrowUp, .ArrowDown, .ArrowToStart, .ArrowToEnd
     .Strip, .Mosaic, .Float, .Pocket, .Overview, .Fullscreen, .Keyboard, .Mouse, .Sun, .Moon, .Spark, .Monitor, .Window, .Power, .Pause, .Play
     .Battery, .Bolt, .Volume, .Mute, .Wifi, .Cpu, .Memory, .Info, .Undo, .Trash, .Folder, .Link, .Star, .Command, .Clock
 ]
@@ -45,6 +45,8 @@ pub fn Glyph.path(g: Glyph) -> str {
         .ArrowRight => "M5 12h14 M13.5 6.5l5.5 5.5-5.5 5.5"
         .ArrowUp => "M12 19v-14 M6.5 10.5l5.5-5.5 5.5 5.5"
         .ArrowDown => "M12 5v14 M6.5 13.5l5.5 5.5 5.5-5.5"
+        .ArrowToStart => "M5 5.5v13 M19.5 12h-11 M13.5 7l-5 5 5 5"
+        .ArrowToEnd => "M19 5.5v13 M4.5 12h11 M10.5 7l5 5-5 5"
         .Strip => "M3.5 7.5v9 M7.5 6h4.5v12h-4.5z M15 6h4.5v12h-4.5z"
         .Mosaic => "M4.5 5h7v14h-7z M14.5 5h5v5.5h-5z M14.5 13.5h5v5.5h-5z"
         .Float => "M4.5 8.5h10.5v10.5h-10.5z M9 8.5v-3.5h10.5v10.5h-4.5"

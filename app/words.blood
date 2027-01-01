@@ -3,8 +3,10 @@ namespace app
 
 pub fn glyph_of(c: loom.Command) -> glass.Glyph {
     match c {
-        .Focus(.Left) | .Carry(.Left) | .FocusFirst => .ArrowLeft
-        .Focus(.Right) | .Carry(.Right) | .FocusLast => .ArrowRight
+        .Focus(.Left) | .Carry(.Left) => .ArrowLeft
+        .Focus(.Right) | .Carry(.Right) => .ArrowRight
+        .FocusFirst => .ArrowToStart
+        .FocusLast => .ArrowToEnd
         .Focus(.Up) | .Carry(.Up) | .SpacePrevious => .ArrowUp
         .Focus(.Down) | .Carry(.Down) | .SpaceNext => .ArrowDown
         .Space(_) | .SendTo(_) | .Overview => .Overview
@@ -23,4 +25,9 @@ pub fn glyph_of(c: loom.Command) -> glass.Glyph {
         .Pause => .Pause
         .Quit => .Power
     }
+}
+
+test "the first and the last window have glyphs of their own, not those of left and right" {
+    assert glyph_of(.FocusFirst) != glyph_of(.Focus(.Left)) && glyph_of(.FocusLast) != glyph_of(.Focus(.Right))
+    assert glyph_of(.FocusFirst) != glyph_of(.FocusLast)
 }

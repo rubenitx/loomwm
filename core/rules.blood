@@ -22,10 +22,10 @@ pub struct Verdict {
     pub share: Option<f64>
 }
 
-const LAUNCHERS: [str; 13] = [
+const LAUNCHERS: [str; 15] = [
     "raycast.exe", "powertoys.powerlauncher.exe", "microsoft.cmdpal.ui.exe", "flow.launcher.exe"
     "everythingtoolbar.exe", "everythingtoolbar.launcher.exe", "listary.exe", "ueli.exe", "wox.exe"
-    "powertoys.run.exe", "powertoys.cmdpal.exe", "keypirinha.exe", "searchhost.exe"
+    "powertoys.run.exe", "powertoys.cmdpal.exe", "keypirinha.exe", "searchhost.exe", "switcheroo.exe", "fluentsearch.exe"
 ]
 
 fn matches(want: Option<str>, have: str) -> bool {
@@ -33,8 +33,9 @@ fn matches(want: Option<str>, have: str) -> bool {
     std.text.ascii_lower_str(have).contains(std.text.ascii_lower_str(w))
 }
 
-/// The class of every dialog of Windows.
+/// The classes of every dialog of Windows and of Java. Most belong to a window; these are for the rest.
 const DIALOG: str = "#32770"
+const JAVA_DIALOG: str = "SunAwtDialog"
 
 /// Whether the rules now say something else about a window than they did.
 pub fn verdict_changed(old: Vec<Rule>, new: Vec<Rule>, app: str, title: str, class: str) -> bool {
@@ -60,7 +61,7 @@ pub fn judge(rules: [Rule], app: str, title: str, class: str) -> Verdict {
     for name in LAUNCHERS {
         if exe == name { launcher = true }
     }
-    Verdict { floating: floating ?? (class == DIALOG), ignore: ignore ?? launcher, space, share }
+    Verdict { floating: floating ?? (class == DIALOG || class == JAVA_DIALOG), ignore: ignore ?? launcher, space, share }
 }
 
 test "a change of rules touches only the windows it says something else about" {
@@ -69,4 +70,9 @@ test "a change of rules touches only the windows it says something else about" {
     assert verdict_changed(old, new, "Code.exe", "main.rs", "Chrome_WidgetWin_1")
     assert !verdict_changed(old, new, "calc.exe", "Calculator", "Frame") && !verdict_changed(old, new, "notepad.exe", "notes", "Notepad")
     assert verdict_changed(old, [], "calc.exe", "Calculator", "Frame")
+}
+
+test "a dialog of Java floats like one of Windows, and its frames do not" {
+    assert judge([], "javaw.exe", "Find", "SunAwtDialog").floating
+    assert !judge([], "javaw.exe", "Main", "SunAwtFrame").floating
 }

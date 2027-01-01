@@ -142,6 +142,8 @@ fn many_keys(mut v: glass.View<Tap>, keys: Vec<str>, t: glass.Theme) {
 fn Running.remind(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     // The welcome may be on its way.
     if r.paused || r.reminding.is_some() || r.is_open() || r.desk.far || r.desk.waiting { return }
+    // Let go of while this was on its way: nobody would take the reminder off again.
+    if mods_held() != r.desk.settings.mod_key { return }
     let .Some(monitor) = r.desk.world.focused_monitor() else { return }
     for s in r.strands { if s.monitor == monitor && s.aside() { return } }
     let what = reminder_of(r.desk.settings, r.taken, r.lang, Signs.read())

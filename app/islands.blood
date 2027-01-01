@@ -82,8 +82,9 @@ pub enum Tap {
     /// A slider between two whole numbers, and where it has been taken.
     Slide { what: Slider, lo: i32, hi: i32 }
     Slid { what: Slider, to: i32 }
-    /// The wheel turned over an island, by its place in [[ISLANDS]].
-    Wheel { island: u64, up: bool }
+    /// The wheel, or two fingers on a touchpad, over an island, by its place in [[ISLANDS]]: how much, 120
+    /// for each notch, away from you or, when it goes across, to the right.
+    Wheel { island: u64, turned: i32, across: bool }
     /// The calendar goes this many months on.
     Month(i32)
     Mute
@@ -264,7 +265,8 @@ fn loudness(mut v: glass.View<Tap>, b: Bar, level: f32, muted: bool) {
 fn in_hand(mut v: glass.View<Tap>, b: Bar, room: f32) {
     let t = b.theme
     if b.panel.is_some() { return }
-    v.row("hand", glass.Frame { h: .Fixed(ISLAND_H), pad: glass.Edges { left: 5.0, right: 15.0, ..glass.Edges {} }, gap: 7.0, align: .Center, max_w: room }, island(t)) { v =>
+    v.row("hand", glass.Frame { h: .Fixed(ISLAND_H), pad: glass.Edges { left: 5.0, right: 15.0, ..glass.Edges {} }, gap: 7.0, align: .Center, max_w: room }, glass.Look { clip: true, ..island(t) }) { v =>
+        // While it grows or shrinks to a new title, the letters end where it does.
         v.enters(.Rise(-30.0), 0.05)
         v.stack("mark", glass.Frame { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center }, glass.Look { radius: 13.0 }) { v =>
             v.tap(.Menu)

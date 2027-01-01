@@ -48,6 +48,7 @@ function Away-And-Back($h, [switch]$Pinned) { [void][E2E.W]::ShowWindow($h, 6); 
 function Win-D { foreach ($k in @(0x5B, 0), @(0x44, 0), @(0x44, 2), @(0x5B, 2)) { [E2E.W]::keybd_event($k[0], 0, $k[1], [IntPtr]::Zero); Start-Sleep -Milliseconds 30 }; Start-Sleep -Seconds 3 }
 function Alt-Left-Free { $free = [E2E.W]::RegisterHotKey([IntPtr]::Zero, 1, 1, 0x25); [void][E2E.W]::UnregisterHotKey([IntPtr]::Zero, 1); $free }
 function Running { @(Get-Process loomwm -ErrorAction SilentlyContinue).Count }
+function Click($X, $Y) { [void][E2E.W]::SetCursorPos($X, $Y); Start-Sleep -Milliseconds 250; foreach ($f in 2, 4) { [E2E.W]::mouse_event($f, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 } }
 function Out-Of-Sight {
   foreach ($t in 1..5) { $h = Window "W$t"; if ($h -ne [IntPtr]::Zero -and -not ([System.Windows.Forms.Screen]::FromHandle($h).Bounds.IntersectsWith((Rect $h)))) { "W$t" } }
 }
@@ -64,6 +65,8 @@ $t.Add_Tick({ if (Test-Path "$PSScriptRoot\dialog.txt") { Remove-Item "$PSScript
 $t.Start()
 [System.Windows.Forms.Application]::Run()
 '@
+# The machines of GitHub may come with this dialog open, which would have a place among the windows of the test.
+Get-Process SystemPropertiesPerformance -ErrorAction SilentlyContinue | Stop-Process -Force
 $host_ = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-File', $forms -PassThru
 foreach ($t in 1..60) { if ((Window 'W5') -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 500 }
 Start-Sleep -Seconds 1
@@ -84,6 +87,12 @@ Check 'a window is taken along and back' ($moved -ne $before -and (Order) -eq $b
 Loom workspace-2; Loom workspace-1
 Check 'another workspace and back' (-not (Astray)) (Astray | Out-String)
 
+$bare = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-Command', 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.Text = \"Bare\"; $f.FormBorderStyle = \"None\"; $f.Size = New-Object System.Drawing.Size 600, 400; [System.Windows.Forms.Application]::Run($f)' -PassThru
+foreach ($t in 1..40) { if ((Window 'Bare') -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 300 }; Start-Sleep -Seconds 2; $there = (Front) -eq 'Bare' -and (State | Where-Object Title -eq 'Bare').Kind -eq 'Floating'
+Loom workspace-2; $gone = -not [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.IntersectsWith((Rect (Window 'Bare'))); Loom workspace-1
+Check 'a program that draws its own window has a place too, and goes away with its workspace' ($there -and $gone) "$there $gone $(Front)"
+Stop-Process -Id $bare.Id; Start-Sleep -Seconds 1
+
 'habits of Windows'
 $shell = New-Object -ComObject Shell.Application; $before = Order
 # Not the first: Windows brings back the window that had the keyboard its own way.
@@ -103,23 +112,48 @@ Check 'a window that comes back on top by itself is taken back' ((Order) -eq $be
 Pin $w -1; Away-And-Back $w
 Check 'one that was pinned when it left is left alone' ((On-Top $w) -and @(State).Count -eq 4) "$(Order) / on top $(On-Top $w)"
 Pin $w -2; Away-And-Back $w
-Loom focus-first; $w = Window (Front); [void][E2E.W]::ShowWindow($w, 3); Start-Sleep -Seconds 2
+# With the mouse, and on a window that has been there for a while: nobody is waiting for it to move any more.
+Loom focus-first; Start-Sleep -Seconds 5; $w = Rect (Window (Front)); Click ($w.Right - 76) ($w.Top + 15); Start-Sleep -Seconds 2
 Check 'the maximise button is full width' ((State | Where-Object Focus).W -gt ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width * 0.9) -and -not (Astray)) (State | Where-Object Focus | Out-String)
-Loom wide; $last = Front; [void][E2E.W]::PostMessageW((Window $last), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Seconds 2
+Loom wide; Loom fullscreen; $full = (State | Where-Object Focus).Kind; $w = Rect (Window (Front)); Click ($w.Right - 76) ($w.Top + 15); Start-Sleep -Seconds 2
+Check 'and in full screen it takes the window back to its column' ($full -eq 'Fullscreen' -and (State | Where-Object Focus).Kind -eq 'Tiled' -and -not (Astray)) "$full / $(State | Where-Object Focus | Out-String)"
+$last = Front; [void][E2E.W]::PostMessageW((Window $last), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Seconds 2
 Check 'when a window closes the one beside it gets the keyboard' ((Front) -match '^W\d$' -and (Front) -ne $last) (Front)
 
 'islands'
 foreach ($c in 'overview', 'search', 'settings') { Loom $c; Start-Sleep -Milliseconds 600; Shot $c; Loom $c }
 Check 'they fold again and the window has the keyboard' ((Front) -match '^W\d$' -and (Running) -eq 2) (Front)
 function Open { [E2E.W]::IsWindowVisible([E2E.W]::FindWindowW('loomwm', 'loomwm search')) }
-function Click($X, $Y) { [void][E2E.W]::SetCursorPos($X, $Y); Start-Sleep -Milliseconds 250; foreach ($f in 2, 4) { [E2E.W]::mouse_event($f, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 } }
 Loom clock; Start-Sleep -Milliseconds 600; $was = Open; Click ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 101) 486; Start-Sleep -Milliseconds 1200; Shot 'settings-from-clock'
 Check 'the button of the settings under the clock opens them' ($was -and (Open) -and (Front) -eq 'loomwm search') "$was $(Open) $(Front)"; Loom settings
 Loom search; [System.Windows.Forms.SendKeys]::SendWait('loomwm settings'); Start-Sleep -Milliseconds 600; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 1200; Shot 'settings-from-search'
 Check 'and so does looking for them' ((Open) -and (Front) -eq 'loomwm search') "$(Open) $(Front)"; if (Open) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }; Start-Sleep -Milliseconds 900
+$w = @(State | Where-Object Title -match '^W\d$' | Sort-Object X | ForEach-Object Title)
+$went = foreach ($to in $w[0], $w[-1], $w[0], $w[-1], $w[0], $w[-1]) { Loom search; [System.Windows.Forms.SendKeys]::SendWait($to); Start-Sleep -Milliseconds 400; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 900; "$to=$(Front)" }
+Check 'Enter in the search goes to the window, also when it is out of view' (-not ($went | Where-Object { $_ -notmatch '^(.+)=\1$' })) ($went -join ' ')
 function Tall { (Rect ([E2E.W]::FindWindowW('loomwm', 'loomwm'))).Height -gt 300 }
 $was = Front; [E2E.W]::keybd_event(0x12, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 1300; $shown = Tall; Shot 'reminder'; [E2E.W]::keybd_event(0x12, 0, 2, [IntPtr]::Zero); Start-Sleep -Milliseconds 1300
 Check 'holding Alt shows its shortcuts, and letting go leaves all as it was' ($shown -and -not (Tall) -and (Front) -eq $was) "$shown $(Tall) $was / $(Front)"
+# Two fingers on a touchpad: a wheel in pieces, ten for each notch here.
+function Fingers([int]$Wheel, [int]$Piece) { foreach ($i in 1..10) { [E2E.W]::mouse_event($Wheel, 0, 0, $Piece, [IntPtr]::Zero); Start-Sleep -Milliseconds 8 }; Start-Sleep -Milliseconds 900; Front }
+Loom focus-first; $first = Front; Loom focus-right; $second = Front; Loom focus-first
+[void][E2E.W]::SetCursorPos([int]([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / 2), 20); Start-Sleep -Milliseconds 300
+$down = Fingers 0x800 -12; $up = Fingers 0x800 12; $right = Fingers 0x1000 12; $left = Fingers 0x1000 -12
+Check 'two fingers over the islands go one window at a time' ("$down $up $right $left" -eq "$second $first $second $first") "$down $up $right $left"
+Loom search; $other = Start-Process notepad -PassThru; Start-Sleep -Seconds 3
+Check 'another program taking the keyboard folds the search' (-not (Open) -and (Front) -ne 'loomwm search') "$(Open) $(Front)"; if (Open) { Loom search }
+Stop-Process -Id $other.Id -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1
+$mid = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
+Loom welcome; Start-Sleep -Seconds 1; $other = Start-Process notepad -PassThru; Start-Sleep -Seconds 3; $was = "$(Front) $(Open)"; Click ([int]($mid / 2)) 60; Shot 'welcome'
+Check 'the welcome waits instead, and a click goes on with it' ($was -notmatch 'loomwm search' -and $was -match 'True' -and (Front) -eq 'loomwm search') "$was / $(Front)"
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Stop-Process -Id $other.Id -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1
+Click 30 26; Start-Sleep -Milliseconds 900; [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 900
+# One move of the pointer, as a touch screen gives: the click still acts on what is under it.
+Click ($mid - 78) 26; Start-Sleep -Milliseconds 900
+Check 'one click on the clock opens its panel, coming from the mark' ([bool]((& "$Bin\loomc.exe" state) -match '^open clock')) (& "$Bin\loomc.exe" state | Select-String '^open'); if (Open) { Loom clock }
+Loom pause; Click ($mid - 78) 26; Start-Sleep -Milliseconds 900; Click ($mid - 101) 486; Start-Sleep -Milliseconds 1200
+Check 'paused, the button of the settings under the clock still opens them' ([bool]((& "$Bin\loomc.exe" state) -match '^open settings.*paused')) (& "$Bin\loomc.exe" state | Select-String '^open')
+if (Open) { Loom settings }; Loom pause; Start-Sleep -Seconds 1
 
 'anything in any order'
 $all = & "$Bin\loomc.exe" list | ForEach-Object { ($_ -split ' ')[0] } | Where-Object { $_ -notin 'quit', 'close', 'pause', 'reload', 'welcome' }

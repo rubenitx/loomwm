@@ -67,10 +67,26 @@ pub fn frame_of(hwnd: u64) -> RectL needs { User, Dwm } {
 pub fn trim_of(hwnd: u64) -> Trim needs { User, Dwm } {
     let outer = RectL {}
     if User.get_window_rect(hwnd, mut outer) == 0 { return Trim {} }
-    let seen = frame_of(hwnd)
+    borders(outer, frame_of(hwnd), User.is_zoomed(hwnd) != 0)
+}
+
+/// What a window of `outer` has around what is `seen` of it.
+fn borders(outer: RectL, seen: RectL, zoomed: bool) -> Trim {
     let t = Trim { left: seen.left - outer.left, top: seen.top - outer.top, right: outer.right - seen.right, bottom: outer.bottom - seen.bottom }
     // A window in the middle of an animation answers nonsense; no real border is this wide.
-    if t.left < 0 || t.top < 0 || t.right < 0 || t.bottom < 0 || t.left > 40 || t.right > 40 || t.bottom > 40 { Trim {} } else { t }
+    if t.left < 0 || t.top < 0 || t.right < 0 || t.bottom < 0 || t.left > 40 || t.right > 40 || t.bottom > 40 { return Trim {} }
+    if !zoomed { return t }
+    // Maximised, its edges are out of the monitor, the top one too, and the line around it with them.
+    let inner: fn(i32) -> i32 = { n => std.num.max(n - 1, 0) }
+    Trim { left: inner(t.left), top: 0, right: inner(t.right), bottom: inner(t.bottom) }
+}
+
+test "a maximised window is measured by the borders it has as a normal one" {
+    let on_screen = RectL { left: 0, top: 0, right: 1920, bottom: 1080 }
+    assert borders(RectL { left: -8, top: -8, right: 1928, bottom: 1088 }, on_screen, true) == Trim { left: 7, top: 0, right: 7, bottom: 7 }
+    // One without borders has none either way.
+    assert borders(on_screen, on_screen, true) == Trim {} && borders(on_screen, on_screen, false) == Trim {}
+    assert borders(RectL { left: 93, top: 100, right: 707, bottom: 507 }, RectL { left: 100, top: 100, right: 700, bottom: 500 }, false) == Trim { left: 7, top: 0, right: 7, bottom: 7 }
 }
 
 /// Hidden by the system (another virtual desktop, a suspended Store app) though it says visible.
@@ -85,7 +101,20 @@ const WS_THICKFRAME: i64 = 0x0004_0000
 const WS_CHILD: i64 = 0x4000_0000
 const EX_APPWINDOW: i64 = 0x0004_0000
 
-/// Whether a window is one of those you would find in the taskbar, and could be resized.
+/// Whether it has a title bar, or borders to stretch it by. Programs without them draw the whole window
+/// themselves, or have not finished opening.
+pub fn is_framed(hwnd: u64) -> bool needs { User } {
+    let style = User.get_window_long(hwnd, GWL_STYLE)
+    (style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME) != 0
+}
+
+/// Whether there is something of it to be seen: some are visible for Windows and have no size.
+fn has_body(hwnd: u64, w: i32, h: i32) -> bool needs { User } {
+    let r = RectL {}
+    User.is_window_visible(hwnd) != 0 && User.get_window_rect(hwnd, mut r) != 0 && r.right - r.left >= w && r.bottom - r.top >= h
+}
+
+/// Whether a window is one of those you would find in the taskbar.
 pub fn is_app_window(hwnd: u64) -> bool needs { User, Dwm } {
     if User.is_window_visible(hwnd) == 0 || is_cloaked(hwnd) { return false }
     let style = User.get_window_long(hwnd, GWL_STYLE)
@@ -97,9 +126,16 @@ pub fn is_app_window(hwnd: u64) -> bool needs { User, Dwm } {
     // 4: GW_OWNER. Dialogs belong to their window and move with it; some old programs hang their main
     // window from one nobody sees.
     let owner = User.get_window(hwnd, 4)
-    if owner != 0 && ((ex & EX_APPWINDOW) == 0 || User.is_window_visible(owner) != 0) { return false }
-    if (style & WS_CAPTION) != WS_CAPTION && (style & WS_THICKFRAME) == 0 { return false }
+    if owner != 0 && has_body(owner, 2, 2) { return false }
+    // Without a frame, a speck or something the mouse goes through is not a window anybody works in.
+    if !is_framed(hwnd) && ((ex & EX_TRANSPARENT.to_i64()) != 0 || !has_body(hwnd, 160, 90)) { return false }
     !title_of(hwnd).is_empty()
+}
+
+/// Whether its program keeps it out of the taskbar, hung from a window that is hidden: a note, a panel.
+pub fn is_aside(hwnd: u64) -> bool needs { User } {
+    let owner = User.get_window(hwnd, 4)
+    owner != 0 && User.is_window_visible(owner) == 0 && (User.get_window_long(hwnd, GWL_EXSTYLE) & EX_APPWINDOW) == 0
 }
 
 /// Whether it stops painting when no screen shows it: browsers, and programs made with one.
@@ -109,8 +145,18 @@ pub fn sleeps_unseen(hwnd: u64) -> bool needs { User } {
 }
 const CHROMIUM: str = "Chrome_WidgetWin_1"
 
+/// Whether it has a title bar now: a program in full screen takes its own away.
+pub fn is_captioned(hwnd: u64) -> bool needs { User } { (User.get_window_long(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION }
+
 pub fn is_resizable(hwnd: u64) -> bool needs { User } {
     (User.get_window_long(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0
+}
+
+/// Whether its program is listening now, or is busy at something.
+pub fn answers(hwnd: u64) -> bool needs { User } {
+    let result: u64 = 0
+    // WM_NULL, and the flags of [[least_size_of]].
+    User.is_hung(hwnd) == 0 && User.ask(hwnd, 0, 0, 0, 3, 20, mut result) != 0
 }
 
 /// The smallest its program lets a window be, as it is seen. Zeros when it does not say, or does
@@ -119,8 +165,9 @@ pub fn least_size_of(hwnd: u64, t: Trim) -> Point needs { User } {
     if User.is_hung(hwnd) != 0 { return Point {} }
     let limits = Limits {}
     let result: u64 = 0
-    // 0x24: WM_GETMINMAXINFO; 2: SMTO_ABORTIFHUNG.
-    if User.ask_limits(hwnd, 0x24, 0, mut limits, 2, 60, mut result) == 0 { return Point {} }
+    // 0x24: WM_GETMINMAXINFO; 3: SMTO_ABORTIFHUNG | SMTO_BLOCK. Without the second one, the time starts again
+    // with every message that is answered meanwhile, and a frozen program held us for five seconds.
+    if User.ask_limits(hwnd, 0x24, 0, mut limits, 3, 60, mut result) == 0 { return Point {} }
     Point { x: std.num.max(limits.least.x - t.left - t.right, 0), y: std.num.max(limits.least.y - t.top - t.bottom, 0) }
 }
 
@@ -148,13 +195,22 @@ pub fn can_move(hwnd: u64) -> bool needs { User } {
     User.set_window_pos(hwnd, 0, 0, 0, 0, 0, nothing) != 0
 }
 
+/// Gives a window the keyboard. Windows only lets the program that got the last input do it, so one that
+/// moves nothing goes first. A key for somebody else may come in between, and then it is asked again.
+pub fn hand_keyboard(hwnd: u64) needs { User } {
+    for _ in 0..4u64 {
+        let _ = User.send_input(1, [Input { kind: 0 }], 40)
+        if User.set_foreground(hwnd) != 0 { return }
+    }
+}
+
 /// The window a dialog, a menu or a tooltip hangs from, at the top of the chain; itself when it is
-/// nobody's. (`GA_ROOTOWNER` stops at owned windows that are not pop-ups.)
+/// nobody's, or of one that nobody sees. (`GA_ROOTOWNER` stops at owned windows that are not pop-ups.)
 pub fn root_owner(hwnd: u64) -> u64 needs { User } {
     let at = hwnd
     for _ in 0..16u64 {
         let owner = User.get_window(at, 4)
-        if owner == 0 { return at }
+        if owner == 0 || !has_body(owner, 2, 2) { return at }
         at = owner
     }
     at
@@ -169,6 +225,11 @@ pub fn process_of(hwnd: u64) -> u32 needs { User } {
 /// Whether a window is there to be used: not gone, hidden, minimised or on another virtual desktop.
 pub fn is_there(hwnd: u64) -> bool needs { User, Dwm } {
     User.is_window(hwnd) != 0 && User.is_window_visible(hwnd) != 0 && User.is_iconic(hwnd) == 0 && !is_cloaked(hwnd)
+}
+
+/// Puts a window right under another one, in its own time and without touching the keyboard.
+pub fn put_under(hwnd: u64, over: u64) needs { User } {
+    let _ = User.set_window_pos(hwnd, over.to_i64(), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS)
 }
 
 /// Every top-level window, front to back.

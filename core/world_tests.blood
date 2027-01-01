@@ -612,6 +612,26 @@ test "E13 an edge drag resizes and the neighbours follow" {
     assert seat(w, 1).rect.w == 1200 && seat(w, 2).rect.x == m.x + 1212
 }
 
+test "a strip halfway along keeps its columns at the edges when the scale or the gap changes" {
+    // Six halves, the third and the fourth in sight, with the keyboard on either of them.
+    for hand in [3u64, 4] {
+        let w = with(6)
+        for _ in 0..3u64 { let _ = w.run(.Focus(.Left)) }
+        if hand == 4 { let _ = w.run(.Focus(.Right)) }
+        let put = (seat(w, 3).rect, seat(w, 4).rect)
+        assert focus(w) == hand && put.0.x == 12 && put.1.right() == 1908
+        // Two halves of an odd number of pixels are one too many.
+        w.set_monitors([loom.Monitor { scale: 1.25, ..a() }])
+        assert (seat(w, 3).rect.x - 15).abs() <= 1 && (seat(w, 4).rect.right() - 1905).abs() <= 1
+        w.set_monitors([a()])
+        assert (seat(w, 3).rect, seat(w, 4).rect) == put
+        w.configure(loom.Layout { gap: 30 })
+        assert seat(w, 3).rect.x == 30 && seat(w, 4).rect.right() == 1890
+        w.configure(loom.Layout { gap: 0 })
+        assert seat(w, 3).rect.x == 0 && seat(w, 4).rect.right() == 1920
+    }
+}
+
 test "E1 the gap follows the monitor scale" {
     let w = loom.World.new(loom.Layout {})
     w.set_monitors([loom.Monitor { scale: 1.5, ..a() }])

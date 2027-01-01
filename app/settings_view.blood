@@ -624,14 +624,16 @@ fn programs_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
     v.column("words", glass.Frame { at: .Some((SIDE, 92.0)), w: .Fixed(p.w - SIDE * 2.0), gap: 4.0 }, glass.Look {}) { v =>
         v.text(l.say("Cada programa a su manera", "Each program its own way"), glass.Face { size: 24.0, weight: 640 }, t.ink)
-        v.text(l.say("En la tira se ordena con los demás. Si flota, queda por encima y lo mueves tú. Aparte, loomwm no lo toca.", "On the strip it lines up with the rest. Floating, it stays above and you move it. Left alone, loomwm never touches it."), glass.Face { size: 14.0, weight: 460, wrap: true }, t.ink2)
+        v.text(l.say("En la tira se ordena con los demás. Si flota, queda por encima y lo mueves tú. Aparte, loomwm no lo toca: se ve en todos los escritorios, detrás de los demás.", "On the strip it lines up with the rest. Floating, it stays above and you move it. Left alone, loomwm never touches it: it is in every workspace, behind the rest."), glass.Face { size: 14.0, weight: 460, wrap: true }, t.ink2)
     }
     v.column("list", glass.Frame { at: .Some((SIDE, 176.0)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - 188.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
         for i in 0..p.programs.len() {
             let x = p.programs[i]
             v.item(glass.name_key(x.app), .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(PROGRAM_H), gap: 14.0, align: .Center }, glass.Look {}) { v =>
                 v.enters(.Rise(10.0), 0.02 * std.num.min(i, 10).to_f32())
-                if x.icon != 0 { v.picture(x.icon, 30.0, glass.Look {}) } else { v.glyph(.Window, 24.0, t.ink2) }
+                v.row("sign", glass.Frame { w: .Fixed(30.0), align: .Center, justify: .Center }, glass.Look {}) { v =>
+                    if x.icon != 0 { v.picture(x.icon, 30.0, glass.Look {}) } else { v.glyph(.Window, 24.0, t.ink2) }
+                }
                 v.column("words", glass.Frame { w: .Fill(1.0), gap: 1.0 }, glass.Look {}) { v =>
                     v.text(x.name, TITLE, t.ink)
                     v.text(x.app, glass.Face { size: 12.5, weight: 460 }, t.ink3)

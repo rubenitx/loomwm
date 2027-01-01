@@ -1,6 +1,7 @@
 /// What can take long: what the shell of Windows is asked for (icons, the Start menu, the desktop
-/// picture), our own pictures, which come packed, and the disk. It is done on a thread of its own, so
-/// that the islands never wait for it.
+/// picture), our own pictures, which come packed, and the disk. It is done on threads of their own, one for
+/// what is read and another for what is written, so that the islands never wait for it, nor does what you have
+/// changed wait for the icon of a program on a network that is not there. Our own pictures go with the second one.
 namespace app
 
 /// `key` is the number its picture is kept under.
@@ -11,8 +12,12 @@ pub enum Ask {
     Wall { path: str }
     Logo
     StartMenu
+    /// Every letter in every weight, so that the first panel you open does not wait for the disk to read them.
+    Letters(win.Painter)
     /// The desk file, as [[Store.write]] leaves it.
     Keep { path: str, text: str }
+    /// The settings file, the same way.
+    Save { path: str, text: str }
 }
 
 pub enum Answer {
@@ -21,6 +26,8 @@ pub enum Answer {
     StartMenu(Vec<win.StartItem>)
     /// The desk file could not be written.
     NotKept
+    /// The settings file has had its turn, and whether it is written.
+    Saved(bool)
 }
 
 /// Posted to the window given to [[Helper.start]] with each answer, which [[answer_in]] takes out of it.
@@ -53,9 +60,17 @@ pub fn Helper.stop(h: Helper) needs { win.User, win.Kernel, win.Hook } {
     let _ = win.Kernel.close(h.thread)
 }
 
-pub fn Helper.ask(h: Helper, move a: Ask) needs { win.User } {
+/// The same without waiting: nothing it may be at is missed.
+pub fn Helper.leave(h: Helper) needs { win.User } { let _ = win.User.post_thread_message(h.tid, win.WM_QUIT, 0, 0) }
+
+pub fn Helper.ask(h: Helper, move a: Ask) needs { win.User } { let _ = h.takes(move a) }
+
+/// The same, and says whether it will do it.
+pub fn Helper.takes(h: Helper, move a: Ask) -> bool needs { win.User } {
     let boxed = std.hot.box_new_shared(move a)
-    if win.User.post_thread_message(h.tid, WM_ASK, boxed, 0) == 0 { let _ = std.hot.try_box_drop<Ask>(boxed) }
+    let sent = win.User.post_thread_message(h.tid, WM_ASK, boxed, 0) != 0
+    if !sent { let _ = std.hot.try_box_drop<Ask>(boxed) }
+    sent
 }
 
 /// The answer a [[WM_ANSWER]] brings in its `wparam`.
@@ -63,11 +78,11 @@ pub fn answer_in(wparam: u64) -> Option<Answer> { std.hot.try_box_into_inner<Ans
 
 @c_fn("loom_helper_thread")
 fn helper_thread(window: u64) -> u32 {
-    provide { std.Unsafe, std.sys.SystemFs, win.User, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch } { serve(window) }
+    provide { std.Unsafe, std.sys.SystemFs, win.User, win.Kernel, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch } { serve(window) }
     0
 }
 
-fn serve(window: u64) needs { std.sys.Fs, win.User, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
+fn serve(window: u64) needs { std.sys.Fs, win.User, win.Kernel, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
     let m = win.Msg {}
     let _ = win.User.peek_message(mut m, 0, 0, 0, 0)
     // The shell only works for threads that have said how they use COM.
@@ -85,7 +100,9 @@ fn serve(window: u64) needs { std.sys.Fs, win.User, win.Rt, win.Shell, win.Gdi, 
     }
 }
 
-fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
+const LETTERS: str = "AÁBCDEÉFGHIÍJKLMNÑOÓPQRSTUÚVWXYZaábcdeéfghiíjklmnñoópqrstuúüvwxyz0123456789⅓½⅔ .,:;·…-–/%«»“”¿?()[]"
+
+fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Kernel, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
     match ask {
         .Icon { key, path } => [.Picture { key, px: win.icon_of(path, 48) }]
         .Haze { path } => {
@@ -95,11 +112,41 @@ fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Shell, win.Gdi, win.Com
         .Wall { path } => [.Picture { key: WALL, px: win.preview_of(path, 768, 432) }]
         .Logo => logo_pictures()
         .StartMenu => [.StartMenu(win.start_items())]
-        .Keep { path, text } => {
-            let file = Store { path: path.clone(), text: text.clone() }
-            if file.write() { [] } else { [.NotKept] }
+        .Letters(p) => {
+            for weight in [460u32, 480, 500, 520, 540, 550, 560, 600, 620, 640, 650, 660] { let _ = p.measure(LETTERS, win.Type { size: 13.0, weight }) }
+            []
         }
+        .Keep { path, text } => if insist(path, text) { [] } else { [.NotKept] }
+        .Save { path, text } => [.Saved(insist(path, text))]
     }
+}
+
+/// An antivirus or a backup may have the file open for an instant, and then Windows does not let it be
+/// replaced. For half a second it is tried again, unless somebody writes it meanwhile: theirs is newer.
+fn insist(path: str, text: str) -> bool needs { std.sys.Fs, win.Kernel } {
+    let was: Option<str> = try std.sys.Fs.read_text(path)
+    for _ in 0..10u64 {
+        if put_down(path, text) { return true }
+        win.Kernel.sleep(50)
+        let now: Option<str> = try std.sys.Fs.read_text(path)
+        if is_rewritten(was, now) { return false }
+        if now.is_some() { was = move now }
+    }
+    put_down(path, text)
+}
+
+/// Whether somebody has written a file between two looks. One that could not be read says nothing: who has it
+/// open may not let it be read either.
+fn is_rewritten(was: Option<str>, now: Option<str>) -> bool { was is .Some(a) && now is .Some(b) && a != b }
+
+test "a file that could not be read for a moment has not been written by anybody" {
+    assert !is_rewritten(.None, .Some("a")) && !is_rewritten(.Some("a"), .None) && !is_rewritten(.None, .None) && !is_rewritten(.Some("a"), .Some("a"))
+    assert is_rewritten(.Some("a"), .Some("b"))
+}
+
+fn put_down(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let file = Store { path: path.clone(), text: text.clone() }
+    file.write()
 }
 
 /// The logo and its pieces, the small one of the settings first.

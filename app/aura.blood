@@ -34,8 +34,7 @@ pub fn Aura.mark(mut a: Aura, mut k: Kit, id: u64, light: u32, at: loom.Rect, sc
     let goal: u64 = if how is .Off { 0 } else { id }
     if goal != a.on || light != a.light {
         if a.on != 0 && a.on != goal { edge(a.on, USUAL) }
-        // COLORREF: blue above, red below.
-        if goal != 0 { edge(goal, ((light & 0xFF) << 16) | (light & 0xFF00) | ((light >> 16) & 0xFF)) }
+        if goal != 0 { edge(goal, colour_of(light)) }
     }
     let spills = how is .Aura && goal != 0
     if spills && (goal != a.on || at != a.at || light != a.light || !a.lit) {
@@ -46,9 +45,7 @@ pub fn Aura.mark(mut a: Aura, mut k: Kit, id: u64, light: u32, at: loom.Rect, sc
         a.ui.resize(w, h)
         wash(k, a.ui, light, art.nine)
         a.ui.fade_to(0.0)
-        // Just under its window, so only what spills is seen.
-        let _ = win.User.set_window_pos(a.hwnd, goal.to_i64(), at.x - out, at.y - out, at.w + out * 2, at.h + out * 2, win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER)
-        win.show(a.hwnd)
+        let _ = win.User.set_window_pos(a.hwnd, 0, at.x - out, at.y - out, at.w + out * 2, at.h + out * 2, win.SWP_NOACTIVATE | win.SWP_NOZORDER | win.SWP_NOOWNERZORDER)
         win.play(a.ui.object, k.c.names.opacity, k.c.scalar([win.Cue { at: 1.0, x: 0.9, y: 0.0 }], 0.28))
         k.flush()
     } else if !spills && a.lit {
@@ -59,6 +56,29 @@ pub fn Aura.mark(mut a: Aura, mut k: Kit, id: u64, light: u32, at: loom.Rect, sc
     a.on = goal
     a.light = light
 }
+
+/// Shows the glow just under its window, so that only what spills is seen. `sinking` is which windows are about
+/// to go right under which.
+pub fn Aura.follow(a: Aura, sinking: Vec<(u64, u64)>) needs { win.User } {
+    if !a.lit { return }
+    let flags = win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER | win.SWP_SHOWWINDOW
+    let _ = win.User.set_window_pos(a.hwnd, above_glow(a.on, sinking).to_i64(), 0, 0, 0, 0, flags)
+}
+
+/// What the glow of a window goes right under: that window, or the one it is about to go under, and then it gets
+/// in between.
+fn above_glow(on: u64, sinking: Vec<(u64, u64)>) -> u64 {
+    for (id, under) in sinking { if id == on { return under } }
+    on
+}
+
+test "the glow of a window that is about to go under another one waits for it there" {
+    assert above_glow(1, [(3, 7), (1, 7)]) == 7 && above_glow(1, [(3, 7)]) == 1 && above_glow(1, []) == 1
+}
+
+/// Puts the light on the edge again. Programs made with Electron put an edge of their own each time they
+/// are given the keyboard, and it takes the place of ours.
+pub fn Aura.insist(a: Aura) needs { win.Dwm } { if a.on != 0 { edge(a.on, colour_of(a.light)) } }
 
 /// Takes the glow away while its window is on the move.
 pub fn Aura.dim(mut a: Aura) needs { win.Os } {
@@ -73,6 +93,13 @@ pub fn Aura.close(mut a: Aura) needs { win.Os, std.Unsafe } {
     a.ui.free()
     a.root.free()
     let _ = win.User.destroy_window(a.hwnd)
+}
+
+/// `COLORREF`: blue above, red below.
+fn colour_of(light: u32) -> u32 { ((light & 0xFF) << 16) | (light & 0xFF00) | ((light >> 16) & 0xFF) }
+
+test "a light is told to Windows with its red and blue the other way round" {
+    assert colour_of(0xFF88_FF6F) == 0x006F_FF88
 }
 
 fn edge(hwnd: u64, color: u32) needs { win.Dwm } { let _ = win.Dwm.set_attribute(hwnd, EDGE_COLOR, win.Word { value: color }, 4) }

@@ -22,6 +22,14 @@ enum Later {
     Unveil
     /// Looks whether every window is where it was put.
     LookOver
+    /// The same once more, when what has just been asked for is done.
+    LookAgain
+    /// Nobody had the keyboard a moment ago.
+    Nobody
+    /// Listens again to the program in hand, and sees what it has done meanwhile.
+    Heed
+    /// The window that has just got the keyboard has had time to put its own edge: now ours.
+    Edge
     /// The title of the window in hand has changed again a moment ago.
     Retitle
     /// An island has folded: over a program in full screen the islands go away again.
@@ -30,6 +38,8 @@ enum Later {
     Remember
     /// The panel under the clock looks again at what it shows.
     Pulse
+    /// Asks Windows what plays sound.
+    Listen
     /// The model shows what a shortcut does.
     Try(loom.Command)
 }
@@ -59,7 +69,7 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
     for what in due {
         match what {
             .Commit => {
-                if !r.store.write() { r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now) }
+                r.save_settings(now)
                 let (s, _) = loom.Settings.load(r.store.text)
                 let mod_was = r.desk.settings.mod_key
                 r.adopt(move s, now)
@@ -78,14 +88,42 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             }
             .Cover => r.cover_strands()
             .Pulse => r.look_around(now)
+            .Listen => {
+                win.release(r.speakers)
+                r.speakers = win.speakers()
+                r.with_status() { s => s.asking = false }
+                r.look_at_sound(now)
+            }
             .Retitle => r.title_changed(now)
-            .Greet { by } => if now >= by || (r.coming == 0 && r.kit.has_picture(HALO)) { r.start_panel(.General, .Some(Tour { again: !r.desk.waiting }), now) } else { r.soon(now + SECOND / 50, .Greet { by }) }
+            .Greet { by } => {
+                // The first time it shows your programs, whose icons are still to come. Asked for later it has
+                // them, and what comes then may be for the search.
+                let met = !r.desk.waiting || r.coming == 0
+                if now >= by || (met && r.kit.has_picture(HALO)) {
+                    r.start_panel(.General, .Some(Tour { again: !r.desk.waiting }), now)
+                } else {
+                    r.soon(now + SECOND / 50, .Greet { by })
+                }
+            }
             .Unveil => r.unveil(now)
-            .LookOver => {
+            .LookOver | .LookAgain => {
+                r.aura.insist()
                 if r.desk.stop_watching(now) is .Some(until) { r.soon(until, .LookOver) }
-                if !r.dragging && !r.desk.far && r.desk.look_over(now) { r.refresh(now) }
+                if !r.paused && !r.dragging && !r.desk.far && r.desk.look_over(now) { r.refresh(now) }
                 // Seen from afar nothing is put away until the camera is back.
-                if r.desk.painted_by() is .Some(by) { r.soon(if by > now { by } else { now + SECOND }, .LookOver) }
+                if !r.paused && r.desk.painted_by() is .Some(by) { r.soon(if by > now { by } else { now + SECOND }, .LookOver) }
+                if r.desk.again > now { r.soon(r.desk.again, .LookOver) }
+                if r.nobody_has_it() { r.soon(now + SECOND * 3 / 10, .Nobody) }
+                r.keep_order()
+            }
+            .Nobody => if r.nobody_has_it() { r.desk.focus_real(true) }
+            .Edge => {
+                r.aura.insist()
+                r.keep_order()
+            }
+            .Heed => {
+                r.desk.heed(r.desk.scene.focus)
+                r.soon(now, .LookOver)
             }
             .Remember => r.keep_desk()
             .Unstrike => {
@@ -150,8 +188,11 @@ fn Running.adopt(mut r: Running, move s: loom.Settings, now: u64) needs { Outsid
     r.desk.world.configure(s.layout.clone())
     r.kit.pace = s.look.motion.to_f32()
     r.desk.settings = move s
-    if keys { r.bind_keys() }
-    if rules { r.desk.judge_again() }
+    // While a shortcut is being recorded we have none; they are taken back when it ends.
+    let recording = if r.panel is .Some(p) { p.recording.is_some() } else { false }
+    if keys && !recording { r.bind_keys() }
+    // Paused, the rules wait for the way back.
+    if rules && !r.paused { r.desk.judge_again() }
     if input { r.listen_input() }
     r.dress_taskbar(r.desk.settings.taskbar)
     r.refresh(now)
@@ -193,12 +234,11 @@ fn Running.end_panel(mut r: Running, back: bool, now: u64) needs { Outside, std.
     r.stop_recording()
     r.panel = .None
     // However it is left, the welcome is over: with no file, the next start would give it again.
-    if welcomed && !r.store.keep_first() { r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now) }
+    if welcomed && !r.store.keep_first() { r.tell_unsaved(now) }
     r.forget(.Try(.Quit))
     r.forget(.Beat)
     r.draw_islands(now)
     r.soon(now + r.kit.span(0.4), .Cover)
-    win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }
 
@@ -211,13 +251,26 @@ fn Running.fold(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Rul
     r.end_status(false, now)
 }
 
+/// Another program has the keyboard. An island left open would be deaf, and Esc would not close it. Only the
+/// welcome waits, for whoever is starting: a click goes on with it.
+fn Running.overtaken(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.tour().is_some() { return }
+    r.end_search(false, now)
+    r.end_panel(false, now)
+    r.end_status(false, now)
+}
+
+/// Whether the keyboard is with nobody. Windows leaves it so for an instant while it changes hands, and for
+/// good when who had it goes in the middle of something.
+fn Running.nobody_has_it(r: Running) -> bool needs { win.User } { !r.paused && !r.is_open() && !r.desk.far && win.User.foreground() == 0 }
+
 /// Our typing window gets the keyboard, and the island it is for is there even over a program in full
 /// screen.
 fn Running.take_keyboard(mut r: Running) needs { win.Os } {
     r.cover_strands()
     win.show(r.typing)
-    let _ = win.User.send_input(1, [win.Input { kind: 0 }], 40)
-    let _ = win.User.set_foreground(r.typing)
+    r.hands.front(true)
+    win.hand_keyboard(r.typing)
 }
 
 /// Brings it up to date after something changed somewhere else.
@@ -259,6 +312,20 @@ fn Running.rewrite(mut r: Running, move text: Option<str>, now: u64) needs { Out
     }
     r.soon(now + SECOND * 14 / 100, .Commit)
     r.draw_islands(now)
+}
+
+/// Has the settings file written, without waiting for the disk.
+fn Running.save_settings(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    // One that cannot be read is put aside first, once: that is done here.
+    if !r.store.shut {
+        if r.scribe.takes(r.store.order()) { return }
+        r.store.arrived()
+    }
+    if !r.store.write() { r.tell_unsaved(now) }
+}
+
+fn Running.tell_unsaved(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now)
 }
 
 /// A click inside the settings.
@@ -320,15 +387,18 @@ fn Running.act(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, gl
         .Mute => {
             let (_, muted) = win.volume_of(r.speakers)
             win.mute(r.speakers, !muted)
-            r.look_around(now)
+            r.look_at_sound(now)
         }
         .Month(by) => {
             r.with_status() { s => s.turn += by }
             r.draw_islands(now)
         }
-        .Wheel { island, up } => {
-            if island == MIDDLE { r.obey(if up { .Focus(.Left) } else { .Focus(.Right) }, now) }
-            if island == RIGHT { r.nudge_volume(if up { 0.02 } else { -0.02 }, now) }
+        .Wheel { island, turned, across } => {
+            if island == MIDDLE {
+                let n = r.notches(turned, across)
+                for _ in 0..std.num.max(n, -n) { r.obey(.Focus(if (n > 0) == across { .Right } else { .Left }), now) }
+            }
+            if island == RIGHT && !across { r.nudge_volume(louder(turned), now) }
         }
         _ => {}
     }
@@ -411,7 +481,7 @@ fn Running.chosen_in_tour(mut r: Running, path: str, now: u64) needs { Outside, 
 /// A shortcut pressed during the welcome acts on the model. False for those that are not for it.
 fn Running.practise(mut r: Running, c: loom.Command, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
     let .Some(t) = r.tour() else { return false }
-    if c is .Quit | .Settings | .Welcome { return false }
+    if !practised(c) { return false }
     let vk: u8 = if chord_of(r.desk.settings, c) is .Some(x) { x.vk() } else { 0 }
     let asked = t.step.asks().contains(c)
     r.with_panel() { p =>
@@ -423,6 +493,15 @@ fn Running.practise(mut r: Running, c: loom.Command, now: u64) -> bool needs { O
     r.soon(now + SECOND * 18 / 100, .Unstrike)
     r.draw_islands(now)
     true
+}
+
+/// Whether the welcome takes a command for its drawing. Not those that open, pause or end something of
+/// ours: the drawing has nothing to show for them, and paused there must be a way back.
+fn practised(c: loom.Command) -> bool { !(c is .Quit | .Settings | .Welcome | .Clock | .Pause) }
+
+test "in the welcome what opens, pauses or ends loomwm still does it" {
+    for c in [loom.Command.Quit, .Settings, .Welcome, .Clock, .Pause] { assert !practised(c) }
+    for c in [loom.Command.Focus(.Left), .Carry(.Right), .Search, .Overview, .Close] { assert practised(c) }
 }
 
 /// A key during the welcome.
@@ -446,14 +525,16 @@ fn Running.typed_in_tour(mut r: Running, t: Tour, m: win.Msg, now: u64) needs { 
 fn Running.start_status(mut r: Running, monitor: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.fold(now)
     r.open_on = monitor
-    win.release(r.speakers)
-    r.speakers = win.speakers()
     let (year, month, day) = win.today()
     r.load = win.processor_times()
     let brief = false
     for m in r.desk.world.monitors { if m.id == monitor { brief = is_brief((m.bounds.h.to_f64() / m.scale).to_f32()) } }
-    r.status = .Some(Status { year, month, day, brief })
+    // The speakers belong to a service of Windows that may take its time: they come in once the rest is there.
+    win.release(r.speakers)
+    r.speakers = 0
+    r.status = .Some(Status { year, month, day, brief, asking: true })
     r.look_around(now)
+    r.soon(now, .Listen)
     // The use of the processor is the difference between two moments, so the first one comes soon.
     r.soon(now + SECOND * 35 / 100, .Pulse)
     r.take_keyboard()
@@ -462,10 +543,10 @@ fn Running.start_status(mut r: Running, monitor: u64, now: u64) needs { Outside,
 fn Running.end_status(mut r: Running, back: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     if r.status.is_none() { return }
     r.status = .None
+    r.forget(.Listen)
     r.forget(.Pulse)
     r.draw_islands(now)
     r.soon(now + r.kit.span(0.4), .Cover)
-    win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }
 
@@ -485,16 +566,24 @@ fn Running.look_around(mut r: Running, now: u64) needs { Outside, std.Unsafe, gl
     let passed = all.saturating_sub(all0)
     let busy: f32 = if passed == 0 { 0.0 } else { (1.0 - idle.saturating_sub(idle0).to_f64() / passed.to_f64()).to_f32() }
     r.load = (all, idle)
-    let (level, muted) = win.volume_of(r.speakers)
     let memory = win.memory_used().to_f32() / 100.0
-    let sound = r.speakers != 0
     r.with_status() { s =>
         if passed != 0 { s.busy = std.num.clamp(busy, 0.0, 1.0) }
         s.memory = memory
+    }
+    r.soon(now + SECOND, .Pulse)
+    r.look_at_sound(now)
+}
+
+/// Only how loud it is. The use of the processor since a moment ago would be any number.
+fn Running.look_at_sound(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.status.is_none() { return }
+    let (level, muted) = win.volume_of(r.speakers)
+    let sound = r.speakers != 0
+    r.with_status() { s =>
         s.volume = if sound { .Some(level) } else { .None }
         s.muted = muted
     }
-    r.soon(now + SECOND, .Pulse)
     r.draw_islands(now)
 }
 
@@ -502,7 +591,18 @@ fn Running.look_around(mut r: Running, now: u64) needs { Outside, std.Unsafe, gl
 fn Running.make_loud(mut r: Running, level: f32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     win.set_volume(r.speakers, level)
     if level > 0.0 { win.mute(r.speakers, false) }
-    r.look_around(now)
+    r.look_at_sound(now)
+}
+
+/// What the wheel adds to the volume: two hundredths for each notch, and its part for a piece of one.
+fn louder(turned: i32) -> f32 { turned.to_f32() / 120.0 * 0.02 }
+
+/// Whole notches in what has been turned so far. Two fingers on a touchpad come in pieces, and to go to another
+/// window for each one would be to cross the whole strip in one stroke.
+fn Running.notches(mut r: Running, turned: i32, across: bool) -> i32 {
+    let (n, rest) = win.notches(if across { r.turned_across } else { r.turned }, turned)
+    if across { r.turned_across = rest } else { r.turned = rest }
+    n
 }
 
 /// The wheel over the clock: a little louder or quieter, shown there for a moment.
@@ -561,7 +661,7 @@ fn Running.hand_to(mut r: Running, what: (Tap) -> bool, now: u64) needs { Outsid
 /// A message for the window that types while the panel under the clock is open.
 fn Running.typed_in_status(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
     if m.message == win.WM_MOUSEWHEEL {
-        r.nudge_volume(if (m.wparam >> 16).to_i16() > 0 { 0.02 } else { -0.02 }, now)
+        r.nudge_volume(louder((m.wparam >> 16).to_i16().to_i32()), now)
         return true
     }
     if m.message != win.WM_KEYDOWN { return m.message == win.WM_CHAR || m.message == win.WM_SYSKEYDOWN }
@@ -669,6 +769,12 @@ fn Running.typed_in_panel(mut r: Running, m: win.Msg, now: u64) -> bool needs { 
         page = p.page
         picking = p.picking
         recording = p.recording
+    }
+    if picking != 0 || recording.is_some() {
+        // The key nobody uses, which is us sending it.
+        if m.wparam == 0xE8 { return true }
+        // Win let go by itself would open the Start menu, and the island would fold.
+        if m.wparam == 0x5B || m.wparam == 0x5C { win.mask_modifier() }
     }
     if picking != 0 {
         r.picked(picking, sided(m.wparam, m.lparam), now)

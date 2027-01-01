@@ -185,6 +185,11 @@ fn Strand.slid(s: Strand, x: i32) -> Option<Tap> {
 
 /// Follows the mouse. Answers what was clicked, dragged or pointed at.
 pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<Tap> needs { win.Os, std.Unsafe } {
+    // A button acts on what is under it. What we last heard of the pointer may be stale: the leave of the
+    // island it came from can arrive after its one move over this one, as with a touch screen.
+    if m.message == 0x0201 || m.message == 0x0202 || m.message == 0x0208 {
+        if s.point(m) is .Some((x, y)) { let _ = s.ui.pointer(mut k, x, y, now) }
+    }
     match m.message {
         // WM_MOUSEMOVE
         0x0200 => {
@@ -204,9 +209,9 @@ pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<T
                 _ => .Some(.Peek(0))
             }
         }
-        // WM_MOUSEWHEEL
-        0x020A => {
-            for i in 0..s.touch.len() { if s.touch[i].hwnd == m.hwnd { return .Some(.Wheel { island: i, up: (m.wparam >> 16).to_i16() > 0 }) } }
+        // WM_MOUSEWHEEL, WM_MOUSEHWHEEL
+        0x020A | 0x020E => {
+            for i in 0..s.touch.len() { if s.touch[i].hwnd == m.hwnd { return .Some(.Wheel { island: i, turned: (m.wparam >> 16).to_i16().to_i32(), across: m.message == 0x020E }) } }
             .None
         }
         // WM_MOUSELEAVE
@@ -235,10 +240,12 @@ pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<T
         // WM_LBUTTONUP
         0x0202 => {
             if s.sliding != 0 {
+                // It stays where it is let go: a quick hand gets there without a move that says so.
+                let last: Option<Tap> = if s.point(m) is .Some((x, _)) { s.slid(x) } else { .None }
                 s.sliding = 0
                 let _ = win.User.release_capture()
                 let _ = s.ui.lift(k, now)
-                return .None
+                return last
             }
             let .Some(i) = s.ui.lift(k, now) else { return .None }
             s.ui.view.nodes[i].press.clone()

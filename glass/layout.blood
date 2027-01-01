@@ -16,6 +16,9 @@ pub layer Ruler.Plain: Ruler {
     }
 }
 
+/// Room for any line.
+const ENDLESS: f32 = 100000.0
+
 /// What [[Ruler.Known]] has measured: the size of each text, by what it says and how it is set.
 struct Sizes { known: Map<u64, (f32, f32)> }
 
@@ -42,7 +45,7 @@ pub layer Ruler.Known(memory: u64): Ruler needs { Ruler } {
         let set = (face.size * 64.0).to_u64() * 4096 + face.weight.to_u64()
         let what = child_key(child_key(name_key(text), set), (scale * 1000.0).to_u64())
         // In one line it is as long as it is, in any room it fits in.
-        let whole = recalled(memory, what) { Ruler.text(text, Face { wrap: false, ..face }, 100000.0, scale) }
+        let whole = recalled(memory, what) { Ruler.text(text, Face { wrap: false, ..face }, ENDLESS, scale) }
         if whole.0 <= max_w { return whole }
         recalled(memory, child_key(what, (std.num.max(max_w, 0.0) * 64.0).to_u64() * 2 + (if face.wrap { 1 } else { 0 }))) { Ruler.text(text, face, max_w, scale) }
     }
@@ -95,6 +98,7 @@ fn measure<M>(mut v: View<M>, kids: Vec<Vec<u64>>, i: u64, max_w: f32, max_h: f3
         let (w, h) = Ruler.text(text, face, inner_w, scale)
         along = w
         across = h
+        v.nodes[i].cut = !face.wrap && Ruler.text(text, face, ENDLESS, scale).0 > inner_w
     } else {
         // In a row, the children that fill share what the others leave, so those go last.
         let row = v.nodes[i].flow is .Row

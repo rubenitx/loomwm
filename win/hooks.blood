@@ -184,6 +184,10 @@ pub fn Holder.due(mut h: Holder, want: u8, held: u8, button: bool) -> bool {
     h.stage == HOLD_SHOWN
 }
 
+/// Something else has come to the front, where your key may be let go without us hearing it. A hold that is
+/// spent stays so while your key is `down`: Alt Tab brings something to the front too.
+pub fn Holder.front_changed(mut h: Holder, down: bool) { if h.stage != HOLD_SPENT || !down { h.stage = 0 } }
+
 // ---------------------------------------------------------------- Windows
 
 @derive(Copy)
@@ -306,6 +310,8 @@ struct Block {
     eaten: u8 = 0
     escape: u8 = 0
     raw_mouse: u8 = 0
+    /// One of our own windows has the keyboard: see [[WM_OURS]].
+    ours: u8 = 0
 }
 
 fn cell<T>(at: u64) -> std.ffi.MutPtr<T> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<T>(BASE + at) }
@@ -368,6 +374,12 @@ pub fn Listener.stop(move l: Listener) needs { User, Kernel, Hook, std.Unsafe } 
     // A thread that will not end keeps its block: freeing it under its feet would be worse.
     if Hook.wait(l.thread, 2000) == 0 { let _ = Hook.free(BASE, 0, 0x8000) }
     let _ = Kernel.close(l.thread)
+}
+
+/// Says whether one of our own windows has the keyboard.
+pub fn Listener.ours(l: Listener, ours: bool) -> bool needs { User } {
+    // False while the thread is so new that it cannot be told anything.
+    User.post_thread_message(l.tid, WM_OURS, if ours { 1 } else { 0 }, 0) != 0
 }
 
 /// Presses and releases a key nobody uses while `mod` is still held, so letting go of Alt or
@@ -443,6 +455,13 @@ fn drop_hold() needs { User, std.Unsafe } {
     follow_hold(b, was)
 }
 
+fn front_changed() needs { User, std.Unsafe } {
+    let b = block()
+    let was = b.hold.stage
+    b.hold.front_changed(mod_held(b.mods, mods_down()))
+    follow_hold(b, was)
+}
+
 fn follow_hold(move b: Block, was: u8) needs { User, std.Unsafe } {
     let now = b.hold.stage
     if now != was {
@@ -464,11 +483,14 @@ fn hold_due() needs { User, std.Unsafe } {
     keep(b)
 }
 
+/// Whether some rule needs the hook of the mouse now.
+fn wants_mouse(b: Block) -> bool needs { User } { b.natural != 0 || b.eaten != 0 || mod_held(b.mods, mods_down()) }
+
 /// Installs and removes hooks and the raw mouse so there is nothing that no rule needs.
 fn sync() needs { User, Kernel, Hook, HookEntry, std.Unsafe } {
     let b = block()
     let keys = b.remaps != 0 || b.drag != 0 || b.escape != 0
-    let mouse = b.natural != 0 || b.eaten != 0 || mod_held(b.mods, mods_down())
+    let mouse = wants_mouse(b)
     if keys && b.key_hook == 0 {
         cell<u32>(KEY_SEEN).write(Hook.ticks())
         cell<u32>(KEY_RAW).write(Hook.ticks())
@@ -545,7 +567,8 @@ fn raw_input(handle: u64, time: u32) needs { User, Kernel, Hook, HookEntry, std.
             b = block()
         }
     }
-    let stale = b.key_hook == 0 && b.remaps != 0 || b.mouse_hook == 0 && b.natural != 0
+    // Your key may have been let go where it is not heard: the hook of the mouse goes at its first move.
+    let stale = b.key_hook == 0 && b.remaps != 0 || (b.mouse_hook != 0) != wants_mouse(b)
     let raw = (b.raw_mouse != 0) != (b.mouse_hook != 0 || b.tap.stage != 0)
     keep(b)
     if bit != 0 || stale || raw { sync() }
@@ -557,6 +580,25 @@ const WM_SYNC: u32 = 0x8011
 /// was sent from returns, so the callback would wait for itself until Windows gave up on it.
 const WM_TURN: u32 = 0x8012
 const WM_MASK: u32 = 0x8013
+/// Windows does not call a keyboard hook while a window of the process that reads raw input from the
+/// keyboard is in front. With keys remapped, the hook matters more: raw input stops while we have the
+/// keyboard, and the hook tells of the taps itself.
+const WM_OURS: u32 = 0x8014
+
+fn hear_ours(ours: bool) needs { User, Hook, std.Unsafe } {
+    let b = block()
+    let changes = b.remaps != 0 && (b.ours != 0) != ours
+    if changes {
+        // RIDEV_REMOVE, or RIDEV_INPUTSINK again.
+        let _ = Hook.raw_devices([RawDevice { usage: 6, flags: if ours { 1 } else { 0x100 }, hwnd: if ours { 0 } else { b.window } }], 1, 16)
+        cell<u32>(KEY_SEEN).write(Hook.ticks())
+        cell<u32>(KEY_RAW).write(Hook.ticks())
+        b.ours = if ours { 1 } else { 0 }
+    }
+    keep(b)
+    // Your key let go meanwhile is not heard.
+    if changes { drop_hold() }
+}
 
 fn later(message: u32, w: u64, l: i64) needs { User, Kernel } { let _ = User.post_thread_message(Kernel.current_thread(), message, w, l) }
 
@@ -576,11 +618,14 @@ fn serve() needs { User, Kernel, Hook, HookEntry, Entry, std.Unsafe } {
     keep(b)
     // EVENT_SYSTEM_DESKTOPSWITCH: on the lock screen we never hear a held key come up.
     let desktops = listen(0x0020, 0x0020, 0)
+    let fronts = listen(EVENT_FOREGROUND, EVENT_FOREGROUND, 0)
     sync()
     while User.get_message(mut m, 0, 0, 0) > 0 {
         if m.message == 0x00FF {
             raw_input(m.lparam.to_u64(), m.time)
             let _ = User.dispatch_message(m)
+        } else if m.message == WM_EVENT && m.hwnd == 0 && m.lparam == EVENT_FOREGROUND.to_i64() {
+            front_changed()
         } else if m.message == WM_EVENT && m.hwnd == 0 {
             release_keys()
             end_drag()
@@ -594,11 +639,14 @@ fn serve() needs { User, Kernel, Hook, HookEntry, Entry, std.Unsafe } {
             send_wheel(m.lparam.to_i32(), m.wparam != 0)
         } else if m.message == WM_MASK && m.hwnd == 0 {
             mask_modifier()
+        } else if m.message == WM_OURS && m.hwnd == 0 {
+            hear_ours(m.wparam != 0)
         } else {
             let _ = User.dispatch_message(m)
         }
     }
     let _ = User.unhook_events(desktops)
+    let _ = User.unhook_events(fronts)
     let end = block()
     if end.key_hook != 0 { let _ = Hook.unhook(end.key_hook) }
     if end.mouse_hook != 0 { let _ = Hook.unhook(end.mouse_hook) }
@@ -625,6 +673,8 @@ fn key_hook(code: i32, w: u64, l: i64) -> i64 {
 /// True to swallow the key.
 fn on_key(k: KeyEvent) -> bool needs { User, Kernel, Hook, std.Unsafe } {
     cell<u32>(KEY_SEEN).write(k.time)
+    // What we send in the place of another key is what goes on, and counts for a double tap.
+    if k.extra == OURS { tapped(k) }
     if k.extra == OURS || k.vk > 255 { return false }
     let is_down = (k.flags & 0x80) == 0
     let b = block()
@@ -647,11 +697,23 @@ fn on_key(k: KeyEvent) -> bool needs { User, Kernel, Hook, std.Unsafe } {
     }
     let sent = byte(SENT, k.vk)
     let to = if sent != 0 { sent } else { byte(REMAP, k.vk) }
-    if to == 0 || fake_ctrl(k.vk, k.scan) || !remapped(is_down, sent != 0, down(k.vk.to_i32())) { return false }
+    if to == 0 || fake_ctrl(k.vk, k.scan) || !remapped(is_down, sent != 0, down(k.vk.to_i32())) {
+        tapped(k)
+        return false
+    }
     // Written before sending: what we send comes back through this hook.
     set_byte(SENT, k.vk, if is_down { to } else { 0 })
     send_key(to, is_down)
     true
+}
+
+/// A key that goes on, while raw input cannot tell of it.
+fn tapped(k: KeyEvent) needs { User, std.Unsafe } {
+    let b = block()
+    if b.ours == 0 || k.vk == 0xE8 || k.vk > 255 { return }
+    let fired = b.tap.key(mod_bit(k.vk), (k.flags & 0x80) == 0, k.time)
+    if fired != 0 && (b.taps & fired) != 0 { note(b.control, 1, fired.to_i64()) }
+    keep(b)
 }
 
 @c_fn("loom_mouse_hook")
@@ -704,8 +766,9 @@ fn on_mouse(message: u32, m: MouseEvent) -> bool needs { User, Kernel, Hook, std
         }
     } else if message == 0x020A || message == 0x020E {
         let delta = (m.data >> 16).to_i16().to_i32()
-        if message == 0x020A && mod_held(b.mods, mods_down()) {
-            let (steps, rest) = notches(b.wheel_rest, delta)
+        if mod_held(b.mods, mods_down()) {
+            // To the right is the same as towards you.
+            let (steps, rest) = notches(b.wheel_rest, if message == 0x020E { -delta } else { delta })
             b.wheel_rest = rest
             let how: i64 = (if steps < 0 { 1 } else { 0 }) | (if down(0x10) { 2 } else { 0 })
             for _ in 0..std.num.max(steps, -steps) { note(b.control, 6, how) }
@@ -761,6 +824,17 @@ test "a modifier tapped twice fires once, within the times" {
     assert taps(mut win.Tapper {}, [(2, true, 1000), (2, false, 1100), (2, true, 1200), (2, false, 1450)]) == 0
 }
 
+test "C10 something else coming to the front ends the hold, and the next one counts" {
+    for stage in [win.HOLD_TIMED, win.HOLD_SHOWN] {
+        // Let go in front of a program run as administrator, which nobody tells us of.
+        let h = win.Holder { stage }
+        h.front_changed(true)
+        assert h.stage == 0
+        h.key(1, 1, 1, true, false)
+        assert h.stage == win.HOLD_TIMED
+    }
+}
+
 /// What a holder of `want` says after these keys, each with the modifiers down once it has happened.
 fn holding(want: u8, events: [(u8, u8, bool)]) -> u8 {
     let h = win.Holder {}
@@ -799,6 +873,12 @@ test "C10 anything else spends the hold until your key is let go and held again"
     let h = win.Holder { stage: win.HOLD_SHOWN }
     h.key(1, 1, 0, true, false)
     assert h.stage == win.HOLD_SPENT
+    // Alt Tab brings a window to the front with Alt still held.
+    h.front_changed(true)
+    assert h.stage == win.HOLD_SPENT
+    // Let go in front of a program run as administrator, and back.
+    h.front_changed(false)
+    assert h.stage == 0
     // Typing without your key, Shift among it, and AltGr, which is not Alt.
     assert holding(1, [(0, 0, true), (0, 0, false), (4, 4, true), (4, 0, true), (0, 4, false)]) == 0
     assert holding(1, [(2, 2, true), (3, 1, true)]) != win.HOLD_TIMED

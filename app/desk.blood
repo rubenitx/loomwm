@@ -405,6 +405,68 @@ fn seat(id: u64, r: loom.Rect, t: win.Trim, full: bool) needs { win.User } {
     let _ = win.User.set_window_pos(id, 0, r.x - b.left, r.y - b.top, r.w + b.left + b.right, r.h + b.top + b.bottom, flags)
 }
 
+/// Stops looking after a window and leaves it where it can be seen.
+fn Desk.let_go(mut d: Desk, id: u64) needs { win.Os } {
+    let .Some(k) = d.known.lookup(id) else { return }
+    if seat_in(d.scene, id) is .Some(s) {
+        let m = d.bounds_of(s.monitor)
+        let at = if s.shown && s.rect.touches(m) { s.rect.kept_in(m) } else { k.before.kept_in(m) }
+        seat(id, at, k.trim, false)
+    }
+    let _ = d.left(id)
+}
+
+/// The rules have changed: looks at every window again.
+pub fn Desk.judge_again(mut d: Desk) needs { win.Os } {
+    let focus = d.scene.focus
+    for s in d.scene.seats.clone() {
+        let app: str = ""
+        if d.program_of(s.id) is .Some(p) { app = p.path[file_start(p.path)..].clone() }
+        let verdict = loom.judge(d.settings.rules, app, win.title_of(s.id), win.class_of(s.id))
+        let floats = verdict.floating || !win.is_resizable(s.id)
+        if verdict.ignore {
+            d.let_go(s.id)
+        } else if floats != (s.kind is .Floating) && !(s.kind is .Fullscreen) {
+            let _ = d.world.close(s.id)
+            let _ = d.world.open(loom.Opening { id: s.id, rect: s.rect, floating: floats, space: .Some(s.space), focus: false })
+        }
+    }
+    for id in win.top_windows() { let _ = d.appeared(id) }
+    if focus is .Some(id) { let _ = d.world.focused_by_os(id) }
+}
+
+/// Every program we know of, and how its windows are treated.
+pub fn Desk.lines(d: Desk) -> Vec<ProgramLine> {
+    let out: Vec<ProgramLine> = []
+    for key in d.programs.keys_view() {
+        let .Some(p) = d.programs.get_view(key) else { continue }
+        let app = p.path[file_start(p.path)..].clone()
+        out.push(ProgramLine { manner: manner_of(d.settings.rules, app), app, name: p.name.clone(), icon: p.icon })
+    }
+    for r in d.settings.rules {
+        let .Some(app) = r.app else { continue }
+        let there = false
+        for x in out { if std.text.ascii_lower_str(x.app) == std.text.ascii_lower_str(app) { there = true } }
+        if !there { out.push(ProgramLine { manner: manner_of(d.settings.rules, app), app: app.clone(), name: plain_name(app), icon: 0 }) }
+    }
+    out.sort_by({ (a: ProgramLine, b: ProgramLine) -> std.Ordering => std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name)) })
+    out
+}
+
+fn manner_of(rules: Vec<loom.Rule>, app: str) -> loom.Manner {
+    let v = loom.judge(rules, app, "", "")
+    if v.ignore { .Ignored } else if v.floating { .Floating } else { .Tiled }
+}
+
+/// Icons and lights of the programs we know, for the pretend windows of the settings.
+pub fn Desk.faces(d: Desk) -> Vec<(u64, u32)> {
+    let out: Vec<(u64, u32)> = []
+    for key in d.programs.keys_view() {
+        if d.programs.get_view(key) is .Some(p) { if p.icon != 0 { out.push((p.icon, p.light)) } }
+    }
+    out
+}
+
 /// Gives every window back to where it was, or at least to where it can be seen.
 pub fn Desk.give_back(mut d: Desk) needs { win.Os } {
     for s in d.scene.seats {

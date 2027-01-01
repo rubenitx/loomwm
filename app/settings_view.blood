@@ -6,48 +6,23 @@ pub enum Page { Strip, Island, Light, Shortcuts, Keyboard, Programs, General }
 
 const PAGES: [Page; 7] = [.Strip, .Island, .Light, .Shortcuts, .Keyboard, .Programs, .General]
 
-/// What can be done in the settings and the welcome.
-pub enum Act {
-    Show(Page)
-    Close
-    /// The bar that moves the window.
-    Grab
-    /// Writes one value of the settings file, as TOML.
-    Put { path: str, raw: str }
-    /// Writes the value the pointer is at along a slider.
-    Slide { path: str, lo: f64, hi: f64, step: f64 }
-    /// Tries a command in the model.
-    Try(loom.Command)
-    /// The next keys pressed become its shortcut.
-    Record(loom.Command)
-    /// The next key pressed is what this key will be; 0 when none is chosen.
-    PickKey(u8)
-    /// Makes one key act as another; `to` 0 gives it its own meaning back.
-    Remap { from: u8, to: u8 }
-    /// A rule for a program, by its file name.
-    Rule { app: str, what: RuleKind }
-    Autostart(bool)
-    OpenFile
-    Do(loom.Command)
-    /// Goes on with the welcome.
-    Next
-}
-
-@derive(Copy, Eq, Show)
-pub enum RuleKind { Tiled, Floating, Ignored }
-
 pub struct ProgramLine {
     pub app: str
     pub name: str
     pub icon: u64
-    pub kind: RuleKind
+    pub manner: loom.Manner
 }
 
+/// The settings, open.
 pub struct Panel {
+    pub w: f32 = 1040.0
+    pub h: f32 = 720.0
     pub page: Page = .Strip
+    /// The welcome, while it is being given.
+    pub tour: Option<Tour> = .None
     pub model: Model
     pub settings: loom.Settings
-    pub lang: Lang
+    pub lang: loom.Lang
     pub theme: glass.Theme
     pub programs: Vec<ProgramLine> = []
     pub recording: Option<loom.Command> = .None
@@ -60,16 +35,13 @@ pub struct Panel {
     pub version: str = "0.2.0"
 }
 
-pub const PANEL_W: f32 = 1040.0
-pub const PANEL_H: f32 = 720.0
 const HERO_Y: f32 = 78.0
-const HERO_H: f32 = 300.0
 const SIDE: f32 = 56.0
 
 const TITLE: glass.Face = glass.Face { size: 15.0, weight: 620 }
 const BODY: glass.Face = glass.Face { size: 13.0, weight: 460, wrap: true }
 
-fn page_name(p: Page, l: Lang) -> str {
+fn page_name(p: Page, l: loom.Lang) -> str {
     match p {
         .Strip => l.say("La tira", "The strip")
         .Island => l.say("Las islas", "The islands")
@@ -93,22 +65,54 @@ fn page_glyph(p: Page) -> glass.Glyph {
     }
 }
 
-pub fn settings_view(p: Panel) -> glass.View<Act> {
+/// As large as the design asks for, or as the monitor allows.
+pub fn Panel.fit(mut p: Panel, wide: f32, tall: f32) {
+    p.w = std.num.min(1040.0, wide - 32.0)
+    p.h = std.num.min(720.0, tall - ISLAND_TOP - 64.0)
+}
+
+/// How far the list of this page can go up.
+pub fn Panel.most_scroll(p: Panel) -> f32 {
+    let (rows, seen): (f32, f32) = match p.page {
+        .Shortcuts => (((LISTED.len() + 1) / 2).to_f32() * LINE_H, p.h - p.shortcuts_top() - 12.0)
+        .Programs => (p.programs.len().to_f32() * PROGRAM_H, p.h - 188.0)
+        _ => (0.0, 0.0)
+    }
+    std.num.max(rows - seen + 20.0, 0.0)
+}
+
+fn Panel.shortcuts_top(p: Panel) -> f32 { HERO_Y + p.hero() + 66.0 }
+
+/// The page `by` places away, round and round.
+pub fn Page.beside(p: Page, by: i32) -> Page {
+    let n = PAGES.len().to_i32()
+    for i in 0..PAGES.len() {
+        if PAGES[i] == p { return PAGES[((i.to_i32() + by + n) % n).to_u64()] }
+    }
+    p
+}
+
+/// Height of the living picture: what the page below it leaves.
+fn Panel.hero(p: Panel) -> f32 { std.num.max(p.h - (if p.page is .Shortcuts | .General { 420.0 } else { 296.0 }), 100.0) }
+
+/// Fills the middle island once it has opened.
+pub fn settings_view(mut v: glass.View<Tap>, p: Panel) {
     let t = p.theme
-    let v = glass.View.new<Act>()
-    v.springs_all(motion.Spring { duration: 0.34, bounce: 0.0 })
-    v.stack("panel", glass.Frame { w: .Fixed(PANEL_W), h: .Fixed(PANEL_H) }, glass.Look { top: t.body, bottom: t.body_low }) { v =>
-        v.enters(.Cut)
-        v.stack("grab", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(PANEL_W), h: .Fixed(64.0) }, glass.Look {}) { v =>
-            v.enters(.Cut)
-            v.tap(.Grab)
-            v.still()
+    if p.tour is .Some(tour) {
+        v.stack("welcome", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(p.w), h: .Fixed(p.h), centred: true }, glass.Look {}) { v =>
+            v.enters(.Fade, 0.06)
+            welcome_view(mut v, p, tour)
         }
+        return
+    }
+    v.springs_all(motion.Spring { duration: 0.34, bounce: 0.0 })
+    v.stack("panel", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(p.w), h: .Fixed(p.h), centred: true }, glass.Look {}) { v =>
+        v.enters(.Fade, 0.10)
         v.row("brand", glass.Frame { at: .Some((22.0, 18.0)), h: .Fixed(28.0), gap: 9.0, align: .Center }, glass.Look {}) { v =>
-            v.image(LOGO, glass.Frame { w: .Fixed(26.0), h: .Fixed(26.0) }, glass.Look {})
+            v.image(LOGO_SMALL, glass.Frame { w: .Fixed(28.0), h: .Fixed(28.0) }, glass.Look {})
             v.text("loomwm", glass.Face { size: 14.5, weight: 650 }, t.ink)
         }
-        v.stack("close", glass.Frame { at: .Some((PANEL_W - 48.0, 16.0)), w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }, glass.Look { top: t.hint, radius: 16.0 }) { v =>
+        v.stack("close", glass.Frame { at: .Some((p.w - 48.0, 16.0)), w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }, glass.Look { top: t.hint, radius: 16.0 }) { v =>
             v.tap(.Close)
             v.hot(glass.Look { top: t.raised_hot, radius: 16.0 })
             v.glyph(.Close, 15.0, t.ink2)
@@ -119,8 +123,8 @@ pub fn settings_view(p: Panel) -> glass.View<Act> {
             .Programs => programs_page(mut v, p)
             .General => general_page(mut v, p)
             _ => {
-                v.stack("hero", glass.Frame { at: .Some((SIDE, HERO_Y)), w: .Fixed(PANEL_W - SIDE * 2.0), h: .Fixed(HERO_H) }, glass.Look {}) { v =>
-                    model_view(mut v, p.model, p.settings.look, p.settings.island, glass_for(p.settings.look, t), PANEL_W - SIDE * 2.0, HERO_H)
+                v.stack("hero", glass.Frame { at: .Some((SIDE, HERO_Y)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.hero()) }, glass.Look {}) { v =>
+                    model_view(mut v, p.model, p.settings.look, p.settings.island, glass_for(p.settings.look, t), p.w - SIDE * 2.0, p.hero())
                 }
                 match p.page {
                     .Strip => strip_page(mut v, p)
@@ -131,13 +135,12 @@ pub fn settings_view(p: Panel) -> glass.View<Act> {
             }
         }
         if !p.note.is_empty() {
-            v.row("note", glass.Frame { at: .Some((0.0, PANEL_H - 58.0)), w: .Fixed(PANEL_W), justify: .Center }, glass.Look {}) { v =>
+            v.row("note", glass.Frame { at: .Some((0.0, p.h - 58.0)), w: .Fixed(p.w), justify: .Center }, glass.Look {}) { v =>
                 v.enters(.Rise(12.0))
-                v.chip("text", p.note, glass.Face { size: 13.0, weight: 560 }, t.ink, glass.Frame { h: .Fixed(34.0), pad: glass.Edges.xy(18.0, 0.0) }, glass.Look { top: t.body, bottom: t.body_low, radius: 17.0, rim: t.rim, depth: .Island })
+                v.chip("text", p.note, glass.Face { size: 13.0, weight: 560 }, t.ink, glass.Frame { h: .Fixed(34.0), pad: glass.Edges.xy(18.0, 0.0) }, glass.Look { top: t.raised_hot, radius: 17.0, rim: t.rim * 0.6 })
             }
         }
     }
-    v
 }
 
 /// The islands have their own material, which may not be the one of this window.
@@ -146,9 +149,9 @@ fn glass_for(look: loom.Look, otherwise: glass.Theme) -> glass.Theme {
 }
 
 /// An island of its own: the page you are on opens to say its name.
-fn navigation(mut v: glass.View<Act>, p: Panel) {
+fn navigation(mut v: glass.View<Tap>, p: Panel) {
     let t = p.theme
-    v.row("nav", glass.Frame { at: .Some((0.0, 12.0)), w: .Fixed(PANEL_W), justify: .Center }, glass.Look {}) { v =>
+    v.row("nav", glass.Frame { at: .Some((0.0, 12.0)), w: .Fixed(p.w), justify: .Center }, glass.Look {}) { v =>
         v.enters(.Cut)
         v.row("pill", glass.Frame { h: .Fixed(42.0), pad: glass.Edges.xy(4.0, 0.0), gap: 2.0, align: .Center }, glass.Look { top: t.well, radius: 21.0, rim: t.rim * 0.5 }) { v =>
             v.enters(.Cut)
@@ -171,7 +174,7 @@ fn navigation(mut v: glass.View<Act>, p: Panel) {
 // ---------------------------------------------------------------- pieces
 
 /// One thing you can change: what it is, what it does and its control at the end.
-fn option(mut v: glass.View<Act>, name: str, what: str, t: glass.Theme, control: (mut glass.View<Act>) -> ()) {
+fn option(mut v: glass.View<Tap>, name: str, what: str, t: glass.Theme, control: (mut glass.View<Tap>) -> ()) {
     v.row(name, glass.Frame { w: .Fill(1.0), h: .Fixed(66.0), gap: 20.0, align: .Center }, glass.Look {}) { v =>
         v.enters(.Rise(10.0), 0.04)
         v.column("words", glass.Frame { w: .Fill(1.0), gap: 2.0 }, glass.Look {}) { v =>
@@ -182,16 +185,21 @@ fn option(mut v: glass.View<Act>, name: str, what: str, t: glass.Theme, control:
     }
 }
 
-fn toggle(mut v: glass.View<Act>, path: str, on: bool, t: glass.Theme, light: u32) {
-    v.stack("toggle", glass.Frame { w: .Fixed(46.0), h: .Fixed(28.0) }, glass.Look { top: if on { light } else { t.raised }, radius: 14.0, rim: t.rim * 0.4 }) { v =>
-        v.tap(.Put { path: path.clone(), raw: if on { "false" } else { "true" } })
+fn toggle(mut v: glass.View<Tap>, path: str, on: bool, t: glass.Theme, light: u32) {
+    switch(mut v, on, .Put { path: path.clone(), raw: if on { "false" } else { "true" } }, t, light)
+}
+
+/// On or off; `tap` is what turns it round.
+fn switch(mut v: glass.View<Tap>, on: bool, tap: Tap, t: glass.Theme, light: u32) {
+    v.stack("switch", glass.Frame { w: .Fixed(46.0), h: .Fixed(28.0) }, glass.Look { top: if on { light } else { t.raised }, radius: 14.0, rim: t.rim * 0.4 }) { v =>
+        v.tap(tap.clone())
         v.springs_all(motion.Spring { duration: 0.28, bounce: 0.28 })
         v.block("knob", glass.Frame { at: .Some((if on { 21.0 } else { 3.0 }, 3.0)), w: .Fixed(22.0), h: .Fixed(22.0) }, glass.Look { top: 0xFFFFFFFF, bottom: 0xFFEDEBE7, radius: 11.0, depth: .Low })
     }
 }
 
 /// A few answers, one of them lit: `options` are (what it says, what it writes).
-fn choices(mut v: glass.View<Act>, path: str, options: Vec<(str, str)>, now: str, t: glass.Theme) {
+fn choices(mut v: glass.View<Tap>, path: str, options: Vec<(str, str)>, now: str, t: glass.Theme) {
     v.row("choices", glass.Frame { h: .Fixed(36.0), pad: glass.Edges.all(3.0) }, glass.Look { top: t.well, radius: 18.0, rim: t.rim * 0.35 }) { v =>
         for i in 0..options.len() {
             let on = options[i].1 == now
@@ -205,25 +213,31 @@ fn choices(mut v: glass.View<Act>, path: str, options: Vec<(str, str)>, now: str
     }
 }
 
-const SLIDER_W: f32 = 210.0
+const SLIDER_W: f32 = 190.0
+pub const KNOB: f32 = 22.0
 
-fn slider(mut v: glass.View<Act>, path: str, now: f64, lo: f64, hi: f64, step: f64, says: str, t: glass.Theme, light: u32) {
-    let at = std.num.clamp((now - lo) / (hi - lo), 0.0, 1.0).to_f32()
+/// A line with a knob at `at` (0 to 1) of it, to drag.
+fn track(mut v: glass.View<Tap>, what: Slider, at: f32, lo: i32, hi: i32, wide: f32, t: glass.Theme, light: u32) {
+    v.stack("track", glass.Frame { w: .Fixed(wide), h: .Fixed(28.0) }, glass.Look {}) { v =>
+        v.tap(.Slide { what, lo, hi })
+        v.slides()
+        v.still()
+        v.springs_all(motion.Spring { duration: 0.16, bounce: 0.0 })
+        v.block("line", glass.Frame { at: .Some((0.0, 12.0)), w: .Fixed(wide), h: .Fixed(4.0) }, glass.Look { top: t.raised, radius: 2.0 })
+        v.block("done", glass.Frame { at: .Some((0.0, 12.0)), w: .Fixed(std.num.max(at * wide, 4.0)), h: .Fixed(4.0) }, glass.Look { top: light, radius: 2.0 })
+        v.block("knob", glass.Frame { at: .Some((at * (wide - KNOB), 3.0)), w: .Fixed(KNOB), h: .Fixed(KNOB) }, glass.Look { top: 0xFFFFFFFF, bottom: 0xFFEDEBE7, radius: 11.0, depth: .Low })
+    }
+}
+
+fn slider(mut v: glass.View<Tap>, what: Slider, now: i32, lo: i32, hi: i32, says: str, t: glass.Theme, light: u32) {
+    let at = std.num.clamp((now - lo).to_f32() / (hi - lo).to_f32(), 0.0, 1.0)
     v.row("slider", glass.Frame { gap: 14.0, align: .Center }, glass.Look {}) { v =>
-        v.stack("track", glass.Frame { w: .Fixed(SLIDER_W), h: .Fixed(28.0) }, glass.Look {}) { v =>
-            v.tap(.Slide { path: path.clone(), lo, hi, step })
-            v.slides()
-            v.still()
-            v.springs_all(motion.Spring { duration: 0.16, bounce: 0.0 })
-            v.block("line", glass.Frame { at: .Some((0.0, 12.0)), w: .Fixed(SLIDER_W), h: .Fixed(4.0) }, glass.Look { top: t.raised, radius: 2.0 })
-            v.block("done", glass.Frame { at: .Some((0.0, 12.0)), w: .Fixed(std.num.max(at * SLIDER_W, 4.0)), h: .Fixed(4.0) }, glass.Look { top: light, radius: 2.0 })
-            v.block("knob", glass.Frame { at: .Some((at * (SLIDER_W - 22.0), 3.0)), w: .Fixed(22.0), h: .Fixed(22.0) }, glass.Look { top: 0xFFFFFFFF, bottom: 0xFFEDEBE7, radius: 11.0, depth: .Low })
-        }
+        track(mut v, what, at, lo, hi, SLIDER_W, t, light)
         v.stack("value", glass.Frame { w: .Fixed(46.0) }, glass.Look {}) { v => v.label("says", says, glass.Face { size: 13.0, weight: 600 }, t.ink2) }
     }
 }
 
-fn button(mut v: glass.View<Act>, key: str, says: str, t: glass.Theme, act: Act) {
+fn button(mut v: glass.View<Tap>, key: str, says: str, t: glass.Theme, act: Tap) {
     v.row(key, glass.Frame { h: .Fixed(34.0), pad: glass.Edges.xy(16.0, 0.0), align: .Center }, glass.Look { top: t.raised, radius: 17.0, rim: t.rim * 0.5 }) { v =>
         v.tap(act.clone())
         v.hot(glass.Look { top: t.raised_hot, radius: 17.0, rim: t.rim * 0.5 })
@@ -232,29 +246,27 @@ fn button(mut v: glass.View<Act>, key: str, says: str, t: glass.Theme, act: Act)
 }
 
 /// Two columns under the living picture.
-fn two_columns(mut v: glass.View<Act>, left: (mut glass.View<Act>) -> (), right: (mut glass.View<Act>) -> ()) {
-    v.row("options", glass.Frame { at: .Some((SIDE, HERO_Y + HERO_H + 32.0)), w: .Fixed(PANEL_W - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
+fn two_columns(mut v: glass.View<Tap>, p: Panel, left: (mut glass.View<Tap>) -> (), right: (mut glass.View<Tap>) -> ()) {
+    v.row("options", glass.Frame { at: .Some((SIDE, HERO_Y + p.hero() + 32.0)), w: .Fixed(p.w - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
         v.column("left", glass.Frame { w: .Fill(1.0), gap: 6.0 }, glass.Look {}) { v => left(mut v) }
         v.column("right", glass.Frame { w: .Fill(1.0), gap: 6.0 }, glass.Look {}) { v => right(mut v) }
     }
 }
 
 fn accent(p: Panel) -> u32 {
-    if p.settings.look.light is .Color(c) { return 0xFF00_0000 | c }
-    if p.model.dolls.is_empty() { return glass.PLAIN_LIGHT }
     let on = p.model.world.scene().focus ?? 0
-    p.model.doll(on).light
+    glass.shine(light_for(p.settings.look, p.model.doll(on).light), p.theme)
 }
 
 // ---------------------------------------------------------------- pages
 
-fn strip_page(mut v: glass.View<Act>, p: Panel) {
+fn strip_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
     let s = p.settings.layout
     let light = accent(p)
-    two_columns(mut v, { v =>
-        option(mut v, l.say("Espacio entre ventanas", "Space between windows"), l.say("El aire que queda alrededor de cada una", "The air around each one"), t) { v =>
-            slider(mut v, "layout.gap", s.gap.to_f64(), 0.0, 40.0, 1.0, "${s.gap} px", t, light)
+    two_columns(mut v, p, { v =>
+        option(mut v, l.say("Separación", "Spacing"), l.say("El aire entre ventanas", "The air between windows"), t) { v =>
+            slider(mut v, .Gap, s.gap, 0, 40, "${s.gap} px", t, light)
         }
         option(mut v, l.say("Ancho al abrir", "Width when opened"), l.say("Lo que ocupa una ventana nueva", "What a new window takes"), t) { v =>
             choices(mut v, "layout.default_width", [("⅓", "0.3333"), ("½", "0.5"), ("⅔", "0.6667"), (l.say("Todo", "All"), "1.0")], share_text(s.default_share), t)
@@ -263,21 +275,32 @@ fn strip_page(mut v: glass.View<Act>, p: Panel) {
         option(mut v, l.say("Una ventana sola", "A window on its own"), l.say("Ocupa toda la pantalla hasta que abras otra", "Fills the screen until you open another"), t) { v =>
             toggle(mut v, "layout.solo", s.solo_fills, t, light)
         }
-        option(mut v, l.say("La ventana activa", "The active window"), l.say("Dónde queda al moverte por la tira", "Where it lands as you move along"), t) { v =>
-            choices(mut v, "layout.centering", [(l.say("Cerca", "Near"), "\"never\""), (l.say("Si no cabe, al centro", "Centred if it does not fit"), "\"overflow\""), (l.say("Centro", "Centre"), "\"always\"")], match s.centering { .Never => "\"never\"", .Overflow => "\"overflow\"", .Always => "\"always\"" }, t)
+        option(mut v, l.say("Ventana activa al centro", "Active window in the centre"), l.say("Al moverte por la tira", "As you move along the strip"), t) { v =>
+            choices(mut v, "layout.centering", [(l.say("Nunca", "Never"), "\"never\""), (l.say("Si no cabía", "If it did not fit"), "\"overflow\""), (l.say("Siempre", "Always"), "\"always\"")], match s.centering { .Never => "\"never\"", .Overflow => "\"overflow\"", .Always => "\"always\"" }, t)
         }
     })
 }
 
 fn share_text(x: f64) -> str { if x < 0.4 { "0.3333" } else if x < 0.6 { "0.5" } else if x < 0.9 { "0.6667" } else { "1.0" } }
 
-fn island_page(mut v: glass.View<Act>, p: Panel) {
+fn material_choices(mut v: glass.View<Tap>, p: Panel) {
+    let l = p.lang
+    let now = match p.settings.look.appearance { .Auto => "\"auto\"", .Dark => "\"dark\"", .Light => "\"light\"" }
+    choices(mut v, "look.appearance", [(l.say("Como Windows", "Like Windows"), "\"auto\""), (l.say("Obsidiana", "Obsidian"), "\"dark\""), (l.say("Porcelana", "Porcelain"), "\"light\"")], now, p.theme)
+}
+
+fn mod_choices(mut v: glass.View<Tap>, p: Panel) {
+    let mods = p.settings.mod_key
+    let now = if mods == loom.MOD_ALT { "\"alt\"" } else if mods == loom.MOD_WIN { "\"win\"" } else { "\"ctrl+alt\"" }
+    choices(mut v, "keys.mod", [("Alt", "\"alt\""), ("Ctrl Alt", "\"ctrl+alt\""), ("Win", "\"win\"")], now, p.theme)
+}
+
+fn island_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t, s) = (p.lang, p.theme, p.settings.island)
     let light = accent(p)
-    let material = match p.settings.look.appearance { .Auto => "\"auto\"", .Dark => "\"dark\"", .Light => "\"light\"" }
-    two_columns(mut v, { v =>
+    two_columns(mut v, p, { v =>
         option(mut v, l.say("Material", "Material"), l.say("Obsidiana de noche, porcelana de día", "Obsidian by night, porcelain by day"), t) { v =>
-            choices(mut v, "look.appearance", [(l.say("Como Windows", "Like Windows"), "\"auto\""), (l.say("Obsidiana", "Obsidian"), "\"dark\""), (l.say("Porcelana", "Porcelain"), "\"light\"")], material, t)
+            material_choices(mut v, p)
         }
         option(mut v, l.say("Ventana activa", "Active window"), l.say("Su nombre, arriba a la izquierda", "Its name, at the top left"), t) { v => toggle(mut v, "island.title", s.title, t, light) }
     }, { v =>
@@ -286,14 +309,14 @@ fn island_page(mut v: glass.View<Act>, p: Panel) {
     })
 }
 
-const LIGHTS: [u32; 7] = [0xFFF1DE, 0xFFC46B, 0xFF8F6B, 0xF58FB8, 0xA9A4FF, 0x7CC4FF, 0x86E3B0]
+const LIGHTS: [u32; 7] = [0xFFC873, 0xFF9466, 0xFF8FA8, 0xC3A1FF, 0x8BB2FF, 0x6CD2E6, 0x84E2AE]
 
-fn light_page(mut v: glass.View<Act>, p: Panel) {
+fn light_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t, s) = (p.lang, p.theme, p.settings.look)
     let mark = match s.focus { .Thread => "\"thread\"", .Aura => "\"aura\"", .Off => "\"off\"" }
     let pace: str = if s.motion < 0.05 { "0.0" } else if s.motion < 0.9 { "0.7" } else if s.motion < 1.25 { "1.0" } else { "1.6" }
-    two_columns(mut v, { v =>
-        option(mut v, l.say("Color", "Colour"), l.say("La luz toma el color de cada programa, o el que elijas", "The light takes each program's colour, or yours"), t) { v =>
+    two_columns(mut v, p, { v =>
+        option(mut v, l.say("Color", "Colour"), l.say("El de cada programa, o el tuyo", "Each program's own, or yours"), t) { v =>
             v.row("swatches", glass.Frame { gap: 8.0, align: .Center }, glass.Look {}) { v =>
                 let own = s.light is .App
                 v.chip("own", l.say("Automático", "Automatic"), glass.Face { size: 13.0, weight: if own { 620 } else { 520 } }, if own { t.ink } else { t.ink2 }, glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(12.0, 0.0) }, glass.Look { top: if own { t.raised_hot } else { t.well }, radius: 15.0 })
@@ -332,17 +355,17 @@ const LISTED: [loom.Command; 28] = [
 ]
 
 const LINE_H: f32 = 40.0
+const PROGRAM_H: f32 = 58.0
 
-fn shortcuts_page(mut v: glass.View<Act>, p: Panel) {
+fn shortcuts_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
-    let mods = p.settings.mod_key
-    v.row("mod", glass.Frame { at: .Some((SIDE, HERO_Y + HERO_H + 18.0)), w: .Fixed(PANEL_W - SIDE * 2.0), h: .Fixed(40.0), gap: 16.0, align: .Center }, glass.Look {}) { v =>
+    v.row("mod", glass.Frame { at: .Some((SIDE, HERO_Y + p.hero() + 18.0)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(40.0), gap: 16.0, align: .Center }, glass.Look {}) { v =>
         v.text(l.say("Tu tecla", "Your key"), TITLE, t.ink)
         v.text_in(l.say("Mantenla pulsada con las demás. Pasa el ratón por un atajo y la maqueta lo hace.", "Hold it with the others. Point at a shortcut and the model does it."), glass.Face { size: 13.0, weight: 460 }, t.ink2, glass.Frame { w: .Fill(1.0) })
-        choices(mut v, "keys.mod", [("Alt", "\"alt\""), ("Ctrl Alt", "\"ctrl+alt\""), ("Win", "\"win\"")], if mods == loom.MOD_ALT { "\"alt\"" } else if mods == loom.MOD_WIN { "\"win\"" } else { "\"ctrl+alt\"" }, t)
+        mod_choices(mut v, p)
     }
-    let top = HERO_Y + HERO_H + 66.0
-    v.column("list", glass.Frame { at: .Some((SIDE, top)), w: .Fixed(PANEL_W - SIDE * 2.0), h: .Fixed(PANEL_H - top - 12.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
+    let top = p.shortcuts_top()
+    v.column("list", glass.Frame { at: .Some((SIDE, top)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - top - 12.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
         v.enters(.Fade)
         for row in 0..(LISTED.len() + 1) / 2 {
             v.item(row, .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(LINE_H), gap: 56.0 }, glass.Look {}) { v =>
@@ -356,7 +379,7 @@ fn shortcuts_page(mut v: glass.View<Act>, p: Panel) {
     }
 }
 
-fn shortcut_line(mut v: glass.View<Act>, p: Panel, c: loom.Command) {
+fn shortcut_line(mut v: glass.View<Tap>, p: Panel, c: loom.Command) {
     let (l, t) = (p.lang, p.theme)
     let recording = p.recording == .Some(c)
     v.row(c.name(), glass.Frame { w: .Fill(1.0), h: .Fixed(LINE_H - 2.0), pad: glass.Edges.xy(12.0, 0.0), gap: 12.0, align: .Center }, glass.Look { radius: 12.0, top: if recording { t.raised } else { 0 } }) { v =>
@@ -380,16 +403,16 @@ pub fn chord_of(s: loom.Settings, c: loom.Command) -> Option<loom.Chord> {
     .None
 }
 
-fn programs_page(mut v: glass.View<Act>, p: Panel) {
+fn programs_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
-    v.column("words", glass.Frame { at: .Some((SIDE, 92.0)), w: .Fixed(PANEL_W - SIDE * 2.0), gap: 4.0 }, glass.Look {}) { v =>
+    v.column("words", glass.Frame { at: .Some((SIDE, 92.0)), w: .Fixed(p.w - SIDE * 2.0), gap: 4.0 }, glass.Look {}) { v =>
         v.text(l.say("Cada programa a su manera", "Each program its own way"), glass.Face { size: 24.0, weight: 640 }, t.ink)
         v.text(l.say("En la tira se ordena con los demás. Si flota, queda por encima y lo mueves tú. Aparte, loomwm no lo toca.", "On the strip it lines up with the rest. Floating, it stays above and you move it. Left alone, loomwm never touches it."), glass.Face { size: 14.0, weight: 460, wrap: true }, t.ink2)
     }
-    v.column("list", glass.Frame { at: .Some((SIDE, 176.0)), w: .Fixed(PANEL_W - SIDE * 2.0), h: .Fixed(PANEL_H - 188.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
+    v.column("list", glass.Frame { at: .Some((SIDE, 176.0)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - 188.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
         for i in 0..p.programs.len() {
             let x = p.programs[i]
-            v.item(glass.name_key(x.app), .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(58.0), gap: 14.0, align: .Center }, glass.Look {}) { v =>
+            v.item(glass.name_key(x.app), .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(PROGRAM_H), gap: 14.0, align: .Center }, glass.Look {}) { v =>
                 v.enters(.Rise(10.0), 0.02 * std.num.min(i, 10).to_f32())
                 if x.icon != 0 { v.picture(x.icon, 30.0, glass.Look {}) } else { v.glyph(.Window, 24.0, t.ink2) }
                 v.column("words", glass.Frame { w: .Fill(1.0), gap: 1.0 }, glass.Look {}) { v =>
@@ -397,11 +420,11 @@ fn programs_page(mut v: glass.View<Act>, p: Panel) {
                     v.text(x.app, glass.Face { size: 12.5, weight: 460 }, t.ink3)
                 }
                 v.row("choices", glass.Frame { h: .Fixed(36.0), pad: glass.Edges.all(3.0) }, glass.Look { top: t.well, radius: 18.0, rim: t.rim * 0.35 }) { v =>
-                    for kind in [RuleKind.Tiled, .Floating, .Ignored] {
-                        let on = kind == x.kind
+                    for kind in [loom.Manner.Tiled, .Floating, .Ignored] {
+                        let on = kind == x.manner
                         let says = match kind { .Tiled => l.say("En la tira", "On the strip"), .Floating => l.say("Flota", "Floats"), .Ignored => l.say("Aparte", "Left alone") }
                         v.chip("${kind}", says, glass.Face { size: 13.0, weight: if on { 620 } else { 520 } }, if on { t.ink } else { t.ink2 }, glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(14.0, 0.0) }, glass.Look { top: if on { t.raised_hot } else { 0 }, radius: 15.0, rim: if on { t.rim * 0.5 } else { 0.0 } })
-                        v.last_taps(.Rule { app: x.app.clone(), what: kind })
+                        v.last_taps(.Treat { app: x.app.clone(), manner: kind })
                     }
                 }
             }
@@ -409,24 +432,21 @@ fn programs_page(mut v: glass.View<Act>, p: Panel) {
     }
 }
 
-fn general_page(mut v: glass.View<Act>, p: Panel) {
+fn general_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
     let light = accent(p)
-    v.column("about", glass.Frame { at: .Some((0.0, 84.0)), w: .Fixed(PANEL_W), gap: 6.0, align: .Center }, glass.Look {}) { v =>
-        v.stack("logo", glass.Frame { w: .Fixed(190.0), h: .Fixed(190.0) }, glass.Look {}) { v =>
+    let side = std.num.clamp(p.hero() - 76.0, 40.0, 190.0)
+    v.column("about", glass.Frame { at: .Some((0.0, 84.0)), w: .Fixed(p.w), gap: 6.0, align: .Center }, glass.Look {}) { v =>
+        v.stack("logo", glass.Frame { w: .Fixed(side), h: .Fixed(side) }, glass.Look {}) { v =>
             v.enters(.Pop(0.86))
             v.image(LOGO, glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {})
         }
         v.text("loomwm", glass.Face { size: 28.0, weight: 660 }, t.ink)
         v.text(l.say("Versión ${p.version} · hecho en Blood", "Version ${p.version} · made in Blood"), glass.Face { size: 13.5, weight: 480 }, t.ink2)
     }
-    two_columns(mut v, { v =>
+    two_columns(mut v, p, { v =>
         option(mut v, l.say("Arrancar con Windows", "Start with Windows"), l.say("Listo en cuanto entras", "Ready as soon as you sign in"), t) { v =>
-            v.stack("toggle", glass.Frame { w: .Fixed(46.0), h: .Fixed(28.0) }, glass.Look { top: if p.autostart { light } else { t.raised }, radius: 14.0, rim: t.rim * 0.4 }) { v =>
-                v.tap(.Autostart(!p.autostart))
-                v.springs_all(motion.Spring { duration: 0.28, bounce: 0.28 })
-                v.block("knob", glass.Frame { at: .Some((if p.autostart { 21.0 } else { 3.0 }, 3.0)), w: .Fixed(22.0), h: .Fixed(22.0) }, glass.Look { top: 0xFFFFFFFF, bottom: 0xFFEDEBE7, radius: 11.0, depth: .Low })
-            }
+            switch(mut v, p.autostart, .Autostart(!p.autostart), t, light)
         }
         option(mut v, l.say("Barra de tareas", "Taskbar"), l.say("Deja ver tu fondo a través de ella", "Let your wallpaper show through"), t) { v =>
             choices(mut v, "taskbar.style", [("Normal", "\"default\""), (l.say("Transparente", "Transparent"), "\"transparent\"")], match p.settings.taskbar { .Standard => "\"default\"", .Transparent => "\"transparent\"" }, t)

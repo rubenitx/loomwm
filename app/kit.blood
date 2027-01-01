@@ -170,5 +170,27 @@ pub fn Kit.read_wall(mut k: Kit) needs { win.Os, std.Unsafe } {
     }
 }
 
-/// The number of the logo.
+/// The numbers of the logo: whole, small enough to stand beside a word, and its three panes; each
+/// of these is drawn on the same square, so together they are the whole. And the light it gives.
 pub const LOGO: u64 = 0x4C4F_474F
+pub const LOGO_SMALL: u64 = 0x4C4F_4750
+pub const LOGO_LEFT: u64 = 0x4C4F_4751
+pub const LOGO_LIT: u64 = 0x4C4F_4752
+pub const LOGO_RIGHT: u64 = 0x4C4F_4753
+pub const HALO: u64 = 0x4C4F_4754
+
+/// Unpacks the logo the first time it is going to be seen.
+pub fn Kit.read_logo(mut k: Kit) needs { win.Os, std.Unsafe } {
+    if k.has_picture(LOGO) { return }
+    k.keep_packed(LOGO_LEFT, app.logo.LEFT)
+    k.keep_packed(LOGO_LIT, app.logo.LIT)
+    k.keep_packed(LOGO_RIGHT, app.logo.RIGHT)
+    k.keep_packed(LOGO, app.logo.WHOLE)
+    k.keep_packed(LOGO_SMALL, app.logo.SMALL)
+    k.keep_picture(HALO, glass.halo(160, 0xFFB45A), 160, 160)
+}
+
+fn Kit.keep_packed(mut k: Kit, id: u64, packed: [u8]) needs { win.Os, std.Unsafe } {
+    let read: Option<image.Image> = try image.decode(packed, image.Caps.default())
+    if move read is .Some(p) { k.keep_picture(id, glass.premultiplied(p.pixels), p.w, p.h) }
+}

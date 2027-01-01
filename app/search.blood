@@ -123,7 +123,7 @@ pub fn search_height(s: Search) -> f32 {
 }
 
 /// Fills the middle island once it has opened.
-pub fn search_view(mut v: glass.View<Tap>, s: Search, t: glass.Theme, lang: Lang, light: u32) {
+pub fn search_view(mut v: glass.View<Tap>, s: Search, t: glass.Theme, lang: loom.Lang, light: u32) {
     v.row("field", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(SEARCH_W), h: .Fixed(FIELD_H), pad: glass.Edges.xy(20.0, 0.0), gap: 12.0, align: .Center }, glass.Look {}) { v =>
         v.enters(.Fade, 0.06)
         v.glyph(.Search, 20.0, t.ink2)
@@ -181,7 +181,7 @@ pub fn keycaps<M>(mut v: glass.View<M>, names: Vec<str>, t: glass.Theme) {
 }
 
 /// The names of the keys of a shortcut, modifiers first, as they are printed on the keyboard.
-pub fn chord_keys(c: loom.Chord, lang: Lang) -> Vec<str> {
+pub fn chord_keys(c: loom.Chord, lang: loom.Lang) -> Vec<str> {
     let out: Vec<str> = []
     if (c.mods & loom.MOD_CTRL) != 0 { out.push("Ctrl") }
     if (c.mods & loom.MOD_ALT) != 0 { out.push("Alt") }

@@ -120,6 +120,7 @@ pub fn Surface.show<M>(mut s: Surface<M>, mut k: Kit, move v: glass.View<M>, w: 
         let y = (a.y * scale).round()
         let pw = ((a.x + a.w) * scale).round() - x
         let ph = ((a.y + a.h) * scale).round() - y
+        if s.view.nodes[i].frame.centred { x -= (s.view.nodes[pi].area.w * scale).round() / 2.0 }
         let host: win.Layer = if pi == i {
             s.root
         } else {
@@ -251,6 +252,7 @@ fn Surface.create<M>(mut s: Surface<M>, mut k: Kit, i: u64, x: f32, y: f32, w: f
     }
     layer.resize(w, h)
     layer.pivot(w / 2.0, h / 2.0)
+    if node.frame.centred { layer.hang_from_middle() }
     layer.place(x, y)
     decorate(mut k, mut n, node.look, w, h, s.scale)
     draw_leaf(mut k, mut n, node.kind, w, h, s.scale)
@@ -291,7 +293,13 @@ fn Surface.update<M>(mut s: Surface<M>, mut k: Kit, i: u64, at: u64, x: f32, y: 
     if hot && s.view.nodes[i].hot is .Some(l) { look = l }
     glide(k, mut n, x, y, spring, now)
     let (ow, oh) = n.size.goal()
-    if ow != w || oh != h {
+    let text = s.view.nodes[i].kind is .Text { .. }
+    if text && (ow != w || oh != h) {
+        // Letters are drawn at their size from the start; a box that grew around them would cut them.
+        n.size.jump(w, h)
+        n.layer.resize(w, h)
+        n.layer.pivot(w / 2.0, h / 2.0)
+    } else if ow != w || oh != h {
         let way = n.size.go(w, h, spring, 0.25, now)
         win.play(n.layer.object, k.c.names.size, k.c.pair(cues(way), n.size.span))
         n.layer.pivot(w / 2.0, h / 2.0)
@@ -634,9 +642,10 @@ pub fn Surface.lift<M>(mut s: Surface<M>, k: Kit, now: u64) -> Option<u64> needs
     if s.view.nodes[i].press.is_some() { .Some(i) } else { .None }
 }
 
-/// Whether the pointer is over something clickable, to show the hand.
-pub fn Surface.over_button<M>(s: Surface<M>) -> bool {
-    if s.view.find(s.hover) is .Some(i) { s.view.nodes[i].press.is_some() } else { false }
+/// The box under the pointer, if it can be clicked, as an index of `view.nodes`.
+pub fn Surface.over<M>(s: Surface<M>) -> Option<u64> {
+    let .Some(i) = s.view.find(s.hover) else { return .None }
+    if s.view.nodes[i].press.is_some() { .Some(i) } else { .None }
 }
 
 /// Where the first box called `name` is, in logical units of the window.

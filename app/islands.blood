@@ -30,12 +30,28 @@ pub struct Bar {
     /// Percent and whether it is charging; none on a desktop computer.
     pub battery: Option<(u32, bool)> = .None
     pub theme: glass.Theme = glass.OBSIDIAN
-    pub lang: Lang = .Es
-    /// Open when the middle island has become the search.
+    pub lang: loom.Lang = .Es
+    /// What the settings want on the islands.
+    pub shows: loom.Island = loom.Island {}
+    /// Said on the left island, for a moment, instead of the window's name.
+    pub saying: str = ""
+    pub paused: bool = false
+    /// Width of the monitor in logical units.
+    pub wide: f32 = 1920.0
+    /// Open when the middle island has become the search, or the settings.
     pub search: Option<Search> = .None
+    pub panel: Option<Panel> = .None
+    /// Open when the island on the right has become the panel under the clock.
+    pub status: Option<Status> = .None
+    /// The volume and whether it is muted, for a moment after the wheel has changed it.
+    pub loud: Option<(f32, bool)> = .None
 }
 
+/// What a slider moves.
 @derive(Copy, Eq, Show)
+pub enum Slider { Gap, Volume }
+
+/// What a click on the islands asks for.
 pub enum Tap {
     Window(u64)
     Space(u32)
@@ -43,6 +59,34 @@ pub enum Tap {
     Status
     /// A result of the search, by its place in the list.
     Found(u64)
+    Show(Page)
+    /// Folds an open island.
+    Close
+    /// Writes one value of the settings file, as TOML.
+    Put { path: str, raw: str }
+    /// A slider between two whole numbers, and where it has been taken.
+    Slide { what: Slider, lo: i32, hi: i32 }
+    Slid { what: Slider, to: i32 }
+    /// The wheel turned over an island, by its place in [[ISLANDS]].
+    Wheel { island: u64, up: bool }
+    /// The calendar goes this many months on.
+    Month(i32)
+    Mute
+    /// The next keys pressed become its shortcut.
+    Record(loom.Command)
+    /// The pointer is over a shortcut: the model shows what it does.
+    Try(loom.Command)
+    /// The next key pressed is what this key will act as.
+    PickKey(u8)
+    /// Makes one key act as another; `to` 0 gives it its own meaning back.
+    Remap { from: u8, to: u8 }
+    /// How a program's windows are treated, by its file name.
+    Treat { app: str, manner: loom.Manner }
+    Autostart(bool)
+    OpenFile
+    /// Goes this many steps on with the welcome.
+    Next(i32)
+    Do(loom.Command)
 }
 
 pub const ISLAND_H: f32 = 36.0
@@ -62,15 +106,26 @@ fn group_size(g: Group, open: bool) -> (f32, f32) {
     (label + cells + (if g.cells.is_empty() { 0.0 } else if open { 7.0 } else { 4.0 }), label)
 }
 
+/// Width of the middle island.
+fn middle_width(b: Bar) -> f32 {
+    if b.panel is .Some(p) { return p.w }
+    if b.search.is_some() { return SEARCH_W }
+    let total: f32 = 8.0
+    for g in b.groups { total += group_size(g, g.number == b.shown).0 }
+    total
+}
+
 pub fn islands(b: Bar) -> glass.View<Tap> {
     let t = b.theme
+    // What is left at each side of the middle island. The others step aside when it is not enough.
+    let side = (b.wide - middle_width(b)) / 2.0 - EDGE * 2.0
     let v = glass.View.new<Tap>()
     v.springs_all(motion.Spring { duration: 0.36, bounce: 0.12 })
     v.stack("bar", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {}) { v =>
         v.enters(.Cut)
         v.row("left", glass.Frame { w: .Fill(1.0), pad: glass.Edges { left: EDGE, top: ISLAND_TOP, ..glass.Edges {} } }, glass.Look {}) { v =>
             v.enters(.Cut)
-            in_hand(mut v, b)
+            if side > 150.0 { in_hand(mut v, b, std.num.min(side, 460.0)) }
         }
         v.row("middle", glass.Frame { w: .Fill(1.0), pad: glass.Edges { top: ISLAND_TOP, ..glass.Edges {} }, justify: .Center }, glass.Look {}) { v =>
             v.enters(.Cut)
@@ -78,12 +133,30 @@ pub fn islands(b: Bar) -> glass.View<Tap> {
         }
         v.row("right", glass.Frame { w: .Fill(1.0), pad: glass.Edges { top: ISLAND_TOP, right: EDGE, ..glass.Edges {} }, justify: .End }, glass.Look {}) { v =>
             v.enters(.Cut)
+            let empty = !b.shows.clock && (!b.shows.battery || b.battery.is_none())
+            if b.status is .Some(s) {
+                v.stack("status", glass.Frame { w: .Fixed(STATUS_W), h: .Fixed(status_height(b)) }, glass.Look { top: t.body, bottom: t.body_low, radius: 28.0, rim: t.rim, depth: .High, clip: true }) { v =>
+                    v.springs(motion.Spring { duration: 0.44, bounce: 0.14 })
+                    v.stack("open", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(STATUS_W), h: .Fixed(STATUS_H), centred: true }, glass.Look {}) { v => status_view(mut v, s, b) }
+                }
+                return
+            }
+            if side < 230.0 || b.panel.is_some() || empty { return }
             v.row("status", glass.Frame { h: .Fixed(ISLAND_H), pad: glass.Edges.xy(15.0, 0.0), gap: 10.0, align: .Center }, island(t)) { v =>
                 v.enters(.Rise(-30.0), 0.10)
                 v.tap(.Status)
-                if b.battery is .Some((percent, charging)) { battery(mut v, t, percent, charging) }
-                v.text(b.date, glass.Face { size: 13.0, weight: 500 }, t.ink2)
-                v.text(b.clock, glass.Face { size: 13.0, weight: 650 }, t.ink)
+                if b.loud is .Some((level, muted)) {
+                    v.glyph(if muted { .Mute } else { .Volume }, 17.0, t.ink)
+                    v.stack("loud", glass.Frame { w: .Fixed(74.0), h: .Fixed(4.0) }, glass.Look { top: t.raised_hot, radius: 2.0 }) { v =>
+                        v.springs_all(motion.Spring { duration: 0.16, bounce: 0.0 })
+                        v.block("level", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(std.num.max(level * 74.0, 4.0)), h: .Fixed(4.0) }, glass.Look { top: if muted { t.ink3 } else { b.light }, radius: 2.0 })
+                    }
+                }
+                if b.shows.battery { if b.battery is .Some((percent, charging)) { battery(mut v, t, percent, charging) } }
+                if b.shows.clock {
+                    v.text(b.date, glass.Face { size: 13.0, weight: 500 }, t.ink2)
+                    v.text(b.clock, glass.Face { size: 13.0, weight: 650 }, t.ink)
+                }
             }
         }
     }
@@ -91,16 +164,21 @@ pub fn islands(b: Bar) -> glass.View<Tap> {
 }
 
 /// The window in hand: our mark, which opens the menu, and what you are working on.
-fn in_hand(mut v: glass.View<Tap>, b: Bar) {
+fn in_hand(mut v: glass.View<Tap>, b: Bar, room: f32) {
     let t = b.theme
-    v.row("hand", glass.Frame { h: .Fixed(ISLAND_H), pad: glass.Edges { left: 5.0, right: 15.0, ..glass.Edges {} }, gap: 7.0, align: .Center, max_w: 460.0 }, island(t)) { v =>
+    if b.panel.is_some() { return }
+    v.row("hand", glass.Frame { h: .Fixed(ISLAND_H), pad: glass.Edges { left: 5.0, right: 15.0, ..glass.Edges {} }, gap: 7.0, align: .Center, max_w: room }, island(t)) { v =>
         v.enters(.Rise(-30.0), 0.05)
         v.stack("mark", glass.Frame { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center }, glass.Look { radius: 13.0 }) { v =>
             v.tap(.Menu)
             v.hot(glass.Look { radius: 13.0, top: t.raised })
-            v.glyph(.Mark, 20.0, t.ink)
+            if b.paused { v.glyph(.Pause, 18.0, t.ink2) } else { v.glyph(.Mark, 20.0, t.ink) }
         }
-        if b.app_name.is_empty() {
+        if !b.saying.is_empty() {
+            v.text(b.saying, glass.Face { size: 13.0, weight: 560 }, t.ink)
+        } else if !b.shows.title {
+            return
+        } else if b.app_name.is_empty() {
             v.text("loomwm", glass.Face { size: 13.0, weight: 600 }, t.ink2)
         } else {
             v.text(b.app_name, glass.Face { size: 13.0, weight: 650 }, t.ink)
@@ -113,62 +191,77 @@ fn in_hand(mut v: glass.View<Tap>, b: Bar) {
 /// the monitor is showing and brightest where you are.
 fn strip(mut v: glass.View<Tap>, b: Bar) {
     let t = b.theme
+    if b.panel is .Some(p) {
+        let look = glass.Look { top: t.body, bottom: t.body_low, radius: 30.0, rim: t.rim, depth: .High, clip: true }
+        v.stack("strip", glass.Frame { w: .Fixed(p.w), h: .Fixed(p.h) }, look) { v =>
+            v.springs(motion.Spring { duration: 0.50, bounce: 0.12 })
+            settings_view(mut v, p)
+        }
+        return
+    }
     if b.search is .Some(s) {
         let look = glass.Look { top: t.body, bottom: t.body_low, radius: 26.0, rim: t.rim, depth: .High, clip: true }
         v.stack("strip", glass.Frame { w: .Fixed(SEARCH_W), h: .Fixed(search_height(s)) }, look) { v =>
             v.springs(motion.Spring { duration: 0.42, bounce: 0.16 })
-            search_view(mut v, s, t, b.lang, b.light)
+            v.stack("search", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(SEARCH_W), h: .Fixed(search_height(s)), centred: true }, glass.Look {}) { v =>
+                v.enters(.Cut)
+                search_view(mut v, s, t, b.lang, b.light)
+            }
         }
         return
     }
-    let total: f32 = 8.0
-    for g in b.groups { total += group_size(g, g.number == b.shown).0 }
-    v.stack("strip", glass.Frame { w: .Fixed(total), h: .Fixed(ISLAND_H) }, island(t)) { v =>
+    v.stack("strip", glass.Frame { w: .Fixed(middle_width(b)), h: .Fixed(ISLAND_H) }, island(t)) { v =>
         v.enters(.Rise(-30.0))
         v.springs(motion.Spring { duration: 0.40, bounce: 0.14 })
-        let x: f32 = 4.0
-        for g in b.groups {
-            let (w, _) = group_size(g, g.number == b.shown)
-            if g.number == b.shown {
-                v.block("here", glass.Frame { at: .Some((x, 4.0)), w: .Fixed(w), h: .Fixed(28.0) }, glass.Look { top: t.raised, radius: 14.0, rim: t.rim * 0.35 })
-            }
-            x += w
+        v.stack("spaces", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(middle_width(b)), h: .Fixed(ISLAND_H), centred: true }, glass.Look {}) { v => spaces(mut v, b) }
+    }
+}
+
+fn spaces(mut v: glass.View<Tap>, b: Bar) {
+    let t = b.theme
+    v.springs(motion.Spring { duration: 0.40, bounce: 0.14 })
+    let x: f32 = 4.0
+    for g in b.groups {
+        let (w, _) = group_size(g, g.number == b.shown)
+        if g.number == b.shown {
+            v.block("here", glass.Frame { at: .Some((x, 4.0)), w: .Fixed(w), h: .Fixed(28.0) }, glass.Look { top: t.raised, radius: 14.0, rim: t.rim * 0.35 })
         }
-        x = 4.0
-        for g in b.groups {
-            let open = g.number == b.shown
-            let (w, first) = group_size(g, open)
-            v.item(g.number.to_u64(), .Stack, glass.Frame { at: .Some((x, 4.0)), w: .Fixed(w), h: .Fixed(28.0) }, glass.Look { radius: 14.0 }) { v =>
-                v.enters(.Pop(0.7))
-                v.tap(.Space(g.number))
-                if !open { v.hot(glass.Look { radius: 14.0, top: t.hint }) }
-                v.row("label", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(first), h: .Fixed(28.0), align: .Center, pad: glass.Edges { left: 11.0, ..glass.Edges {} }, gap: 6.0 }, glass.Look {}) { v =>
-                    v.text("${g.number}", glass.Face { size: 12.5, weight: 650 }, if open { t.ink } else { t.ink2 })
-                    if open && !g.name.is_empty() { v.text(g.name, glass.Face { size: 12.5, weight: 550 }, t.ink2) }
-                }
+        x += w
+    }
+    x = 4.0
+    for g in b.groups {
+        let open = g.number == b.shown
+        let (w, first) = group_size(g, open)
+        v.item(g.number.to_u64(), .Stack, glass.Frame { at: .Some((x, 4.0)), w: .Fixed(w), h: .Fixed(28.0) }, glass.Look { radius: 14.0 }) { v =>
+            v.enters(.Pop(0.7))
+            v.tap(.Space(g.number))
+            if !open { v.hot(glass.Look { radius: 14.0, top: t.hint }) }
+            v.row("label", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(first), h: .Fixed(28.0), align: .Center, pad: glass.Edges { left: 11.0, ..glass.Edges {} }, gap: 6.0 }, glass.Look {}) { v =>
+                v.text("${g.number}", glass.Face { size: 12.5, weight: 650 }, if open { t.ink } else { t.ink2 })
+                if open && !g.name.is_empty() { v.text(g.name, glass.Face { size: 12.5, weight: 550 }, t.ink2) }
             }
-            x += w
         }
-        x = 4.0
-        for g in b.groups {
-            let open = g.number == b.shown
-            let (w, first) = group_size(g, open)
-            let cell = if open { WIDE_CELL } else { SMALL_CELL }
-            for i in 0..g.cells.len() {
-                let c = g.cells[i]
-                let left = x + first + i.to_f32() * cell
-                v.item(c.window, .Stack, glass.Frame { at: .Some((left, 4.0)), w: .Fixed(cell), h: .Fixed(28.0), align: .Center, justify: .Center }, glass.Look { radius: 8.0 }) { v =>
-                    v.enters(.Pop(0.5))
-                    v.tap(.Window(c.window))
-                    v.hot(glass.Look { radius: 8.0, scale: 1.1 })
-                    let side: f32 = if open { 19.0 } else { 15.0 }
-                    let fade: f32 = if open && c.seen { 1.0 } else if open { 0.5 } else { 0.8 }
-                    v.picture(c.icon, side, glass.Look { fade })
-                }
+        x += w
+    }
+    x = 4.0
+    for g in b.groups {
+        let open = g.number == b.shown
+        let (w, first) = group_size(g, open)
+        let cell = if open { WIDE_CELL } else { SMALL_CELL }
+        for i in 0..g.cells.len() {
+            let c = g.cells[i]
+            let left = x + first + i.to_f32() * cell
+            v.item(c.window, .Stack, glass.Frame { at: .Some((left, 4.0)), w: .Fixed(cell), h: .Fixed(28.0), align: .Center, justify: .Center }, glass.Look { radius: 8.0 }) { v =>
+                v.enters(.Pop(0.5))
+                v.tap(.Window(c.window))
+                v.hot(glass.Look { radius: 8.0, scale: 1.1 })
+                let side: f32 = if open { 19.0 } else { 15.0 }
+                let fade: f32 = if open && c.seen { 1.0 } else if open { 0.5 } else { 0.8 }
+                v.picture(c.icon, side, glass.Look { fade })
             }
-            if open { thread(mut v, b, g, x + first) }
-            x += w
         }
+        if open { thread(mut v, b, g, x + first) }
+        x += w
     }
 }
 

@@ -10,11 +10,10 @@ const ROWS: [[(str, u8, f32); 15]; 5] = [
     [("Ctrl", 0xA2, 1.4), ("Win", 0x5B, 1.3), ("Alt", 0xA4, 1.3), ("Espacio", 0x20, 6.0), ("Alt Gr", 0xA5, 1.3), ("Win", 0x5C, 1.3), ("Menú", 0x5D, 1.0), ("Ctrl", 0xA3, 1.4), ("", 0, 0.0), ("", 0, 0.0), ("", 0, 0.0), ("", 0, 0.0), ("", 0, 0.0), ("", 0, 0.0), ("", 0, 0.0)]
 ]
 
-const UNIT: f32 = 50.0
 const KEY_GAP: f32 = 6.0
 
 /// The name printed on a key, for the note and for the key that stands for it.
-pub fn printed(vk: u8, l: Lang) -> str {
+pub fn printed(vk: u8, l: loom.Lang) -> str {
     for r in 0..ROWS.len() {
         for c in 0..15u64 {
             let (name, code, _) = ROWS[r][c]
@@ -39,11 +38,12 @@ fn stands_for(s: loom.Settings, vk: u8) -> u8 {
     0
 }
 
-fn keyboard_page(mut v: glass.View<Act>, p: Panel) {
+fn keyboard_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
     let light = accent(p)
-    let wide = UNIT * 15.0 + KEY_GAP * 14.0
-    let x = (PANEL_W - wide) / 2.0
+    let unit = std.num.clamp((p.h - 398.0) / 5.0, 30.0, 50.0)
+    let wide = unit * 15.0 + KEY_GAP * 14.0
+    let x = (p.w - wide) / 2.0
     v.row("words", glass.Frame { at: .Some((x, 84.0)), w: .Fixed(wide), h: .Fixed(40.0), align: .Center, justify: .Between }, glass.Look {}) { v =>
         v.text(if p.picking != 0 { l.say("Pulsa la tecla que quieres que haga. Esc lo deja como estaba.", "Press the key it should act as. Esc leaves it as it was.") } else { l.say("Haz clic en una tecla para que haga de otra", "Click a key to make it act as another") }, TITLE, if p.picking != 0 { light } else { t.ink })
     }
@@ -53,13 +53,13 @@ fn keyboard_page(mut v: glass.View<Act>, p: Panel) {
                 v.enters(.Rise(14.0), r.to_f32() * 0.025)
                 for c in 0..15u64 {
                     let (_, vk, units) = ROWS[r][c]
-                    if vk != 0 { one_key(mut v, p, vk, units, t, light) }
+                    if vk != 0 { one_key(mut v, p, vk, units, unit, t, light) }
                 }
             }
         }
     }
     let input = p.settings.input
-    v.row("options", glass.Frame { at: .Some((SIDE, 476.0)), w: .Fixed(PANEL_W - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
+    v.row("options", glass.Frame { at: .Some((SIDE, 226.0 + unit * 5.0)), w: .Fixed(p.w - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
         v.column("left", glass.Frame { w: .Fill(1.0), gap: 6.0 }, glass.Look {}) { v =>
             option(mut v, l.say("Bloq Mayús como Ctrl", "Caps Lock as Ctrl"), l.say("La tecla más cómoda, para lo que más usas", "The handiest key for what you use most"), t) { v =>
                 remap_toggle(mut v, 0x14, 0xA2, stands_for(p.settings, 0x14) == 0xA2, t, light)
@@ -73,21 +73,17 @@ fn keyboard_page(mut v: glass.View<Act>, p: Panel) {
             let twice = false
             for d in input.double_tap { if d.mods == loom.MOD_CTRL { twice = true } }
             option(mut v, l.say("Dos toques de Ctrl", "Double tap Ctrl"), l.say("Abren el buscador", "Opens the search"), t) { v =>
-                v.stack("toggle", glass.Frame { w: .Fixed(46.0), h: .Fixed(28.0) }, glass.Look { top: if twice { light } else { t.raised }, radius: 14.0, rim: t.rim * 0.4 }) { v =>
-                    v.tap(.Put { path: "input.double_tap", raw: if twice { "{}" } else { "{ ctrl = \"search\" }" } })
-                    v.springs_all(motion.Spring { duration: 0.28, bounce: 0.28 })
-                    v.block("knob", glass.Frame { at: .Some((if twice { 21.0 } else { 3.0 }, 3.0)), w: .Fixed(22.0), h: .Fixed(22.0) }, glass.Look { top: 0xFFFFFFFF, bottom: 0xFFEDEBE7, radius: 11.0, depth: .Low })
-                }
+                switch(mut v, twice, .Put { path: "input.double_tap", raw: if twice { "{}" } else { "{ ctrl = \"search\" }" } }, t, light)
             }
         }
     }
 }
 
-fn one_key(mut v: glass.View<Act>, p: Panel, vk: u8, units: f32, t: glass.Theme, light: u32) {
+fn one_key(mut v: glass.View<Tap>, p: Panel, vk: u8, units: f32, unit: f32, t: glass.Theme, light: u32) {
     let to = stands_for(p.settings, vk)
     let picking = p.picking == vk
     let lit = to != 0 || picking
-    v.item(vk.to_u64(), .Column, glass.Frame { w: .Fixed(units * UNIT + (units - 1.0) * KEY_GAP), h: .Fixed(UNIT), align: .Center, justify: .Center, gap: 1.0 }, glass.Look { top: if lit { glass.with_alpha(light, 0.22) } else { t.raised }, radius: 11.0, rim: if lit { 0.8 } else { t.rim * 0.5 }, glow: if picking { light } else { 0 } }) { v =>
+    v.item(vk.to_u64(), .Column, glass.Frame { w: .Fixed(units * unit + (units - 1.0) * KEY_GAP), h: .Fixed(unit), align: .Center, justify: .Center, gap: 1.0 }, glass.Look { top: if lit { glass.with_alpha(light, 0.22) } else { t.raised }, radius: 11.0, rim: if lit { 0.8 } else { t.rim * 0.5 }, glow: if picking { light } else { 0 } }) { v =>
         v.enters(.Cut)
         v.tap(.PickKey(vk))
         v.hot(glass.Look { top: if lit { glass.with_alpha(light, 0.34) } else { t.raised_hot }, radius: 11.0, rim: if lit { 0.8 } else { t.rim * 0.5 }, glow: if picking { light } else { 0 } })
@@ -100,10 +96,6 @@ fn one_key(mut v: glass.View<Act>, p: Panel, vk: u8, units: f32, t: glass.Theme,
     }
 }
 
-fn remap_toggle(mut v: glass.View<Act>, from: u8, to: u8, on: bool, t: glass.Theme, light: u32) {
-    v.stack("toggle", glass.Frame { w: .Fixed(46.0), h: .Fixed(28.0) }, glass.Look { top: if on { light } else { t.raised }, radius: 14.0, rim: t.rim * 0.4 }) { v =>
-        v.tap(.Remap { from, to: if on { 0 } else { to } })
-        v.springs_all(motion.Spring { duration: 0.28, bounce: 0.28 })
-        v.block("knob", glass.Frame { at: .Some((if on { 21.0 } else { 3.0 }, 3.0)), w: .Fixed(22.0), h: .Fixed(22.0) }, glass.Look { top: 0xFFFFFFFF, bottom: 0xFFEDEBE7, radius: 11.0, depth: .Low })
-    }
+fn remap_toggle(mut v: glass.View<Tap>, from: u8, to: u8, on: bool, t: glass.Theme, light: u32) {
+    switch(mut v, on, .Remap { from, to: if on { 0 } else { to } }, t, light)
 }

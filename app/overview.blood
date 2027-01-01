@@ -20,6 +20,14 @@ pub struct Spot {
     pub near: loom.Rect
 }
 
+/// Whose a window is. So small, its content hardly tells.
+pub struct Tag {
+    pub id: u64
+    /// Number of its picture; 0 until it has been read.
+    pub icon: u64
+    pub name: str
+}
+
 pub struct Plan {
     pub zoom: f32
     pub cards: Vec<Card>
@@ -182,9 +190,9 @@ pub fn Plan.card_at(p: Plan, x: i32, y: i32) -> Option<u32> {
     .None
 }
 
-/// What is written over the picture: the name of each workspace, the light around the window you
-/// are on and what it is.
-pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>, app_name: str, title: str, light: u32, dropping: Option<loom.Rect>, lang: loom.Lang) -> glass.View<u32> {
+/// What is written over the picture: the name of each workspace, whose each window is, the light around
+/// the one you are on and what it is about.
+pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, tags: Vec<Tag>, focus: Option<u64>, title: str, light: u32, dropping: Option<loom.Rect>, lang: loom.Lang) -> glass.View<u32> {
     let t = glass.OBSIDIAN
     let v = glass.View.new<u32>()
     v.springs_all(CAMERA)
@@ -216,30 +224,41 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>
                 v.springs(motion.Spring { duration: 0.20, bounce: 0.0 })
             }
         }
-        let .Some(id) = focus else { return }
-        for s in p.spots {
-            if s.id != id { continue }
-            let r = s.drawn(p.zoom)
-            let x = (r.x - bounds.x).to_f32() / scale
-            let y = (r.y - bounds.y).to_f32() / scale
-            let w = r.w.to_f32() / scale
-            let h = r.h.to_f32() / scale
-            light_around(mut v, r, bounds, scale, light, 1.0)
-            // Small cards have narrow windows: what it is keeps its size, wider than its window.
-            let far = p.cards.len() > 2
-            let wide = if far { std.num.max(w, 420.0) } else { w }
-            let (top, tall) = pill_at(p, r, bounds, scale)
-            v.row("what", glass.Frame { at: .Some((x - (wide - w) / 2.0, top)), w: .Fixed(wide), justify: .Center }, glass.Look {}) { v =>
-                v.enters(.Rise(6.0), 0.26)
-                v.row("pill", glass.Frame { h: .Fixed(tall), pad: glass.Edges.xy(14.0, 0.0), gap: 8.0, align: .Center, max_w: 420.0 }, glass.Look { top: t.body, bottom: t.body_low, radius: tall / 2.0, rim: t.rim, depth: .Island }) { v =>
-                    v.text(app_name, glass.Face { size: 13.0, weight: 650 }, t.ink)
-                    if !title.is_empty() { v.text(title, glass.Face { size: 13.0, weight: 480 }, t.ink2) }
-                }
+        // The one you are on goes last, above the others.
+        for on in [false, true] {
+            for s in p.spots {
+                if (focus == .Some(s.id)) != on { continue }
+                let r = s.drawn(p.zoom)
+                if on { light_around(mut v, r, bounds, scale, light, 1.0) }
+                for x in tags { if x.id == s.id { tag_view(mut v, x, r, pill_at(p, r, bounds, scale), if on { .Some(title.clone()) } else { .None }, bounds, scale) } }
             }
         }
     }
     v
 }
+
+/// A little island on the lower edge of a window with the icon of its program, which opens with its name
+/// and title while you are on it.
+fn tag_view(mut v: glass.View<u32>, x: Tag, r: loom.Rect, place: (f32, f32), title: Option<str>, bounds: loom.Rect, scale: f32) {
+    let t = glass.OBSIDIAN
+    let (top, tall) = place
+    // In small cards windows are narrow: what it is keeps its size, wider than its window.
+    let wide = std.num.max(r.w.to_f32() / scale, PILL_MOST)
+    let middle = (r.center_x() - bounds.x).to_f32() / scale
+    let side = tall * 0.6
+    let air = (tall - side) / 2.0
+    v.item(x.id, .Row, glass.Frame { at: .Some((middle - wide / 2.0, top)), w: .Fixed(wide), justify: .Center }, glass.Look {}) { v =>
+        v.enters(.Rise(6.0), 0.18)
+        v.row("pill", glass.Frame { h: .Fixed(tall), pad: glass.Edges { left: air, right: if title.is_some() { 14.0 } else { air }, ..glass.Edges {} }, gap: 8.0, align: .Center, max_w: PILL_MOST }, glass.Look { top: t.body, bottom: t.body_low, radius: tall / 2.0, rim: t.rim, depth: .Island, clip: true }) { v =>
+            if x.icon != 0 { v.picture(x.icon, side, glass.Look {}) } else { v.glyph(.Window, side, t.ink2) }
+            if title is .Some(about) {
+                v.text(x.name, glass.Face { size: 13.0, weight: 650 }, t.ink)
+                if !about.is_empty() { v.text(about, glass.Face { size: 13.0, weight: 480 }, t.ink2) }
+            }
+        }
+    }
+}
+const PILL_MOST: f32 = 440.0
 
 /// Where the pill of a window drawn at `r` goes, in logical units: it rides on the lower edge, covering
 /// 18 of them, and is shorter when the name of the workspace below leaves no room for all of it.
@@ -416,15 +435,21 @@ test "the pill of a window covers little of it and never touches the name below"
                 let k = scale.to_f32()
                 let checked = false
                 provide { glass.Ruler.Plain } {
-                    let v = overview_marks(p, full, k, .Some(at.to_u64()), "Edge", "On looms", 0xFFFFFFFF, .None, .Es).laid(1920.0 / k, 1080.0 / k, k)
+                    let tags: Vec<Tag> = p.spots.map(|s| Tag { id: s.id, icon: 7, name: "Edge" })
+                    let v = overview_marks(p, full, k, tags, .Some(at.to_u64()), "On looms", 0xFFFFFFFF, .None, .Es).laid(1920.0 / k, 1080.0 / k, k)
                     for i in 0..v.nodes.len() {
                         if !(v.nodes[i].look.depth is .Island) { continue }
                         let pill = v.place_of(i)
+                        // The window it rides on: a line of writing makes it longer.
+                        let mine = false
                         for s in p.spots {
-                            if s.id != at.to_u64() { continue }
-                            let bottom = s.drawn(p.zoom).bottom().to_f32() / k
-                            assert bottom - pill.y <= 18.01 && pill.y < bottom && pill.h >= 20.0
+                            let r = s.drawn(p.zoom)
+                            let bottom = r.bottom().to_f32() / k
+                            if bottom - pill.y > 18.01 || pill.y >= bottom { continue }
+                            assert (pill.x + pill.w / 2.0 - r.center_x().to_f32() / k).abs() < 1.0 && pill.h >= 20.0 && (pill.w > pill.h + 1.0) == (s.id == at.to_u64())
+                            mine = true
                         }
+                        assert mine
                         for j in 0..v.nodes.len() {
                             if !(v.nodes[j].kind is .Text { .. }) || v.nodes[j].parent == i { continue }
                             let word = v.place_of(j)

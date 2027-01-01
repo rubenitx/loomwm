@@ -539,6 +539,11 @@ fn shortcuts_page(mut v: glass.View<Tap>, p: Panel) {
         v.enters(.Fade)
         let line: u64 = 0
         let across: u64 = if p.compact() { 1 } else { 2 }
+        v.item(line, .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(LINE_H) }, glass.Look {}) { v =>
+            v.enters(.Cut)
+            remind_line(mut v, p)
+        }
+        line += 1
         for (title, commands) in shortcut_groups(l) {
             v.item(line, .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(GROUP_H), pad: glass.Edges { left: 12.0, bottom: 7.0, ..glass.Edges {} }, align: .End }, glass.Look {}) { v =>
                 v.enters(.Cut)
@@ -558,6 +563,17 @@ fn shortcuts_page(mut v: glass.View<Tap>, p: Panel) {
         }
     }
     melts(mut v, p, top)
+}
+
+/// Whether holding your key shows them, before the list of them.
+fn remind_line(mut v: glass.View<Tap>, p: Panel) {
+    let (l, t) = (p.lang, p.theme)
+    v.row("remind", glass.Frame { w: .Fill(1.0), h: .Fixed(LINE_H - 2.0), pad: glass.Edges.xy(12.0, 0.0), gap: 12.0, align: .Center }, glass.Look {}) { v =>
+        v.glyph(.Keyboard, 17.0, t.ink2)
+        v.text(l.say("Recordar los atajos", "Remind the shortcuts"), glass.Face { size: 13.5, weight: 520 }, t.ink)
+        v.text_in(l.say("Al mantener tu tecla un momento", "When you hold your key for a moment"), BODY, t.ink2, glass.Frame { w: .Fill(1.0) })
+        toggle(mut v, "keys.remind", p.settings.remind, t, accent(p))
+    }
 }
 
 fn shortcut_line(mut v: glass.View<Tap>, p: Panel, c: loom.Command) {
@@ -865,6 +881,26 @@ test "C9 on a small monitor everything is reached, no title is cut and the foote
                         }
                         if step.is_some() && now.nodes[at].press is .Some(.Put { .. }) { assert a.y + a.h <= h - 64.0 }
                     }
+                }
+            }
+        }
+    }
+}
+
+test "C10 the shortcuts page turns the reminder off and on" {
+    provide { glass.Ruler.Plain } {
+        for (file, writes) in [("", "false"), ("[keys]\nremind = false\n", "true")] {
+            for h in [720.0f32, 408.0] {
+                let p = some_panel(file, 1040.0, h)
+                p.page = .Shortcuts
+                for lang in [loom.Lang.Es, .En] {
+                    p.lang = lang
+                    let v = p.shown()
+                    assert where_said(v, lang.say("Recordar los atajos", "Remind the shortcuts")).is_some()
+                    assert where_said(v, lang.say("Al mantener tu tecla un momento", "When you hold your key for a moment")).is_some()
+                    let found: u64 = 0
+                    for x in v.nodes { if x.press is .Some(.Put { path, raw }) { if path == "keys.remind" { assert raw == writes; found += 1 } } }
+                    assert found == 1
                 }
             }
         }

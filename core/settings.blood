@@ -73,6 +73,8 @@ pub struct Input {
 pub struct Settings {
     /// `[keys] mod`, "alt" by default: `MOD_*` bits.
     pub mod_key: u8 = MOD_ALT
+    /// `[keys] remind`: holding your key alone for a moment shows the shortcuts.
+    pub remind: bool = true
     /// `[shortcuts]` over the defaults; `"none"` unbinds one.
     pub shortcuts: Vec<Shortcut> = []
     /// `[layout]` and `[[workspace]]`.

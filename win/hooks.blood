@@ -1,7 +1,8 @@
 /// Keyboard and mouse, on a thread of their own. Raw input says which modifiers are held and
-/// spots double taps, and cannot delay anything. Low-level hooks are only there while a rule
-/// needs them: keys to remap or a drag to cancel (keyboard), the `mod` key held or the wheel
-/// turned round (mouse). Their callbacks only read one block of memory, decide and post.
+/// spots double taps and your key held alone, and cannot delay anything. Low-level hooks are
+/// only there while a rule needs them: keys to remap or a drag to cancel (keyboard), the `mod`
+/// key held or the wheel turned round (mouse). Their callbacks only read one block of memory,
+/// decide and post.
 ///
 /// Modifiers are bits: alt 1, ctrl 2, shift 4, win 8, as in `loom.Chord`.
 namespace win
@@ -23,6 +24,10 @@ pub enum Heard {
     Rehooked
     /// The Windows key came up: one of its own shortcuts may have moved a window.
     WinUp
+    /// `mod` has been held alone for [[HOLD_MS]].
+    Held
+    /// What followed [[Heard.Held]] is over: let go, or something else was pressed.
+    LetGo
     Nothing
 }
 
@@ -36,6 +41,8 @@ pub fn heard(w: u64, l: i64) -> Heard {
         6 => .Step { forward: (l & 1) != 0, shift: (l & 2) != 0 }
         7 => .Rehooked
         8 => .WinUp
+        9 => .Held
+        10 => .LetGo
         _ => .Nothing
     }
 }
@@ -141,6 +148,40 @@ pub fn Tapper.key(mut t: Tapper, mods: u8, down: bool, now: u32) -> u8 {
 /// Forgets a first tap nobody followed up.
 pub fn Tapper.expire(mut t: Tapper, now: u32) {
     if t.stage == 2 && since(now, t.at) > 300 { t.stage = 0 }
+}
+
+/// How long your key is held alone before the main thread hears of it.
+pub const HOLD_MS: u32 = 650
+
+pub const HOLD_TIMED: u8 = 1
+pub const HOLD_SHOWN: u8 = 2
+/// Something else was pressed: nothing more until your key has been let go.
+pub const HOLD_SPENT: u8 = 3
+
+/// Your key held alone: 0 while it is not held, then one of the `HOLD_*`.
+@derive(Copy, Eq, Show, Default)
+@repr(C)
+pub struct Holder { pub stage: u8 = 0 }
+
+/// A key or a button, `bit` being its modifier and 0 for anything else, with the modifiers `held` once
+/// it has happened and `want` yours. `tapping`: this is the second press of a double tap.
+pub fn Holder.key(mut h: Holder, want: u8, held: u8, bit: u8, down: bool, tapping: bool) {
+    if (held & want) == 0 {
+        h.stage = 0
+    } else if bit == 0 || (down && (bit & want) == 0) {
+        h.stage = HOLD_SPENT
+    } else if held != want {
+        if h.stage != 0 { h.stage = HOLD_SPENT }
+    } else if down && h.stage == 0 {
+        h.stage = if tapping { HOLD_SPENT } else { HOLD_TIMED }
+    }
+}
+
+/// The time is up. True when it counts: your key is still all that is held and `button` is not down.
+pub fn Holder.due(mut h: Holder, want: u8, held: u8, button: bool) -> bool {
+    if h.stage != HOLD_TIMED { return false }
+    h.stage = if held == want && !button { HOLD_SHOWN } else { HOLD_SPENT }
+    h.stage == HOLD_SHOWN
 }
 
 // ---------------------------------------------------------------- Windows
@@ -256,6 +297,8 @@ struct Block {
     mods: u8
     taps: u8
     natural: u8
+    remind: u8
+    hold: Holder = Holder {}
     remaps: u8 = 0
     /// The button dragging a window: 0 none, 1 left, 2 right.
     drag: u8 = 0
@@ -280,6 +323,8 @@ pub struct Wants {
     /// The modifiers that have a double tap.
     pub taps: u8
     pub natural_scroll: bool
+    /// Whether to tell when `mod` is held alone.
+    pub remind: bool
     /// `(from, to)` virtual keys.
     pub remap: Vec<(u8, u8)> = []
 }
@@ -296,7 +341,7 @@ pub fn start_input(w: Wants) -> Option<Listener> needs { User, Hook, HookEntry, 
     let at = Hook.alloc(BASE, BYTES, 0x3000, 4)
     if at != BASE { return .None }
     for (from, to) in w.remap { set_byte(REMAP, from.to_u32(), to) }
-    keep(Block { control: w.control, mods: w.mods, taps: w.taps, natural: if w.natural_scroll { 1 } else { 0 }, remaps: if w.remap.is_empty() { 0 } else { 1 } })
+    keep(Block { control: w.control, mods: w.mods, taps: w.taps, natural: if w.natural_scroll { 1 } else { 0 }, remind: if w.remind { 1 } else { 0 }, remaps: if w.remap.is_empty() { 0 } else { 1 } })
     let tid: u32 = 0
     let thread = Hook.create_thread(0, 0, std.ffi.CFn.raw(HookEntry.thread()), 0, 0, mut tid)
     if thread == 0 {
@@ -378,6 +423,47 @@ fn mods_down() -> u8 needs { User } {
 
 fn note(to: u64, what: u64, with: i64) needs { User } { let _ = User.post_message(to, WM_INPUT_NOTE, what, with) }
 
+const HOLD_TIMER: u64 = 1
+
+/// A key or a button, for [[Holder.key]]. The timer only runs while your key is being timed.
+fn hold(bit: u8, down: bool) needs { User, std.Unsafe } {
+    let b = block()
+    if b.remind == 0 { return }
+    let tapping = b.tap.stage == 3 && (b.taps & b.tap.mods) != 0
+    let was = b.hold.stage
+    b.hold.key(b.mods, mods_down(), bit, down, tapping)
+    follow_hold(b, was)
+}
+
+/// Forgets a hold whose release will never reach us.
+fn drop_hold() needs { User, std.Unsafe } {
+    let b = block()
+    let was = b.hold.stage
+    b.hold.stage = 0
+    follow_hold(b, was)
+}
+
+fn follow_hold(move b: Block, was: u8) needs { User, std.Unsafe } {
+    let now = b.hold.stage
+    if now != was {
+        if now == HOLD_TIMED {
+            let _ = User.set_timer(b.window, HOLD_TIMER, HOLD_MS, 0)
+        } else if was == HOLD_TIMED {
+            let _ = User.kill_timer(b.window, HOLD_TIMER)
+        }
+        if was == HOLD_SHOWN { note(b.control, 10, 0) }
+    }
+    keep(b)
+}
+
+fn hold_due() needs { User, std.Unsafe } {
+    let b = block()
+    let _ = User.kill_timer(b.window, HOLD_TIMER)
+    let button = down(1) || down(2) || down(4) || down(5) || down(6)
+    if b.hold.due(b.mods, mods_down(), button) { note(b.control, 9, 0) }
+    keep(b)
+}
+
 /// Installs and removes hooks and the raw mouse so there is nothing that no rule needs.
 fn sync() needs { User, Kernel, Hook, HookEntry, std.Unsafe } {
     let b = block()
@@ -439,6 +525,9 @@ fn raw_input(handle: u64, time: u32) needs { User, Kernel, Hook, HookEntry, std.
         let fired = b.tap.key(bit, (e.d0 & 0x1_0000) == 0, time)
         if bit == 8 && (e.d0 & 0x1_0000) != 0 { note(b.control, 8, 0) }
         if fired != 0 && (b.taps & fired) != 0 { note(b.control, 1, fired.to_i64()) }
+        keep(b)
+        hold(bit, (e.d0 & 0x1_0000) == 0)
+        b = block()
     } else {
         if b.mouse_hook != 0 && hook_lost(cell<u32>(MOUSE_RAW).read(), cell<u32>(MOUSE_SEEN).read()) {
             let _ = Hook.unhook(b.mouse_hook)
@@ -449,7 +538,12 @@ fn raw_input(handle: u64, time: u32) needs { User, Kernel, Hook, HookEntry, std.
         if (e.d1 | e.d3 | e.d4) != 0 { cell<u32>(MOUSE_RAW).write(time) }
         b.tap.expire(time)
         // Any button going down, or a wheel.
-        if (e.d1 & 0x0D55) != 0 { let _ = b.tap.key(0, true, time) }
+        if (e.d1 & 0x0D55) != 0 {
+            let _ = b.tap.key(0, true, time)
+            keep(b)
+            hold(0, true)
+            b = block()
+        }
     }
     let stale = b.key_hook == 0 && b.remaps != 0 || b.mouse_hook == 0 && b.natural != 0
     let raw = (b.raw_mouse != 0) != (b.mouse_hook != 0 || b.tap.stage != 0)
@@ -490,6 +584,10 @@ fn serve() needs { User, Kernel, Hook, HookEntry, Entry, std.Unsafe } {
         } else if m.message == WM_EVENT && m.hwnd == 0 {
             release_keys()
             end_drag()
+            drop_hold()
+        } else if m.message == 0x0113 && m.hwnd == window {
+            // WM_TIMER
+            hold_due()
         } else if m.message == WM_SYNC && m.hwnd == 0 {
             sync()
         } else if m.message == WM_TURN && m.hwnd == 0 {
@@ -577,6 +675,8 @@ fn watched(window: u64) -> bool needs { std.Unsafe } {
 /// True to swallow the button or the wheel.
 fn on_mouse(message: u32, m: MouseEvent) -> bool needs { User, Kernel, Hook, std.Unsafe } {
     if m.extra == OURS { return false }
+    // A button or a wheel we swallow never reaches raw input.
+    hold(0, true)
     let b = block()
     let button: u8 = match message {
         0x0201 | 0x0202 => 1
@@ -659,6 +759,68 @@ test "a modifier tapped twice fires once, within the times" {
     assert taps(mut win.Tapper {}, [(2, true, 1000), (2, false, 1250), (2, true, 1300), (2, false, 1350)]) == 0
     assert taps(mut win.Tapper {}, [(2, true, 1000), (2, false, 1100), (2, true, 1401), (2, false, 1450)]) == 0
     assert taps(mut win.Tapper {}, [(2, true, 1000), (2, false, 1100), (2, true, 1200), (2, false, 1450)]) == 0
+}
+
+/// What a holder of `want` says after these keys, each with the modifiers down once it has happened.
+fn holding(want: u8, events: [(u8, u8, bool)]) -> u8 {
+    let h = win.Holder {}
+    for (held, bit, down) in events { h.key(want, held, bit, down, false) }
+    h.stage
+}
+
+test "C10 your key held alone is timed, and counts when the time is up with no button down" {
+    let h = win.Holder {}
+    h.key(1, 1, 1, true, false)
+    assert h.stage == win.HOLD_TIMED
+    // The keyboard repeating it changes nothing.
+    h.key(1, 1, 1, true, false)
+    assert h.stage == win.HOLD_TIMED
+    assert h.due(1, 1, false) && h.stage == win.HOLD_SHOWN
+    h.key(1, 1, 1, true, false)
+    assert h.stage == win.HOLD_SHOWN
+    h.key(1, 0, 1, false, false)
+    assert h.stage == 0
+    let pressed = win.Holder { stage: win.HOLD_TIMED }
+    assert !pressed.due(1, 1, true) && pressed.stage == win.HOLD_SPENT
+    // Its release was never heard.
+    let lost = win.Holder { stage: win.HOLD_TIMED }
+    assert !lost.due(1, 0, false) && lost.stage == win.HOLD_SPENT
+}
+
+test "C10 anything else spends the hold until your key is let go and held again" {
+    // A shortcut pressed quickly, a button or the wheel, another modifier, a key held from before.
+    assert holding(1, [(1, 1, true), (1, 0, true)]) == win.HOLD_SPENT
+    assert holding(1, [(1, 1, true), (5, 4, true)]) == win.HOLD_SPENT
+    assert holding(1, [(1, 1, true), (1, 0, false)]) == win.HOLD_SPENT
+    // Still held after the other key has gone, and repeating.
+    assert holding(1, [(1, 1, true), (1, 0, true), (1, 0, false), (1, 1, true)]) == win.HOLD_SPENT
+    assert holding(1, [(1, 1, true), (1, 0, true), (0, 1, false), (1, 1, true)]) == win.HOLD_TIMED
+    // Shown, and then something is pressed.
+    let h = win.Holder { stage: win.HOLD_SHOWN }
+    h.key(1, 1, 0, true, false)
+    assert h.stage == win.HOLD_SPENT
+    // Typing without your key, Shift among it, and AltGr, which is not Alt.
+    assert holding(1, [(0, 0, true), (0, 0, false), (4, 4, true), (4, 0, true), (0, 4, false)]) == 0
+    assert holding(1, [(2, 2, true), (3, 1, true)]) != win.HOLD_TIMED
+    // Shift first: that is not your key alone.
+    assert holding(1, [(4, 4, true), (5, 1, true)]) != win.HOLD_TIMED
+}
+
+test "C10 a key of two modifiers needs both, and nothing in between" {
+    assert holding(3, [(2, 2, true)]) == 0
+    assert holding(3, [(2, 2, true), (3, 1, true)]) == win.HOLD_TIMED
+    assert holding(3, [(1, 1, true), (3, 2, true)]) == win.HOLD_TIMED
+    assert holding(3, [(2, 2, true), (2, 0, true), (2, 0, false), (3, 1, true)]) == win.HOLD_SPENT
+    assert holding(3, [(2, 2, true), (3, 1, true), (1, 2, false)]) == win.HOLD_SPENT
+    assert holding(3, [(2, 2, true), (3, 1, true), (1, 2, false), (0, 1, false), (2, 2, true), (3, 1, true)]) == win.HOLD_TIMED
+}
+
+test "C10 the second press of a double tap is not a hold" {
+    let h = win.Holder {}
+    h.key(2, 2, 2, true, true)
+    assert h.stage == win.HOLD_SPENT
+    h.key(2, 0, 2, false, false)
+    assert h.stage == 0
 }
 
 test "anything between the taps cancels them" {

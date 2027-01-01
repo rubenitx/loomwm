@@ -230,3 +230,14 @@ test "C4 problems are said in the language asked for" {
     let (_, es) = loom.Settings.load("[layout]\ngap = \"x\"", .Es)
     assert es[0].message == "aquí va un número entero de 0 a 200"
 }
+
+test "C10 the reminder of the shortcuts is on unless the file says no" {
+    let (plain, _) = loom.Settings.load("")
+    assert plain.remind
+    let (off, problems) = loom.Settings.load("[keys]\nremind = false\n")
+    assert problems.is_empty() && !off.remind && off.mod_key == loom.MOD_ALT
+    let (wrong, told) = loom.Settings.load("[keys]\nremind = \"no\"\n")
+    assert wrong.remind && told.map(|p| p.path.clone()) == ["keys.remind"]
+    let written = loom.write_setting("# mine\n", "keys.remind", "false") ?? ""
+    assert !loom.Settings.load(written).0.remind && written.contains("# mine")
+}

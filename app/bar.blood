@@ -83,8 +83,10 @@ pub fn Strand.close(mut s: Strand, k: Kit) needs { win.Os, std.Unsafe } {
 pub fn Strand.show(mut s: Strand, mut k: Kit, b: Bar, open: Option<(u64, u64)>, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
     let first = s.last == 0
     s.last = now
-    if open.is_some() != s.tall {
-        s.tall = open.is_some()
+    // The reminder is as tall as an open island, but takes neither keyboard nor mouse.
+    let reminding = b.remind.is_some()
+    if (open.is_some() || reminding) != s.tall {
+        s.tall = open.is_some() || reminding
         if s.tall { s.reach(s.bounds.h) } else { s.lower_at = now + k.span(0.7) }
     }
     s.ui.show(mut k, islands(b, s.scale, Signs.read()), s.bounds.w, (CANVAS_H * s.scale).to_i32(), now)
@@ -104,7 +106,7 @@ pub fn Strand.show(mut s: Strand, mut k: Kit, b: Bar, open: Option<(u64, u64)>, 
             }
         }
         // The open one has its own window, and one that stepped aside has nothing to be clicked.
-        let wanted = here.is_some() && !(open is .Some((_, which)) && which == i)
+        let wanted = here.is_some() && !(open is .Some((_, which)) && which == i) && !(reminding && i == MIDDLE)
         if wanted != t.shown { if wanted { win.show(t.hwnd) } else { win.hide(t.hwnd) } }
         t.shown = wanted
         s.touch[i] = t
@@ -124,6 +126,9 @@ pub fn Strand.raise(s: Strand) needs { win.Os } {
     let _ = win.User.set_window_pos(s.picture, win.HWND_TOPMOST, 0, 0, 0, 0, keep)
     for t in s.touch { if t.shown { let _ = win.User.set_window_pos(t.hwnd, win.HWND_TOPMOST, 0, 0, 0, 0, keep) } }
 }
+
+/// Whether it is off the screen, for a program in full screen.
+pub fn Strand.aside(s: Strand) -> bool { s.away }
 
 /// Takes everything off the screen, for a program in full screen, or puts it back.
 pub fn Strand.step_aside(mut s: Strand, away: bool) needs { win.Os } {

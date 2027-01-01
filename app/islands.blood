@@ -50,6 +50,8 @@ pub struct Bar {
     pub panel: Option<Panel> = .None
     /// The window whose icon the pointer is on.
     pub peek: u64 = 0
+    /// Open while your key is held: the middle island says what it does.
+    pub remind: Option<Reminder> = .None
     /// Open when the island on the right has become the panel under the clock.
     pub status: Option<Status> = .None
     /// The volume and whether it is muted, for a moment after the wheel has changed it.
@@ -194,6 +196,7 @@ pub fn fitted(move groups: Vec<Group>, shown: u32, room: f32, scale: f32 = 1.0) 
 fn middle_width(b: Bar, scale: f32) -> f32 needs { glass.Ruler } {
     if b.panel is .Some(p) { return p.w }
     if b.search.is_some() { return SEARCH_W }
+    if b.remind is .Some(r) { return reminder_size(r, b.wide).0 }
     total_width(b.groups, b.shown, scale)
 }
 
@@ -299,6 +302,18 @@ fn strip(mut v: glass.View<Tap>, b: Bar, scale: f32, signs: Signs) needs { glass
             v.stack("search", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(SEARCH_W), h: .Fixed(search_height(s)), centred: true }, glass.Look {}) { v =>
                 v.enters(.Cut)
                 search_view(mut v, s, t, b.lang, b.light, signs)
+            }
+        }
+        return
+    }
+    if b.remind is .Some(r) {
+        let look = glass.Look { top: t.body, bottom: t.body_low, radius: 26.0, rim: t.rim, depth: .High, clip: true }
+        let (w, h) = reminder_size(r, b.wide)
+        v.stack("strip", glass.Frame { w: .Fixed(w), h: .Fixed(h) }, look) { v =>
+            v.springs(motion.Spring { duration: 0.42, bounce: 0.16 })
+            v.stack("reminder", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(w), h: .Fixed(h), centred: true }, glass.Look {}) { v =>
+                v.enters(.Cut)
+                reminder_view(mut v, r, b.wide, t)
             }
         }
         return

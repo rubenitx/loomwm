@@ -769,6 +769,8 @@ fn Running.through_lens(mut r: Running, m: win.Msg, now: u64) needs { Outside, s
                 return
             }
             let _ = win.User.release_capture()
+            // It falls where it is let go, which may be past the last move we heard of.
+            r.desk.carry(mut r.kit, m.x, m.y, now)
             let held: u64 = if r.desk.carried is .Some(c) { c.id } else { 0 }
             if r.desk.put_down() {
                 for s in r.desk.stages { s.unhand(r.kit, held) }

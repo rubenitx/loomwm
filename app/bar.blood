@@ -240,10 +240,12 @@ pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<T
         // WM_LBUTTONUP
         0x0202 => {
             if s.sliding != 0 {
+                // It stays where it is let go: a quick hand gets there without a move that says so.
+                let last: Option<Tap> = if s.point(m) is .Some((x, _)) { s.slid(x) } else { .None }
                 s.sliding = 0
                 let _ = win.User.release_capture()
                 let _ = s.ui.lift(k, now)
-                return .None
+                return last
             }
             let .Some(i) = s.ui.lift(k, now) else { return .None }
             s.ui.view.nodes[i].press.clone()

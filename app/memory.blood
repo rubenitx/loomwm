@@ -8,13 +8,19 @@ pub fn desk_file() -> Store needs { std.sys.Fs, win.Os } {
     desk
 }
 
-/// Writes down where every window is, only when that says something new.
-pub fn Running.keep_desk(mut r: Running) needs { std.sys.Fs, win.Os } {
+/// Has it written down where every window is, only when that says something new.
+pub fn Running.keep_desk(mut r: Running) needs { win.User } {
     // Nothing has been taken in yet: what was written last time still stands.
     if r.desk.waiting { return }
     let text = r.desk.save()
     if text == r.memory.text { return }
-    let old = std.mem.replace(mut r.memory.text, move text)
-    // Not written: it is still to be said.
-    if !r.memory.write() { r.memory.text = move old }
+    r.memory.text = move text
+    r.helper.ask(.Keep { path: r.memory.path.clone(), text: r.memory.text.clone() })
+}
+
+/// The last time, when leaving: here and now, because the helper may have left without getting to it.
+pub fn Running.keep_last_desk(mut r: Running) needs { win.User, std.sys.Fs } {
+    if r.desk.waiting { return }
+    r.memory.text = r.desk.save()
+    let _ = r.memory.write()
 }

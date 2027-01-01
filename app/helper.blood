@@ -1,0 +1,133 @@
+/// What can take long: what the shell of Windows is asked for (icons, the Start menu, the desktop
+/// picture), our own pictures, which come packed, and the disk. It is done on a thread of its own, so
+/// that the islands never wait for it.
+namespace app
+
+/// `key` is the number its picture is kept under.
+pub enum Ask {
+    Icon { key: u64, path: str }
+    /// The desktop picture out of focus, and a small sharp copy of it.
+    Haze { path: str }
+    Wall { path: str }
+    Logo
+    StartMenu
+    /// The desk file, as [[Store.write]] leaves it.
+    Keep { path: str, text: str }
+}
+
+pub enum Answer {
+    /// Nothing when there is no such picture.
+    Picture { key: u64, px: Option<win.Pixels> }
+    StartMenu(Vec<win.StartItem>)
+    /// The desk file could not be written.
+    NotKept
+}
+
+/// Posted to the window given to [[Helper.start]] with each answer, which [[answer_in]] takes out of it.
+pub const WM_ANSWER: u32 = 0x8014
+const WM_ASK: u32 = 0x8015
+
+@target(os: "windows")
+pub shareable extern service HelperEntry {
+    @c_symbol("loom_helper_thread") fn thread() -> std.ffi.CFn<u64>
+}
+
+/// The running thread.
+pub struct Helper {
+    priv thread: u64
+    priv tid: u32
+}
+
+pub fn Helper.start(window: u64) -> Helper needs { win.User, win.Kernel, win.Hook, HelperEntry, std.Unsafe } {
+    let tid: u32 = 0
+    let thread = win.Hook.create_thread(0, 0, std.ffi.CFn.raw(HelperEntry.thread()), window, 0, mut tid)
+    // Nobody can post to it until it has looked at its messages once.
+    while thread != 0 && win.User.post_thread_message(tid, 0, 0, 0) == 0 { if win.Hook.wait(thread, 1) == 0 { break } }
+    Helper { thread, tid }
+}
+
+/// Lets it do what it has been asked for, for two seconds at most: a disk or a network may not answer.
+pub fn Helper.stop(h: Helper) needs { win.User, win.Kernel, win.Hook } {
+    let _ = win.User.post_thread_message(h.tid, win.WM_QUIT, 0, 0)
+    let _ = win.Hook.wait(h.thread, 2000)
+    let _ = win.Kernel.close(h.thread)
+}
+
+pub fn Helper.ask(h: Helper, move a: Ask) needs { win.User } {
+    let boxed = std.hot.box_new_shared(move a)
+    if win.User.post_thread_message(h.tid, WM_ASK, boxed, 0) == 0 { let _ = std.hot.try_box_drop<Ask>(boxed) }
+}
+
+/// The answer a [[WM_ANSWER]] brings in its `wparam`.
+pub fn answer_in(wparam: u64) -> Option<Answer> { std.hot.try_box_into_inner<Answer>(wparam) }
+
+@c_fn("loom_helper_thread")
+fn helper_thread(window: u64) -> u32 {
+    provide { std.Unsafe, std.sys.SystemFs, win.User, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch } { serve(window) }
+    0
+}
+
+fn serve(window: u64) needs { std.sys.Fs, win.User, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
+    let m = win.Msg {}
+    let _ = win.User.peek_message(mut m, 0, 0, 0, 0)
+    // The shell only works for threads that have said how they use COM.
+    let _ = win.Rt.initialize(0)
+    while win.User.get_message(mut m, 0, 0, 0) > 0 {
+        if m.hwnd != 0 || m.message != WM_ASK {
+            let _ = win.User.dispatch_message(m)
+            continue
+        }
+        let .Some(ask) = std.hot.try_box_into_inner<Ask>(m.wparam) else { continue }
+        for a in move done(ask) {
+            let boxed = std.hot.box_new_shared(move a)
+            if win.User.post_message(window, WM_ANSWER, boxed, 0) == 0 { let _ = std.hot.try_box_drop<Answer>(boxed) }
+        }
+    }
+}
+
+fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
+    match ask {
+        .Icon { key, path } => [.Picture { key, px: win.icon_of(path, 48) }]
+        .Haze { path } => {
+            let .Some(p) = win.preview_of(path, 128, 72) else { return [.Picture { key: HAZE, px: .None }] }
+            [.Picture { key: HAZE, px: .Some(win.Pixels { bgra: glass.soften(p.bgra, p.w, p.h, 5, 0.62), w: p.w, h: p.h }) }]
+        }
+        .Wall { path } => [.Picture { key: WALL, px: win.preview_of(path, 768, 432) }]
+        .Logo => logo_pictures()
+        .StartMenu => [.StartMenu(win.start_items())]
+        .Keep { path, text } => {
+            let file = Store { path: path.clone(), text: text.clone() }
+            if file.write() { [] } else { [.NotKept] }
+        }
+    }
+}
+
+/// The logo and its pieces, the small one of the settings first.
+fn logo_pictures() -> Vec<Answer> {
+    let out: Vec<Answer> = []
+    for (key, packed) in [(LOGO_SMALL, app.logo.SMALL.to_vec()), (LOGO_LEFT, app.logo.LEFT.to_vec()), (LOGO_RIGHT, app.logo.RIGHT.to_vec()), (LOGO_LIT, app.logo.LIT.to_vec()), (LOGO, app.logo.WHOLE.to_vec())] {
+        let read: Option<image.Image> = try image.decode(packed, image.Caps.default())
+        if move read is .Some(p) { out.push(.Picture { key, px: .Some(win.Pixels { bgra: glass.premultiplied(p.pixels), w: p.w, h: p.h }) }) }
+    }
+    out.push(.Picture { key: HALO, px: .Some(win.Pixels { bgra: glass.halo(160, 0xFFB45A), w: 160, h: 160 }) })
+    out
+}
+
+test "every picture of the logo comes out whole" {
+    let keys: Vec<u64> = []
+    for a in logo_pictures() {
+        if a is .Picture { key, px: .Some(p) } {
+            assert p.bgra.len() == (p.w * p.h * 4).to_u64() && p.w == p.h
+            keys.push(key)
+        }
+    }
+    assert keys == [LOGO_SMALL, LOGO_LEFT, LOGO_RIGHT, LOGO_LIT, LOGO, HALO]
+}
+
+test "a question crosses from one thread to another once" {
+    let boxed = std.hot.box_new_shared(Ask.Icon { key: 7, path: "C:\\x.exe" })
+    let there = std.hot.try_box_into_inner<Ask>(boxed)
+    assert there is .Some(.Icon { key: 7, path: "C:\\x.exe" })
+    // Anybody can post any number to our window.
+    assert answer_in(boxed).is_none() && answer_in(0).is_none() && answer_in(12345).is_none()
+}

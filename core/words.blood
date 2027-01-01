@@ -48,12 +48,29 @@ pub fn Lang.command(l: Lang, c: Command) -> str {
         .Close => l.say("Cerrar la ventana", "Close the window")
         .Overview => l.say("Vista general", "Overview")
         .Search => l.say("Buscar", "Search")
-        .Settings => l.say("Ajustes", "Settings")
+        .Settings => l.say("Ajustes de loomwm", "loomwm settings")
         .Clock => l.say("Panel del reloj", "Panel under the clock")
         .Welcome => l.say("Bienvenida", "Welcome tour")
         .Pause => l.say("Pausar loomwm", "Pause loomwm")
         .Reload => l.say("Recargar los ajustes", "Reload settings")
         .Quit => l.say("Salir de loomwm", "Quit loomwm")
+    }
+}
+
+/// Other words people look for a command by; nothing for those that say it all.
+pub fn Lang.also(l: Lang, c: Command) -> str {
+    match c {
+        .Settings => l.say("configuración opciones preferencias atajos teclas", "options preferences configuration shortcuts keys")
+        .Clock => l.say("calendario fecha hora volumen sonido batería", "calendar date time volume sound battery")
+        .Welcome => l.say("ayuda tutorial aprender", "help tutorial learn")
+        .Overview => l.say("escritorios tareas todas las ventanas", "workspaces tasks all windows")
+        .Mosaic => l.say("cuadrícula rejilla", "grid tile")
+        .Wide => l.say("maximizar agrandar", "maximize maximise enlarge")
+        .Wider | .WidthNext => l.say("agrandar ensanchar", "enlarge widen grow")
+        .Narrower | .WidthPrevious => l.say("achicar encoger reducir", "shrink reduce")
+        .Pause => l.say("desactivar parar", "disable stop")
+        .Quit => l.say("cerrar apagar", "exit close")
+        _ => ""
     }
 }
 

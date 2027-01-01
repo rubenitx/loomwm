@@ -239,7 +239,10 @@ pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
     if d.level.contains(id) && d.world.is_shelved(id) && win.is_on_top(id) { win.off_top(id) }
     let .Some(o) = d.consider(id) else { return false }
     d.watch_process(id)
-    if d.world.is_shelved(id) { d.world.unshelve(o) } else { d.world.open(o) }
+    if d.world.is_shelved(id) { return d.world.unshelve(o) }
+    // A new one has nothing painted yet that should stay whole, so it takes its size at once.
+    if d.known.lookup(id) is .Some(k) { d.known.insert(id, Known { at: .None, ..k }) }
+    d.world.open(o)
 }
 
 /// A window has gone, or is out of sight for a while: minimised, hidden or on another virtual desktop.
@@ -1077,14 +1080,11 @@ pub fn Desk.focus_real(d: Desk, insist: bool) needs { win.Os } {
 
 // ---------------------------------------------------------------- programs and the mouse
 
-/// Reads a program's icon and the light in it. True when it has one.
-pub fn Desk.read_icon(mut d: Desk, mut k: Kit, program: u64) -> bool needs { win.Os, std.Unsafe } {
-    let .Some(p) = d.programs.get_view(program) else { return false }
-    let .Some(px) = win.icon_of(p.face, 48) else { return false }
-    k.keep_picture(program, px.bgra, px.w, px.h)
-    let read = Program { name: p.name.clone(), path: p.path.clone(), face: p.face.clone(), icon: program, light: glass.light_of(px.bgra) }
-    d.programs.insert(program, move read)
-    true
+/// The icon of a program has been read: it is shown from now on, and the light in it is the program's.
+pub fn Desk.take_icon(mut d: Desk, program: u64, bgra: [u8]) {
+    let .Some(p) = d.programs.get_view(program) else { return }
+    let known = Program { name: p.name.clone(), path: p.path.clone(), face: p.face.clone(), icon: program, light: glass.light_of(bgra) }
+    d.programs.insert(program, move known)
 }
 
 /// Whether a window has just been taken by its inside, to move it, and not by an edge to stretch it.

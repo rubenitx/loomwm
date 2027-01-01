@@ -136,37 +136,42 @@ pub fn glow(radius: f64, short: f64, blur: f64, strength: f64) -> Art {
     a
 }
 
-/// Gaussian blur of a square of side `w`, one axis at a time; outside the square is empty.
+/// A square of side `w` out of focus by `sigma`; outside the square is empty. Three averages in a row
+/// look like the bell of a lens and, unlike it, cost the same however soft the shadow is.
 fn blurred(src: Vec<f64>, w: u64, sigma: f64) -> Vec<f64> {
-    if sigma < 0.3 { return src.clone() }
-    let r = std.f64.ceil(sigma * 2.6).to_u64()
-    let kernel: Vec<f64> = Vec.with_capacity<f64>(r + 1)
-    let total: f64 = 0.0
-    for i in 0..=r {
-        let k = std.f64.exp(-(i * i).to_f64() / (2.0 * sigma * sigma))
-        kernel.push(k)
-        total += if i == 0 { k } else { 2.0 * k }
+    let out = src.clone()
+    for r in averages(sigma) {
+        if r == 0 { continue }
+        out = averaged(out, w, r, 1, w)
+        out = averaged(out, w, r, w, 1)
     }
-    let mid: Vec<f64> = Vec.with_capacity<f64>(w * w)
-    for row in 0..w {
-        for col in 0..w {
-            let s = src[row * w + col] * kernel[0]
-            for i in 1..=r {
-                if col >= i { s += src[row * w + col - i] * kernel[i] }
-                if col + i < w { s += src[row * w + col + i] * kernel[i] }
-            }
-            mid.push(s / total)
-        }
-    }
-    let out: Vec<f64> = Vec.with_capacity<f64>(w * w)
-    for row in 0..w {
-        for col in 0..w {
-            let s = mid[row * w + col] * kernel[0]
-            for i in 1..=r {
-                if row >= i { s += mid[(row - i) * w + col] * kernel[i] }
-                if row + i < w { s += mid[(row + i) * w + col] * kernel[i] }
-            }
-            out.push(s / total)
+    out
+}
+
+/// How many pixels at each side the three averages take, so that together they spread as much as a bell
+/// of `sigma`. Each of them spreads `((2r + 1)^2 - 1) / 12`.
+fn averages(sigma: f64) -> [u64; 3] {
+    let spread = 12.0 * sigma * sigma
+    let r = std.f64.floor((std.f64.sqrt(spread / 3.0 + 1.0) - 1.0) / 2.0).to_u64()
+    let narrow = (2 * r + 1).to_f64()
+    // How many of the three stay at `r`; the others take one more.
+    let n = ((3.0 * (narrow + 2.0) * (narrow + 2.0) - spread - 3.0) / (4.0 * narrow + 4.0)).round().to_u64()
+    [if n > 0 { r } else { r + 1 }, if n > 1 { r } else { r + 1 }, if n > 2 { r } else { r + 1 }]
+}
+
+/// The average of each pixel with its `r` neighbours at both sides along lines whose pixels are `step`
+/// apart; `next` leads to the following line.
+fn averaged(src: Vec<f64>, w: u64, r: u64, step: u64, next: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(src.len(), 0.0)
+    let all = (2 * r + 1).to_f64()
+    for line in 0..w {
+        let base = line * next
+        let sum: f64 = 0.0
+        for i in 0..std.num.min(r, w) { sum += src[base + i * step] }
+        for i in 0..w {
+            if i + r < w { sum += src[base + (i + r) * step] }
+            out[base + i * step] = sum / all
+            if i >= r { sum -= src[base + (i - r) * step] }
         }
     }
     out
@@ -208,4 +213,32 @@ test "the rim is brighter above than below" {
     let a = rim(18.0, 36.0, 1.0, 0.3, 0.06)
     let mid = a.side / 2
     assert at(a, mid, 0) > 60 && at(a, mid, a.side - 1) < 25 && at(a, mid, mid) == 0
+}
+
+/// What a lens does, sample by sample.
+fn exactly_blurred(src: Vec<f64>, w: u64, sigma: f64) -> Vec<f64> {
+    let bell: fn(u64, u64, f64) -> f64 = { a, b, sigma =>
+        let d = if a > b { a - b } else { b - a }
+        std.f64.exp(-(d * d).to_f64() / (2.0 * sigma * sigma))
+    }
+    let total: f64 = 0.0
+    for i in 0..400u64 { total += bell(i, 200, sigma) }
+    let mid: Vec<f64> = Vec.filled(w * w, 0.0)
+    for row in 0..w { for col in 0..w { for i in 0..w { mid[row * w + col] += src[row * w + i] * bell(i, col, sigma) / total } } }
+    let out: Vec<f64> = Vec.filled(w * w, 0.0)
+    for row in 0..w { for col in 0..w { for i in 0..w { out[row * w + col] += mid[i * w + col] * bell(i, row, sigma) / total } } }
+    out
+}
+
+test "three averages are as soft as a lens, to the eye" {
+    let w: u64 = 40
+    let square: Vec<f64> = []
+    for row in 0..w { for col in 0..w { square.push(if row >= 14 && row < 26 && col >= 14 && col < 26 { 1.0 } else { 0.0 }) } }
+    for sigma in [1.2f64, 2.5, 4.0, 7.5] {
+        let (fast, exact) = (blurred(square, w, sigma), exactly_blurred(square, w, sigma))
+        // Of the darkest shadow there is, 0.42, that is four steps in 255.
+        for i in 0..w * w { assert (fast[i] - exact[i]).abs() < 0.04 }
+    }
+    // Nothing is out of focus by nothing.
+    assert blurred(square, w, 0.0) == square
 }

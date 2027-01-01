@@ -138,6 +138,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     r.listen_input()
     r.refresh(win.now_ns())
     r.ask_icons()
+    r.helper.ask(.Letters(r.kit.p))
     r.kit.want_haze(r.helper)
     r.ask_menu(win.now_ns())
     if r.store.fresh {

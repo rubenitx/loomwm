@@ -11,6 +11,8 @@ pub enum Ask {
     Wall { path: str }
     Logo
     StartMenu
+    /// Every letter in every weight, so that the first panel you open does not wait for the disk to read them.
+    Letters(win.Painter)
     /// The desk file, as [[Store.write]] leaves it.
     Keep { path: str, text: str }
 }
@@ -85,6 +87,8 @@ fn serve(window: u64) needs { std.sys.Fs, win.User, win.Rt, win.Shell, win.Gdi, 
     }
 }
 
+const LETTERS: str = "AÁBCDEÉFGHIÍJKLMNÑOÓPQRSTUÚVWXYZaábcdeéfghiíjklmnñoópqrstuúüvwxyz0123456789⅓½⅔ .,:;·…-–/%«»“”¿?()[]"
+
 fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
     match ask {
         .Icon { key, path } => [.Picture { key, px: win.icon_of(path, 48) }]
@@ -95,6 +99,10 @@ fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Shell, win.Gdi, win.Com
         .Wall { path } => [.Picture { key: WALL, px: win.preview_of(path, 768, 432) }]
         .Logo => logo_pictures()
         .StartMenu => [.StartMenu(win.start_items())]
+        .Letters(p) => {
+            for weight in [460u32, 480, 500, 520, 540, 550, 560, 600, 620, 640, 650, 660] { let _ = p.measure(LETTERS, win.Type { size: 13.0, weight }) }
+            []
+        }
         .Keep { path, text } => {
             let file = Store { path: path.clone(), text: text.clone() }
             if file.write() { [] } else { [.NotKept] }

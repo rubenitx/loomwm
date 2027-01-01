@@ -1,0 +1,43 @@
+/// The volume of the speakers in use.
+namespace win
+
+@target(os: "windows")
+pub shareable extern service Objects {
+    fn create(class: Guid, outer: u64, where: u32, iid: Guid, mut out: u64) -> i32 = "CoCreateInstance"
+}
+
+const ENUMERATOR: (u64, u64) = (0xbcde0395e52f467c, 0x8e3dc4579291692e)
+
+/// The volume control of the default speakers; 0 when there are none. Release it.
+pub fn speakers() -> u64 needs { Objects, Com, std.Unsafe } {
+    let devices: u64 = 0
+    // 23: in this process or in the system's.
+    if Objects.create(guid(ENUMERATOR), 0, 23, guid(abi.MM_DEVICE_ENUMERATOR), mut devices) < 0 { return 0 }
+    let device: u64 = 0
+    // 0, 1: what plays sound, for everything but calls.
+    let _ = Com.default_device(slot(devices, abi.MM_DEVICE_ENUMERATOR_GET_DEFAULT_AUDIO_ENDPOINT), devices, 0, 1, mut device)
+    release(devices)
+    if device == 0 { return 0 }
+    let volume: u64 = 0
+    let _ = Com.activate(slot(device, abi.MM_DEVICE_ACTIVATE), device, guid(abi.AUDIO_ENDPOINT_VOLUME), 23, 0, mut volume)
+    release(device)
+    volume
+}
+
+/// From 0 to 1, and whether it is muted.
+pub fn volume_of(v: u64) -> (f32, bool) needs { Com, std.Unsafe } {
+    if v == 0 { return (0.0, true) }
+    let level: f32 = 0.0
+    let muted: i32 = 0
+    let _ = Com.out_f(slot(v, abi.AUDIO_ENDPOINT_VOLUME_GET_MASTER_VOLUME_LEVEL_SCALAR), v, mut level)
+    let _ = Com.out_i(slot(v, abi.AUDIO_ENDPOINT_VOLUME_GET_MUTE), v, mut muted)
+    (level, muted != 0)
+}
+
+pub fn set_volume(v: u64, level: f32) needs { Com, std.Unsafe } {
+    if v != 0 { let _ = Com.f_p(slot(v, abi.AUDIO_ENDPOINT_VOLUME_SET_MASTER_VOLUME_LEVEL_SCALAR), v, std.num.clamp(level, 0.0, 1.0), 0) }
+}
+
+pub fn mute(v: u64, on: bool) needs { Com, std.Unsafe } {
+    if v != 0 { let _ = Com.i_p(slot(v, abi.AUDIO_ENDPOINT_VOLUME_SET_MUTE), v, if on { 1 } else { 0 }, 0) }
+}

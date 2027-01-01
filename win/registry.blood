@@ -1,0 +1,55 @@
+/// The few things loomwm reads or keeps in the registry of the user.
+namespace win
+
+@target(os: "windows")
+pub shareable extern service Registry {
+    fn read_value(root: u64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut data: [u8], mut len: u32) -> i32 = "RegGetValueW"
+    fn write_value(root: u64, @ptr path: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], len: u32) -> i32 = "RegSetKeyValueW"
+    fn delete_value(root: u64, @ptr path: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+}
+
+const CURRENT_USER: u64 = 0xFFFF_FFFF_8000_0001
+const RUN: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+/// Where the "Startup apps" page of Windows keeps what the user turned off.
+const RUN_APPROVED: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
+
+/// A value's bytes, `flags` being the `RRF_*` types accepted.
+fn value_of(path: str, name: str, flags: u32) -> Option<Vec<u8>> needs { Registry } {
+    let data: Vec<u8> = Vec.filled(2048, 0)
+    let len: u32 = 2048
+    if Registry.read_value(CURRENT_USER, wide(path), wide(name), flags, 0, mut data, mut len) != 0 { return .None }
+    data.truncate(len.to_u64())
+    .Some(data)
+}
+
+/// Whether the taskbar and the rest of the system are light. What programs use is another setting.
+pub fn system_is_light() -> bool needs { Registry } {
+    // 0x10: a 32-bit number.
+    let .Some(v) = value_of("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme", 0x10) else { return false }
+    v.len() == 4 && v[0] != 0
+}
+
+/// Whether Windows starts us when the user signs in, and nobody turned it off in its own settings.
+pub fn starts_with_windows() -> bool needs { Registry } {
+    // 0x02: text. 0x08: bytes, whose first one is odd when it was turned off.
+    if value_of(RUN, CLASS_NAME, 0x02).is_none() { return false }
+    let .Some(v) = value_of(RUN_APPROVED, CLASS_NAME, 0x08) else { return true }
+    v.is_empty() || v[0] % 2 == 0
+}
+
+pub fn start_with_windows(on: bool) needs { Registry, Kernel } {
+    let _ = Registry.delete_value(CURRENT_USER, wide(RUN_APPROVED), wide(CLASS_NAME))
+    if !on {
+        let _ = Registry.delete_value(CURRENT_USER, wide(RUN), wide(CLASS_NAME))
+        return
+    }
+    let line = wide("\"${own_path()}\"")
+    let _ = Registry.write_value(CURRENT_USER, wide(RUN), wide(CLASS_NAME), 1, line, (line.len() * 2).to_u32())
+}
+
+/// Where this program is.
+pub fn own_path() -> str needs { Kernel } {
+    let buf: Vec<u16> = Vec.filled(1024, 0)
+    let n = Kernel.module_path(0, mut buf, 1024)
+    text_from(buf, n.to_u64())
+}

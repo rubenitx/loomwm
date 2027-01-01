@@ -95,6 +95,51 @@ pub fn release_top(hwnd: u64) needs { System } {
     let _ = System.app_bar(1, mut d)
 }
 
+/// `MEMORYSTATUSEX`.
+@derive(Copy)
+@repr(C)
+pub struct MemoryUse {
+    pub size: u32 = 64
+    pub percent: u32 = 0
+    pub total: u64 = 0
+    pub free: u64 = 0
+    pub page_total: u64 = 0
+    pub page_free: u64 = 0
+    pub virtual_total: u64 = 0
+    pub virtual_free: u64 = 0
+    pub extended: u64 = 0
+}
+
+@target(os: "windows")
+pub shareable extern service Load {
+    /// Time all processors have spent since the start, in 100 ns; the kernel's includes the idle one.
+    fn times(mut idle: u64, mut kernel: u64, mut user: u64) -> i32 = "GetSystemTimes"
+    fn memory(mut m: MemoryUse) -> i32 = "GlobalMemoryStatusEx"
+}
+
+/// Processor time so far: all of it and the idle part. Two readings give the use between them.
+pub fn processor_times() -> (u64, u64) needs { Load } {
+    let idle: u64 = 0
+    let kernel: u64 = 0
+    let user: u64 = 0
+    let _ = Load.times(mut idle, mut kernel, mut user)
+    (kernel + user, idle)
+}
+
+/// Percent of the memory in use.
+pub fn memory_used() -> u32 needs { Load } {
+    let m = MemoryUse {}
+    let _ = Load.memory(mut m)
+    m.percent
+}
+
+/// Today: year, month and day.
+pub fn today() -> (i32, i32, i32) needs { System } {
+    let t = Clock {}
+    System.local_time(mut t)
+    (t.year.to_i32(), t.month.to_i32(), t.day.to_i32())
+}
+
 /// The user's region, like `es-ES`.
 pub fn locale_name() -> str needs { System } {
     let buf: Vec<u16> = Vec.filled(85, 0)

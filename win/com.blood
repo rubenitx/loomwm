@@ -44,6 +44,11 @@ pub shareable extern service Com {
     @indirect fn add_visual(fp: u64, o: u64, kid: u64, above: i32, sibling: u64) -> i32
     @indirect fn bind_handler(fp: u64, o: u64, context: u64, kind: Guid, iid: Guid, mut r: u64) -> i32
     @indirect fn next_item(fp: u64, o: u64, n: u32, mut item: u64, mut got: u32) -> i32
+    @indirect fn default_device(fp: u64, o: u64, flow: i32, role: i32, mut r: u64) -> i32
+    @indirect fn activate(fp: u64, o: u64, iid: Guid, context: u32, params: u64, mut r: u64) -> i32
+    @indirect fn out_f(fp: u64, o: u64, mut r: f32) -> i32
+    @indirect fn out_i(fp: u64, o: u64, mut r: i32) -> i32
+    @indirect fn i_p(fp: u64, o: u64, a: i32, b: u64) -> i32
     @indirect fn font_memory(fp: u64, o: u64, factory: u64, @ptr data: [u8], len: u32, owner: u64, mut r: u64) -> i32
 }
 

@@ -5,6 +5,7 @@ namespace win
 pub shareable extern service Launch {
     fn known_folder_item(id: Guid, flags: u32, token: u64, iid: Guid, mut out: u64) -> i32 = "SHGetKnownFolderItem"
     fn open(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn open_args(hwnd: u64, verb: u64, @ptr file: [u16], @ptr args: [u16], dir: u64, show: i32) -> u64 = "ShellExecuteW"
     fn free(p: u64) = "CoTaskMemFree"
 }
 
@@ -53,6 +54,11 @@ fn display_name(item: u64, kind: u32) -> str needs { Launch, Com, std.Unsafe } {
     }
     Launch.free(text)
     std.utf16.utf16_to_utf8_lossy(units)
+}
+
+/// Opens a file with a given program.
+pub fn open_with(program: str, file: str) -> bool needs { Launch } {
+    Launch.open_args(0, 0, wide(program), wide("\"$file\""), 0, 1) > 32
 }
 
 /// Opens a program, a file or an address as if you had double-clicked it.

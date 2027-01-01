@@ -149,6 +149,13 @@ pub fn Layer.scale(l: Layer, s: f32) needs { Com, std.Unsafe } {
     let _ = set_v3(l.visual, abi.VISUAL_PUT_SCALE, s, s, 1.0)
 }
 
+/// From here on its place is told from the middle of its parent's upper edge.
+pub fn Layer.hang_from_middle(l: Layer) needs { Com, std.Unsafe } {
+    let v2 = query(l.visual, abi.VISUAL2)
+    if v2 != 0 { let _ = Com.v3(slot(v2, abi.VISUAL2_PUT_RELATIVE_OFFSET_ADJUSTMENT), v2, Vec3 { x: 0.5, y: 0.0, z: 0.0 }) }
+    release(v2)
+}
+
 /// Follows its parent's size, `grow` larger on every side (negative to shrink).
 pub fn Layer.fill_parent(l: Layer, grow: f32) needs { Com, std.Unsafe } {
     let v2 = query(l.visual, abi.VISUAL2)

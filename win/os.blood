@@ -149,6 +149,9 @@ pub shareable extern service Kernel {
     fn process_path(process: u64, flags: u32, @ptr mut path: [u16], mut len: u32) -> i32 = "QueryFullProcessImageNameW"
     fn close(handle: u64) -> i32 = "CloseHandle"
     fn current_process_id() -> u32 = "GetCurrentProcessId"
+    fn module_path(module: u64, @ptr mut path: [u16], cap: u32) -> u32 = "GetModuleFileNameW"
+    fn watch_folder(@ptr path: [u16], below: i32, what: u32) -> u64 = "FindFirstChangeNotificationW"
+    fn watch_on(watch: u64) -> i32 = "FindNextChangeNotification"
 }
 
 @target(os: "windows")
@@ -185,7 +188,7 @@ pub shareable extern service Dwm {
 }
 
 /// Everything above, for one `provide` at the top of the program.
-pub layer Os = { User, Kernel, Rt, Draw, Dwm, Com, Entry, Dyn, Shell, Gdi, Scale, Version, System, Launch }
+pub layer Os = { User, Kernel, Rt, Draw, Dwm, Com, Entry, Dyn, Shell, Gdi, Scale, Version, System, Launch, Registry, Objects, Load }
 
 /// UTF-16 with its terminator, as the `W` functions read it.
 pub fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }

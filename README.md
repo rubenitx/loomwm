@@ -75,14 +75,17 @@ presses, <kbd>←</kbd> <kbd>→</kbd> change what is in hand.
   final size. A video or a game that takes the whole screen keeps it. Dialogs go with their window.
 - **No window is ever lost.** A second process, asleep, watches the first. If loomwm dies, it brings back every window that
   was out of sight and starts it again with the desk as it was: workspaces, order, widths.
+- **It always answers.** What takes long, like the disk, is done apart. A frozen program is never waited for, and when the
+  computer is busy your keys go first.
 - **It costs next to nothing.** The animations run inside Windows' own compositor, so nothing of ours runs while you work.
 
 | Measured on Windows Server 2025, 4 cores, no graphics card | |
 | --- | --- |
 | At rest, nine windows | 0 ms of processor in 20 s |
 | A terminal whose title spins twelve times a second | 0 ms of processor in 10 s |
-| 6,400 commands at random, programs opening and closing | 20 MB of private memory, 3 ms of processor each |
-| Download | 1.5 MB, two programs, nothing else to install |
+| 6,400 commands at random, programs opening and closing | 26 MB of private memory, 3 ms of processor each |
+| Every processor busy with something else | The strip answers a key in a tenth of a second, a quarter at worst |
+| Download | 1.7 MB, two programs, nothing else to install |
 
 - **Several monitors**, each with its own strip and scale. Unplug one and its workspaces wait on another; plug it again and they
   go back, each window to its place.

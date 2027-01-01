@@ -1,7 +1,7 @@
 /// loomwm itself: the window manager and its islands.
 Package {
     name: "app"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "app.main"
     windows: Windows { icon: "loomwm.ico", product: "loomwm", description: "loomwm" }
     caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]

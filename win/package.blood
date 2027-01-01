@@ -2,7 +2,7 @@
 /// There is no C in this package: COM methods go through their vtable slots (`abi.blood`).
 Package {
     name: "win"
-    version: "0.2.0"
+    version: "0.3.0"
     caps: []
     ffi: Ffi {
         symbols: ["*", "@indirect"]

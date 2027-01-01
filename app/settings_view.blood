@@ -39,7 +39,7 @@ pub struct Panel {
     pub signs: Signs = Signs {}
     /// Which of the things to press the keyboard is on; none until Tab is used.
     pub hand: Option<u64> = .None
-    pub version: str = "0.2.0"
+    pub version: str = "0.3.0"
 }
 
 const HERO_Y: f32 = 78.0

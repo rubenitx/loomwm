@@ -177,8 +177,12 @@ pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<T
             let over = s.ui.over()
             let hand: u64 = if over.is_some() { 32649 } else { 32512 }
             let _ = win.User.set_window_long(m.hwnd, win.GWL_USERDATA, win.User.load_cursor(0, hand).to_i64())
-            let .Some(i) = over else { return .None }
-            if s.ui.view.nodes[i].press is .Some(.Record(c)) { .Some(.Try(c)) } else { .None }
+            let .Some(i) = over else { return .Some(.Peek(0)) }
+            match s.ui.view.nodes[i].press {
+                .Some(.Record(c)) => .Some(.Try(c))
+                .Some(.Window(id)) => .Some(.Peek(id))
+                _ => .Some(.Peek(0))
+            }
         }
         // WM_MOUSEWHEEL
         0x020A => {
@@ -188,7 +192,12 @@ pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<T
         // WM_MOUSELEAVE
         0x02A3 => {
             s.ui.pointer_gone(mut k, now)
-            .None
+            .Some(.Peek(0))
+        }
+        // WM_MBUTTONUP
+        0x0208 => {
+            let .Some(i) = s.ui.over() else { return .None }
+            if s.ui.view.nodes[i].press is .Some(.Window(id)) { .Some(.Shut(id)) } else { .None }
         }
         // WM_LBUTTONDOWN
         0x0201 => {

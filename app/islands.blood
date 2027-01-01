@@ -57,6 +57,10 @@ pub enum Slider { Gap, Volume }
 /// What a click on the islands asks for.
 pub enum Tap {
     Window(u64)
+    /// The middle button on its icon closes a window.
+    Shut(u64)
+    /// The pointer is over its icon; 0 when it is over none.
+    Peek(u64)
     Space(u32)
     Menu
     Status

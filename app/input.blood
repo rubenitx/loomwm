@@ -50,6 +50,9 @@ fn wants(s: loom.Settings, control: u64) -> Option<win.Wants> {
 /// When the dragged window wants to be looked at again.
 pub fn Hands.due(h: Hands) -> Option<u64> { if h.drag is .Some(d) { .Some(d.next) } else { .None } }
 
+/// The window in the air, if one is being moved.
+pub fn Hands.carrying(h: Hands) -> Option<u64> { if h.drag is .Some(d) { if d.resize { .None } else { .Some(d.id) } } else { .None } }
+
 /// Which windows a `mod` click can take hold of.
 pub fn Hands.watch(h: Hands, s: loom.Scene) needs { std.Unsafe } {
     let ids: Vec<u64> = []
@@ -91,6 +94,7 @@ fn Running.input_note(mut r: Running, what: win.Heard, x: i32, y: i32, now: u64)
             if r.desk.grab(window) is .Some(start) { r.hands.drag = .Some(Drag { id: window, from: (x, y), start, resize }) }
         }
         .Drop | .Cancel => {
+            r.hint.close(r.kit)
             let .Some(d) = r.hands.drag else { return }
             r.hands.drag = .None
             if what == .Cancel {

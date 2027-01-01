@@ -864,19 +864,31 @@ pub fn Desk.read_icon(mut d: Desk, mut k: Kit, program: u64) -> bool needs { win
     true
 }
 
-/// The user let go of a window they were moving or resizing by hand.
-pub fn Desk.dropped(mut d: Desk, id: u64) -> bool needs { win.Os } {
+/// Whether a window has just been taken by its inside, to move it, and not by an edge to stretch it.
+pub fn taken_whole(id: u64) -> bool needs { win.Os } {
+    let p = win.Point {}
+    let _ = win.User.cursor_pos(mut p)
+    let r = to_rect(win.frame_of(id))
+    // What is left of the edges that stretch it.
+    let edge: i32 = 7
+    loom.Rect.of(r.x + edge, r.y + edge / 2, r.w - edge * 2, r.h - edge * 3 / 2).contains(p.x, p.y)
+}
+
+/// The user let go of a window they were moving (`whole`) or resizing by hand.
+pub fn Desk.dropped(mut d: Desk, id: u64, whole: bool) -> bool needs { win.Os } {
     let .Some(k) = d.known.lookup(id) else { return false }
     let at = to_rect(win.frame_of(id))
-    let was = k.at ?? at
     // It is wherever the user left it, so it has to be placed again even if the model stays.
     d.known.insert(id, Known { at: .Some(at), ..k })
-    if at.w == was.w && at.h == was.h {
+    let tiled = if seat_in(d.scene, id) is .Some(s) { s.kind is .Tiled } else { false }
+    if whole && tiled {
+        // Near the edge of the screen Windows gives it another size; where it goes is still up to us.
         let p = win.Point {}
         let _ = win.User.cursor_pos(mut p)
         d.land_at(id, p.x, p.y)
+    } else {
+        let _ = d.world.resized(id, at)
     }
-    let _ = d.world.resized(id, at)
     true
 }
 

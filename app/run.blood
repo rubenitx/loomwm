@@ -55,8 +55,14 @@ struct Running {
     /// What we have done to the taskbar, and how it was before we hid it.
     bar_style: loom.TaskbarStyle = .Standard
     bar_before: Option<u32> = .None
-    /// Somebody is moving or resizing a window by its own edges.
+    /// Somebody is moving or resizing a window by its own title or edges; `carried` is the one being
+    /// moved, 0 when none is, and `next_look` when to look again where it would land.
     dragging: bool = false
+    carried: u64 = 0
+    next_look: u64 = 0
+    hint: Hint = Hint {}
+    /// The window whose icon the pointer is over.
+    peek: u64 = 0
     /// Sent by the shell when its taskbar is new: it has forgotten us.
     taskbar_message: u32
     /// Commands whose shortcut another program has already.
@@ -124,6 +130,8 @@ fn Running.rest(mut r: Running) needs { win.Os, std.Unsafe } {
     for (due, _, _) in r.newcomers { next = std.num.min(next, due) }
     for (due, _) in r.later { next = std.num.min(next, due) }
     if r.hands.due() is .Some(due) { next = std.num.min(next, due) }
+    if r.carried != 0 { next = std.num.min(next, r.next_look) }
+    if r.hint.tick(mut r.kit, now) is .Some(due) { next = std.num.min(next, due) }
     for s in mut r.strands { if s.tick(mut r.kit, now) is .Some(due) { next = std.num.min(next, due) } }
     if !r.desk.unread.is_empty() || !r.wanted.is_empty() || r.stale_haze || r.stale_menu { next = now }
     let ms: u32 = if next <= now { 0 } else { ((next - now) / 1_000_000).to_u32() + 1 }
@@ -139,6 +147,7 @@ fn Running.rest(mut r: Running) needs { win.Os, std.Unsafe } {
 /// What is due between messages.
 fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.drag_beat(now)
+    r.show_landing(now)
     let arrived = false
     let down = false
     for i in 0..r.desk.stages.len() {
@@ -202,6 +211,24 @@ fn Running.settle(mut r: Running, insist: bool, now: u64) needs { Outside, std.U
         loom.place(mut r.recent, 0, id)
     }
     r.draw_islands(now)
+}
+
+/// While a window is in the air, lights the place it would take.
+fn Running.show_landing(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let held = r.hands.carrying()
+    let id = held ?? r.carried
+    if id == 0 || (held.is_none() && now < r.next_look) { return }
+    r.next_look = now + SECOND / 40
+    let p = win.Point {}
+    let _ = win.User.cursor_pos(mut p)
+    let landing = r.desk.world.drop_at(id, p.x, p.y)
+    let light = if r.desk.program_of(id) is .Some(x) { light_for(r.desk.settings.look, x.light) } else { glass.PLAIN_LIGHT }
+    for m in r.desk.world.monitors {
+        if m.bounds.contains(p.x, p.y) {
+            r.hint.show(mut r.kit, r.desk.world.landing_mark(landing), light, m, now)
+            return
+        }
+    }
 }
 
 /// The islands step aside on the monitors that a program has taken whole.
@@ -281,7 +308,7 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
     let date = win.date_text()
     let battery = win.battery()
     for i in 0..r.strands.len() {
-        let b = bar_of(r.desk, r.strands[i].monitor)
+        let b = bar_of(r.desk, r.strands[i].monitor, r.peek)
         b.clock = clock.clone()
         b.date = date.clone()
         b.battery = battery
@@ -305,7 +332,7 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
 }
 
 /// What the islands of a monitor say.
-fn bar_of(d: Desk, monitor: u64) -> Bar needs { win.User } {
+fn bar_of(d: Desk, monitor: u64, peek: u64) -> Bar needs { win.User } {
     let shown = d.world.shown_on(monitor) ?? 1
     let here = d.world.focused_monitor() == .Some(monitor)
     let groups: Vec<Group> = []
@@ -322,7 +349,11 @@ fn bar_of(d: Desk, monitor: u64) -> Bar needs { win.User } {
     }
     let b = Bar { groups, shown, shows: d.settings.island }
     let focus = if here { d.scene.focus } else { space_named(d, shown) }
-    if focus is .Some(id) {
+    // Pointing at an icon asks what it is.
+    let named: Option<u64> = .None
+    for g in b.groups { for c in g.cells { if c.window == peek { named = .Some(peek) } } }
+    let about = if named.is_some() { named } else { focus }
+    if about is .Some(id) {
         if d.program_of(id) is .Some(p) {
             b.app_name = p.name.clone()
             b.light = match d.settings.look.light { .App => p.light, .Color(c) => 0xFF00_0000 | c }
@@ -490,6 +521,11 @@ fn Running.tapped(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe,
             r.follow(now)
         }
         .Space(n) => r.obey(.Space(n), now)
+        .Shut(id) => { let _ = win.User.post_message(id, win.WM_CLOSE, 0, 0) }
+        .Peek(id) => if id != r.peek {
+            r.peek = id
+            r.draw_islands(now)
+        }
         .Menu => r.obey(.Settings, now)
         .Found(i) => r.choose(i, now)
         _ => r.act(t, now)
@@ -707,12 +743,17 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
         // EVENT_DRAG_START
         0x000A => {
             r.dragging = true
+            r.carried = if r.desk.manages(id) && taken_whole(id) { id } else { 0 }
+            r.next_look = now + SECOND / 10
             r.aura.dim()
         }
         // EVENT_DRAG_END
         0x000B => {
+            let whole = r.carried == id
             r.dragging = false
-            if r.desk.dropped(id) { r.refresh(now) } else { r.mark_focus() }
+            r.carried = 0
+            r.hint.close(r.kit)
+            if r.desk.dropped(id, whole) { r.refresh(now) } else { r.mark_focus() }
         }
         _ => {}
     }
@@ -786,6 +827,7 @@ fn Running.describe(r: Running) -> str needs { win.Os } {
 
 fn Running.finish(mut r: Running) needs { win.Os, std.Unsafe } {
     r.hands.stop()
+    r.hint.close(r.kit)
     for h in r.hooks { let _ = win.User.unhook_events(h) }
     let _ = r.desk.stop_watching(std.u64.MAX)
     let _ = win.User.deregister_shell_hook(r.control)

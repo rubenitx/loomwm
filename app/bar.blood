@@ -185,6 +185,11 @@ fn Strand.slid(s: Strand, x: i32) -> Option<Tap> {
 
 /// Follows the mouse. Answers what was clicked, dragged or pointed at.
 pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<Tap> needs { win.Os, std.Unsafe } {
+    // A button acts on what is under it. What we last heard of the pointer may be stale: the leave of the
+    // island it came from can arrive after its one move over this one, as with a touch screen.
+    if m.message == 0x0201 || m.message == 0x0202 || m.message == 0x0208 {
+        if s.point(m) is .Some((x, y)) { let _ = s.ui.pointer(mut k, x, y, now) }
+    }
     match m.message {
         // WM_MOUSEMOVE
         0x0200 => {

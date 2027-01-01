@@ -415,7 +415,7 @@ fn Running.chosen_in_tour(mut r: Running, path: str, now: u64) needs { Outside, 
 /// A shortcut pressed during the welcome acts on the model. False for those that are not for it.
 fn Running.practise(mut r: Running, c: loom.Command, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
     let .Some(t) = r.tour() else { return false }
-    if c is .Quit | .Settings | .Welcome { return false }
+    if !practised(c) { return false }
     let vk: u8 = if chord_of(r.desk.settings, c) is .Some(x) { x.vk() } else { 0 }
     let asked = t.step.asks().contains(c)
     r.with_panel() { p =>
@@ -427,6 +427,15 @@ fn Running.practise(mut r: Running, c: loom.Command, now: u64) -> bool needs { O
     r.soon(now + SECOND * 18 / 100, .Unstrike)
     r.draw_islands(now)
     true
+}
+
+/// Whether the welcome takes a command for its drawing. Not those that open, pause or end something of
+/// ours: the drawing has nothing to show for them, and paused there must be a way back.
+fn practised(c: loom.Command) -> bool { !(c is .Quit | .Settings | .Welcome | .Clock | .Pause) }
+
+test "in the welcome what opens, pauses or ends loomwm still does it" {
+    for c in [loom.Command.Quit, .Settings, .Welcome, .Clock, .Pause] { assert !practised(c) }
+    for c in [loom.Command.Focus(.Left), .Carry(.Right), .Search, .Overview, .Close] { assert practised(c) }
 }
 
 /// A key during the welcome.

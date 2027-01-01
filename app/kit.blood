@@ -22,6 +22,8 @@ pub struct Kit {
     priv pictures: Map<u64, u64>
     /// Which wallpaper the haze was made from.
     priv haze: u64 = 0
+    /// The pace of every movement: 2 takes twice as long as 1, and 0 is no movement at all.
+    pub pace: f32 = 1.0
 }
 
 /// `IInteropCompositorFactoryPartner`: the compositor the Windows shell uses for itself, which can
@@ -51,6 +53,12 @@ pub fn Kit.open() -> Option<Kit> needs { win.Os, std.Unsafe } {
 /// Whether live windows can be shown (see [[PARTNER]]).
 pub fn Kit.has_stage(k: Kit) -> bool { k.commit != 0 }
 pub fn Kit.device(k: Kit) -> u64 { k.commit }
+
+/// A spring at the pace of the settings.
+pub fn Kit.paced(k: Kit, s: motion.Spring) -> motion.Spring { motion.Spring { duration: std.num.max(s.duration * k.pace, 0.004), bounce: s.bounce } }
+
+/// What something that usually takes `seconds` takes at that pace, in nanoseconds.
+pub fn Kit.span(k: Kit, seconds: f32) -> u64 { (std.num.max(seconds * k.pace, 0.004).to_f64() * 1_000_000_000.0).to_u64() }
 
 pub fn Kit.flush(k: Kit) needs { win.Com, std.Unsafe } {
     if k.commit != 0 { let _ = win.call(k.commit, win.abi.D_COMPOSITION_DESKTOP_DEVICE_COMMIT) }

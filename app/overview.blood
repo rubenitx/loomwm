@@ -26,22 +26,35 @@ pub struct Plan {
     pub spots: Vec<Spot>
 }
 
-pub const FAR: f32 = 0.42
-const CARD_GAP: f32 = 44.0
+/// How the camera moves.
+pub const CAMERA: motion.Spring = motion.Spring { duration: 0.36, bounce: 0.0 }
+/// Logical pixels between workspaces, above the first one, where its name is, and below the last.
+const CARD_GAP: i32 = 44
+const HEAD: i32 = 42
+const FOOT: i32 = 22
 
 fn scaled(n: i32, z: f32) -> i32 { (n.to_f32() * z).round().to_i32() }
 
+/// How far the camera goes: two workspaces fit whole, where you are and where you could go.
+fn far_zoom(bounds: loom.Rect, work: loom.Rect, scale: f32) -> f32 {
+    let room = work.h - scaled(HEAD + CARD_GAP + FOOT, scale)
+    std.num.clamp(room.to_f32() / 2.0 / std.num.max(bounds.h, 1).to_f32(), 0.2, 0.42)
+}
+
 /// Lays out one monitor seen from afar.
 pub fn overview(w: loom.World, scene: loom.Scene, monitor: u64) -> Plan {
-    let out = Plan { zoom: FAR, cards: [], spots: [] }
     let bounds = loom.Rect {}
+    let work = loom.Rect {}
     let scale: f32 = 1.0
     for m in w.monitors {
         if m.id == monitor {
             bounds = m.bounds
+            work = m.work
             scale = m.scale.to_f32()
         }
     }
+    let zoom = far_zoom(bounds, work, scale)
+    let out = Plan { zoom, cards: [], spots: [] }
     let shown = w.shown_on(monitor) ?? 0
     let numbers: Vec<u32> = []
     let last: u32 = 0
@@ -52,23 +65,26 @@ pub fn overview(w: loom.World, scene: loom.Scene, monitor: u64) -> Plan {
     }
     let here: u64 = 0
     for i in 0..numbers.len() { if numbers[i] == shown { here = i } }
-    let cw = scaled(bounds.w, FAR)
-    let ch = scaled(bounds.h, FAR)
-    let step = ch + scaled(44, scale)
+    let cw = scaled(bounds.w, zoom)
+    let ch = scaled(bounds.h, zoom)
+    let step = ch + scaled(CARD_GAP, scale)
     let left = bounds.x + (bounds.w - cw) / 2
-    let top = bounds.y + (bounds.h - ch) / 2 + scaled(10, scale)
+    // One more, empty, to drop something in or to start afresh.
+    let more = !numbers.is_empty() && last == numbers[numbers.len() - 1] && last < loom.LAST_SPACE
+    let all = (numbers.len().to_i32() + (if more { 1 } else { 0 })) * step - scaled(CARD_GAP, scale)
+    let top = framed(work.y + scaled(HEAD, scale), work.bottom() - scaled(FOOT, scale), all, here.to_i32() * step, ch)
     for i in 0..numbers.len() {
         let n = numbers[i]
         let row = i.to_i32() - here.to_i32()
-        let card = loom.Rect.of(left, top + row * step, cw, ch)
+        let card = loom.Rect.of(left, top + i.to_i32() * step, cw, ch)
         let name: str = ""
         for s in w.spaces { if s.number == n { name = s.name.clone() ?? "" } }
         out.cards.push(Card { number: n, name, rect: card, here: n == shown })
         for pass in 0..2u64 {
             for seat in scene.seats {
                 if seat.space != n || seat.monitor != monitor || (seat.kind != .Tiled) != (pass == 1) { continue }
-                let x = card.x + scaled(seat.rect.x - bounds.x, FAR)
-                let y = card.y + scaled(seat.rect.y - bounds.y, FAR)
+                let x = card.x + scaled(seat.rect.x - bounds.x, zoom)
+                let y = card.y + scaled(seat.rect.y - bounds.y, zoom)
                 out.spots.push(Spot {
                     id: seat.id
                     rect: loom.Rect { x, y, ..seat.rect }
@@ -77,12 +93,24 @@ pub fn overview(w: loom.World, scene: loom.Scene, monitor: u64) -> Plan {
             }
         }
     }
-    // One more, empty, to drop something in or to start afresh.
-    if !numbers.is_empty() && last == numbers[numbers.len() - 1] && last < loom.LAST_SPACE {
-        let row = numbers.len().to_i32() - here.to_i32()
-        out.cards.push(Card { number: next_free(w, last), name: "", rect: loom.Rect.of(left, top + row * step, cw, ch), here: false, fresh: true })
-    }
+    if more { out.cards.push(Card { number: next_free(w, last), name: "", rect: loom.Rect.of(left, top + numbers.len().to_i32() * step, cw, ch), here: false, fresh: true }) }
     out
+}
+
+/// Where a pile of height `all` starts between `from` and `to`: in the middle when it fits, and else
+/// with what is at `at` in the middle, without leaving a hole at either end.
+fn framed(from: i32, to: i32, all: i32, at: i32, tall: i32) -> i32 {
+    let room = to - from
+    if all <= room { return from + (room - all) / 2 }
+    std.num.clamp(from + (room - tall) / 2 - at, to - all, from)
+}
+
+test "the overview shows everything there is, or you in the middle without holes" {
+    assert framed(100, 1100, 800, 0, 400) == 200
+    // Three that do not fit: the first one at the top, the second in the middle, the last at the bottom.
+    assert framed(100, 1100, 1400, 0, 400) == 100
+    assert framed(100, 1100, 1400, 500, 400) == -100
+    assert framed(100, 1100, 1400, 1000, 400) == -300
 }
 
 fn next_free(w: loom.World, after: u32) -> u32 {
@@ -127,7 +155,7 @@ pub fn Plan.card_at(p: Plan, x: i32, y: i32) -> Option<u32> {
 pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>, app_name: str, title: str, light: u32, dropping: Option<loom.Rect>, lang: loom.Lang) -> glass.View<u32> {
     let t = glass.OBSIDIAN
     let v = glass.View.new<u32>()
-    v.springs_all(motion.Spring { duration: 0.34, bounce: 0.0 })
+    v.springs_all(CAMERA)
     v.stack("marks", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {}) { v =>
         v.enters(.Cut)
         for c in p.cards {
@@ -164,9 +192,7 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>
             let y = (r.y - bounds.y).to_f32() / scale
             let w = r.w.to_f32() / scale
             let h = r.h.to_f32() / scale
-            v.block("light", glass.Frame { at: .Some((x - 4.0, y - 4.0)), w: .Fixed(w + 8.0), h: .Fixed(h + 8.0) }, glass.Look { radius: 9.0, glow: light })
-            // The camera is still on its way: the light waits for the window to arrive.
-            v.last_enters(.Fade, 0.24)
+            light_around(mut v, r, bounds, scale, light, 1.0)
             v.row("what", glass.Frame { at: .Some((x, y + h + 12.0)), w: .Fixed(w), justify: .Center }, glass.Look {}) { v =>
                 v.enters(.Rise(6.0), 0.26)
                 v.row("pill", glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(14.0, 0.0), gap: 8.0, align: .Center, max_w: 420.0 }, glass.Look { top: t.body, bottom: t.body_low, radius: 15.0, rim: t.rim, depth: .Island }) { v =>
@@ -175,6 +201,23 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>
                 }
             }
         }
+    }
+    v
+}
+
+fn light_around(mut v: glass.View<u32>, r: loom.Rect, bounds: loom.Rect, scale: f32, light: u32, fade: f32) {
+    let at = ((r.x - bounds.x).to_f32() / scale - 4.0, (r.y - bounds.y).to_f32() / scale - 4.0)
+    v.block("light", glass.Frame { at: .Some(at), w: .Fixed(r.w.to_f32() / scale + 8.0), h: .Fixed(r.h.to_f32() / scale + 8.0) }, glass.Look { radius: 9.0, glow: light, fade })
+}
+
+/// The light put out, around the window as it is with the camera close: where it starts from when the
+/// camera steps back, and where it returns with its window.
+pub fn near_light(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>, light: u32) -> glass.View<u32> {
+    let v = glass.View.new<u32>()
+    v.springs_all(CAMERA)
+    v.stack("marks", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {}) { v =>
+        v.enters(.Cut)
+        for s in p.spots { if focus == .Some(s.id) { light_around(mut v, s.near, bounds, scale, light, 0.0) } }
     }
     v
 }
@@ -192,9 +235,9 @@ test "every window is drawn inside or beside its own card" {
     let p = overview(w, w.scene(), 7)
     assert p.cards.len() == 3 && p.cards[2].fresh && p.cards[2].number == 3
     assert p.spots.len() == 3
-    // The workspace you are on is in the middle of the monitor.
+    // The workspace you are on is in the middle of what the islands and the taskbar leave.
     for c in p.cards {
-        if c.here { assert c.number == 2 && (c.rect.center_x() - 960).abs() <= 1 }
+        if c.here { assert c.number == 2 && (c.rect.center_x() - 960).abs() <= 1 && (c.rect.center_y() - 548).abs() <= 1 }
     }
     let s = p.spots[2]
     assert s.id == 3 && p.cards[1].rect.contains(s.rect.x + 4, s.rect.y + 4)
@@ -220,5 +263,5 @@ test "a point goes into a card and comes back" {
     let card = p.cards[0].rect
     let there = p.seen_from_afar(loom.Rect.of(900, 500, 100, 50), card, bounds)
     let (x, y) = p.seen_from_near(there.x, there.y, card, bounds)
-    assert (x - 900).abs() <= 2 && (y - 500).abs() <= 2 && there.w == 42
+    assert (x - 900).abs() <= 2 && (y - 500).abs() <= 2 && there.w == 41
 }

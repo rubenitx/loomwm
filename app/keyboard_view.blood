@@ -91,7 +91,8 @@ fn one_key(mut v: glass.View<Tap>, p: Panel, vk: u8, units: f32, unit: f32, t: g
             v.text(printed(to, p.lang), glass.Face { size: 13.0, weight: 650 }, light)
             v.text(printed(vk, p.lang), glass.Face { size: 10.0, weight: 500 }, t.ink3)
         } else {
-            v.text(printed(vk, p.lang), glass.Face { size: if units > 1.2 { 12.5 } else { 14.0 }, weight: 560 }, if picking { light } else { t.ink2 })
+            let name = printed(vk, p.lang)
+            v.text(name, glass.Face { size: if name.len() > 1 { 12.5 } else { 14.0 }, weight: 560 }, if picking { light } else { t.ink2 })
         }
     }
 }

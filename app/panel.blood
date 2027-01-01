@@ -127,6 +127,7 @@ fn Running.adopt(mut r: Running, move s: loom.Settings, now: u64) needs { Outsid
     let was = r.desk.settings.input
     let input = s.mod_key != r.desk.settings.mod_key || s.input.remap != was.remap || s.input.double_tap != was.double_tap || s.input.natural_scroll != was.natural_scroll
     r.desk.world.configure(s.layout.clone())
+    r.kit.pace = s.look.motion.to_f32()
     r.desk.settings = move s
     if keys { r.bind_keys() }
     if rules { r.desk.judge_again() }
@@ -163,7 +164,7 @@ fn Running.end_panel(mut r: Running, back: bool, now: u64) needs { Outside, std.
     r.panel = .None
     r.forget(.Try(.Quit))
     r.draw_islands(now)
-    r.soon(now + SECOND * 4 / 10, .Cover)
+    r.soon(now + r.kit.span(0.4), .Cover)
     win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }
@@ -358,7 +359,7 @@ fn Running.end_status(mut r: Running, back: bool, now: u64) needs { Outside, std
     r.status = .None
     r.forget(.Pulse)
     r.draw_islands(now)
-    r.soon(now + SECOND * 4 / 10, .Cover)
+    r.soon(now + r.kit.span(0.4), .Cover)
     win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }

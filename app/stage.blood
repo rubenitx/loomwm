@@ -253,7 +253,7 @@ pub fn Stage.play(mut s: Stage, mut k: Kit, moves: Vec<Move>, others: Vec<(u64, 
                 a.holder.place(x + w * inset, y + h * inset)
                 a.place = glass.Track.still(x + w * inset, y + h * inset)
                 a.grow = glass.Track.still(small, 0.0)
-                let up = a.fade.come(0.0, 0.0, 1.0, 0.0, motion.Spring { duration: 0.22, bounce: 0.0 }, 0.004, now)
+                let up = a.fade.come(0.0, 0.0, 1.0, 0.0, k.paced(motion.Spring { duration: 0.22, bounce: 0.0 }), 0.004, now)
                 win.play(a.holder.object, k.c.names.opacity, k.c.scalar(cues(up), a.fade.span))
             }
             s.actors.push(a)
@@ -265,7 +265,7 @@ pub fn Stage.play(mut s: Stage, mut k: Kit, moves: Vec<Move>, others: Vec<(u64, 
             s.send(k, mut a, r, m.zoom, spring, now)
         } else {
             a.leaving = true
-            let down = a.fade.go(0.0, 0.0, motion.Spring { duration: 0.18, bounce: 0.0 }, 0.004, now)
+            let down = a.fade.go(0.0, 0.0, k.paced(motion.Spring { duration: 0.18, bounce: 0.0 }), 0.004, now)
             if !down.is_empty() { win.play(a.holder.object, k.c.names.opacity, k.c.scalar(cues(down), a.fade.span)) }
             span = std.num.max(span, a.fade.span)
         }
@@ -340,12 +340,12 @@ fn Stage.desktop(s: Stage, mut k: Kit, at: loom.Rect, bare: bool) -> Option<Acto
 }
 
 fn fade_by(k: Kit, l: win.Layer, way: [win.Cue], seconds: f32) needs { win.Com, std.Unsafe } {
-    win.play(l.object, k.c.names.opacity, k.c.scalar(way, seconds))
+    win.play(l.object, k.c.names.opacity, k.c.scalar(way, std.num.max(seconds * k.pace, 0.004)))
 }
 
 /// Shows the overview, or moves it: the cards go to their places while [[Stage.play]] takes the
-/// windows to theirs.
-pub fn Stage.step_back(mut s: Stage, mut k: Kit, p: Plan, move marks: glass.View<u32>, spring: motion.Spring, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+/// windows to theirs. `from` is what is written at the very start.
+pub fn Stage.step_back(mut s: Stage, mut k: Kit, p: Plan, move from: glass.View<u32>, move marks: glass.View<u32>, spring: motion.Spring, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
     let opening = !s.held
     s.held = true
     for a in s.actors { if opening && a.fixed { fade_by(k, a.holder, [win.Cue { at: 1.0, x: 0.0, y: 0.0 }], 0.16) } }
@@ -353,6 +353,7 @@ pub fn Stage.step_back(mut s: Stage, mut k: Kit, p: Plan, move marks: glass.View
         s.haze.paint_with(k.picture(HAZE))
         fade_by(k, s.haze, [win.Cue { at: 1.0, x: 1.0, y: 0.0 }], 0.22)
         if s.marks.is_none() { s.marks = .Some(Surface.within<u32>(k, s.front, s.scale)) }
+        s.write(mut k, move from, now)
     }
     let here: u64 = 0
     for i in 0..p.cards.len() { if p.cards[i].here { here = i } }
@@ -403,7 +404,7 @@ pub fn Stage.write(mut s: Stage, mut k: Kit, move marks: glass.View<u32>, now: u
 }
 
 /// Ends the overview: the camera comes back to the workspace on show.
-pub fn Stage.step_in(mut s: Stage, mut k: Kit, here: u32, spring: motion.Spring, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+pub fn Stage.step_in(mut s: Stage, mut k: Kit, here: u32, move marks: glass.View<u32>, spring: motion.Spring, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
     if !s.held { return }
     s.held = false
     for a in s.actors { if a.fixed { fade_by(k, a.holder, [win.Cue { at: 0.4, x: 0.0, y: 0.0 }, win.Cue { at: 1.0, x: 1.0, y: 0.0 }], 0.26) } }
@@ -416,9 +417,7 @@ pub fn Stage.step_in(mut s: Stage, mut k: Kit, here: u32, spring: motion.Spring,
         s.send(k, mut a, loom.Rect { y: s.bounds.y + row * s.bounds.h, ..s.bounds }, 1.0, spring, now)
         s.cards[i] = a
     }
-    let empty = glass.View.new<u32>()
-    empty.stack("marks", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {}) { _ => {} }
-    s.write(mut k, move empty, now)
+    s.write(mut k, move marks, now)
 }
 
 /// Above every normal window and below everything that is always on top: the taskbar, our islands

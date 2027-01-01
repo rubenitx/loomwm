@@ -111,6 +111,10 @@ fn finish_now(a: After) needs { win.Com, std.Unsafe } {
 pub fn Surface.show<M>(mut s: Surface<M>, mut k: Kit, move v: glass.View<M>, w: i32, h: i32, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
     let scale = s.scale
     s.view = (move v).laid(w.to_f32() / scale, h.to_f32() / scale, scale)
+    for x in mut s.view.nodes {
+        x.spring = k.paced(x.spring)
+        x.delay *= k.pace
+    }
     let n = s.view.nodes.len()
     let seen: Vec<bool> = Vec.filled(s.shown.len(), false)
     // The layer each parent's next child goes above.
@@ -191,16 +195,17 @@ fn Surface.sweep<M>(mut s: Surface<M>, k: Kit, seen: Vec<bool>, now: u64) needs 
     s.shown = move kept
     s.at = Map.new()
     for i in 0..s.shown.len() { s.at.insert(s.shown[i].key, i) }
-    let due = now + 260_000_000
+    let due = now + k.span(0.26)
+    let away = k.paced(motion.Spring { duration: 0.24, bounce: 0.0 })
     for g in gone {
         let n = g
         // Something inside a box that is leaving goes with the box.
         if n.parent == 0 || s.at.contains(n.parent) {
             fade(k, mut n, 0.0, FADE_OUT, now, 0.0)
             match n.enter {
-                .Rise(d) => glide(k, mut n, n.place.goal().0, n.place.goal().1 + d * 0.5 * s.scale, motion.Spring { duration: 0.24, bounce: 0.0 }, now)
-                .Slide(d) => glide(k, mut n, n.place.goal().0 + d * 0.5 * s.scale, n.place.goal().1, motion.Spring { duration: 0.24, bounce: 0.0 }, now)
-                .Pop(from) => grow(k, mut n, from, motion.Spring { duration: 0.24, bounce: 0.0 }, now, 0.0)
+                .Rise(d) => glide(k, mut n, n.place.goal().0, n.place.goal().1 + d * 0.5 * s.scale, away, now)
+                .Slide(d) => glide(k, mut n, n.place.goal().0 + d * 0.5 * s.scale, n.place.goal().1, away, now)
+                .Pop(from) => grow(k, mut n, from, away, now, 0.0)
                 _ => {}
             }
         }
@@ -328,13 +333,13 @@ fn glide(k: Kit, mut n: Shown, x: f32, y: f32, s: motion.Spring, now: u64) needs
 }
 
 fn fade(k: Kit, mut n: Shown, to: f32, s: motion.Spring, now: u64, delay: f32) needs { win.Com, std.Unsafe } {
-    let way = n.fade.go(to, 0.0, s, 0.004, now, delay)
+    let way = n.fade.go(to, 0.0, k.paced(s), 0.004, now, delay)
     if !way.is_empty() { win.play(n.layer.object, k.c.names.opacity, k.c.scalar(cues(way), n.fade.span, delay)) }
 }
 
 fn come(k: Kit, mut n: Shown, from: f32, to: f32, now: u64, delay: f32) needs { win.Com, std.Unsafe } {
     n.layer.fade_to(from)
-    let way = n.fade.come(from, 0.0, to, 0.0, FADE_IN, 0.004, now, delay)
+    let way = n.fade.come(from, 0.0, to, 0.0, k.paced(FADE_IN), 0.004, now, delay)
     win.play(n.layer.object, k.c.names.opacity, k.c.scalar(cues(way), n.fade.span, delay))
 }
 
@@ -427,7 +432,7 @@ fn Surface.restyle<M>(mut s: Surface<M>, mut k: Kit, mut n: Shown, look: glass.L
     if old.scale != look.scale { grow(k, mut n, look.scale, spring, now, 0.0) }
     // The shadow follows the size by itself; it only changes hands when the depth or the corner do.
     if old.depth != look.depth || (look.depth != .None && r != r0) {
-        let due = now + 320_000_000
+        let due = now + k.span(0.32)
         if n.shade.visual != 0 {
             fade_layer(k, n.shade, 0.0, 0.22)
             s.after.push((due, .FreeLayer { layer: n.shade, from: n.layer.held() }))
@@ -442,7 +447,7 @@ fn Surface.restyle<M>(mut s: Surface<M>, mut k: Kit, mut n: Shown, look: glass.L
     if old.glow != look.glow || (look.glow != 0 && r != r0) {
         if n.glow.visual != 0 {
             fade_layer(k, n.glow, 0.0, 0.24)
-            s.after.push((now + 300_000_000, .FreeLayer { layer: n.glow, from: n.layer.held() }))
+            s.after.push((now + k.span(0.30), .FreeLayer { layer: n.glow, from: n.layer.held() }))
             n.glow = win.Layer {}
         }
         if look.glow != 0 {
@@ -489,7 +494,7 @@ fn Surface.restyle<M>(mut s: Surface<M>, mut k: Kit, mut n: Shown, look: glass.L
 }
 
 fn fade_layer(k: Kit, l: win.Layer, to: f32, seconds: f32) needs { win.Com, std.Unsafe } {
-    win.play(l.object, k.c.names.opacity, k.c.scalar([win.Cue { at: 1.0, x: to, y: 0.0 }], seconds))
+    win.play(l.object, k.c.names.opacity, k.c.scalar([win.Cue { at: 1.0, x: to, y: 0.0 }], std.num.max(seconds * k.pace, 0.004)))
 }
 
 /// A corner mask of radius `r` that starts `from` times smaller and grows with the box.
@@ -625,7 +630,7 @@ pub fn Surface.press<M>(mut s: Surface<M>, k: Kit, now: u64) needs { win.Os, std
     if s.view.find(s.down) is .Some(i) { if s.view.nodes[i].firm { return } }
     if s.at.lookup(s.down) is .Some(at) {
         let n = s.shown[at]
-        grow(k, mut n, n.look.scale * 0.965, PRESS, now, 0.0)
+        grow(k, mut n, n.look.scale * 0.965, k.paced(PRESS), now, 0.0)
         s.shown[at] = n
         k.flush()
     }
@@ -638,7 +643,7 @@ pub fn Surface.lift<M>(mut s: Surface<M>, k: Kit, now: u64) -> Option<u64> needs
     if key == 0 { return .None }
     if s.at.lookup(key) is .Some(at) {
         let n = s.shown[at]
-        grow(k, mut n, n.look.scale, PRESS, now, 0.0)
+        grow(k, mut n, n.look.scale, k.paced(PRESS), now, 0.0)
         s.shown[at] = n
         k.flush()
     }

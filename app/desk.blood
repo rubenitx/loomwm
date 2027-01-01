@@ -259,6 +259,9 @@ pub fn Desk.program_of(d: Desk, id: u64) -> Option<view Program> {
     d.programs.get_view(k.program)
 }
 
+/// The light of a window: its program's, or the one of the settings.
+pub fn Desk.light_of(d: Desk, id: u64) -> u32 { light_for(d.settings.look, if d.program_of(id) is .Some(p) { p.light } else { glass.PLAIN_LIGHT }) }
+
 pub fn Desk.icon_of(d: Desk, id: u64) -> u64 { if d.program_of(id) is .Some(p) { p.icon } else { 0 } }
 
 // ---------------------------------------------------------------- making it so
@@ -267,12 +270,12 @@ pub fn Desk.icon_of(d: Desk, id: u64) -> u64 { if d.program_of(id) is .Some(p) {
 pub fn Desk.arrange(mut d: Desk, mut k: Kit, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
     let next = d.world.scene()
     let followers = d.followers()
-    let plays = d.settings.look.motion > 0.0
+    let plays = k.pace > 0.0
     if d.far || d.was_far {
         d.arrange_far(mut k, move next, followers, now)
         return
     }
-    let spring = motion.Spring { duration: TRAVEL.duration * d.settings.look.motion.to_f32(), bounce: TRAVEL.bounce }
+    let spring = k.paced(TRAVEL)
     for m in 0..d.world.monitors.len() {
         let monitor = d.world.monitors[m].id
         let bounds = d.world.monitors[m].bounds
@@ -295,7 +298,7 @@ pub fn Desk.arrange(mut d: Desk, mut k: Kit, now: u64) needs { win.Os, std.Unsaf
 
 /// The same, with the camera far away or on its way back.
 fn Desk.arrange_far(mut d: Desk, mut k: Kit, move next: loom.Scene, followers: Vec<Follower>, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
-    let spring = motion.Spring { duration: 0.36 * std.num.max(d.settings.look.motion.to_f32(), 0.05), bounce: 0.0 }
+    let spring = k.paced(CAMERA)
     d.plans.clear()
     for m in 0..d.world.monitors.len() {
         let monitor = d.world.monitors[m].id
@@ -314,11 +317,15 @@ fn Desk.arrange_far(mut d: Desk, mut k: Kit, move next: loom.Scene, followers: V
             if d.stages[i].monitor != monitor { continue }
             let others = if d.stages[i].is_up() { [] } else { d.bystanders(bounds, followers) }
             if !d.stages[i].play(mut k, moves, others, spring, now) { continue }
+            // The light leaves from around the window as it is now, and goes back with it.
+            let scale = d.world.monitors[m].scale.to_f32()
+            let lit: Option<u64> = if d.world.active == m { next.focus } else { .None }
+            let close = near_light(p, bounds, scale, lit, if lit is .Some(id) { d.light_of(id) } else { glass.PLAIN_LIGHT })
             if d.far {
-                let marks = d.marks_for(p, next, monitor, bounds, d.world.monitors[m].scale.to_f32())
-                d.stages[i].step_back(mut k, p, move marks, spring, now)
+                let marks = d.marks_for(p, next, monitor, bounds, scale)
+                d.stages[i].step_back(mut k, p, move close, move marks, spring, now)
             } else {
-                d.stages[i].step_in(mut k, d.world.shown[m], spring, now)
+                d.stages[i].step_in(mut k, d.world.shown[m], move close, spring, now)
             }
             d.stages[i].curtain(k)
         }
@@ -338,13 +345,11 @@ fn Desk.marks_for(d: Desk, p: Plan, scene: loom.Scene, monitor: u64, bounds: loo
     let title: str = ""
     let light = glass.PLAIN_LIGHT
     if on is .Some(id) {
-        if d.program_of(id) is .Some(x) {
-            name = x.name.clone()
-            light = x.light
-        }
+        if d.program_of(id) is .Some(x) { name = x.name.clone() }
+        light = d.light_of(id)
         title = tidy_title(win.title_of(id), name)
     }
-    if d.carried is .Some(c) { if d.program_of(c.id) is .Some(x) { light = x.light } }
+    if d.carried is .Some(c) { light = d.light_of(c.id) }
     overview_marks(p, bounds, scale, on, name, title, light, dropping, d.lang)
 }
 

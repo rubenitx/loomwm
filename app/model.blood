@@ -76,13 +76,12 @@ pub fn model_view(mut v: glass.View<Tap>, m: Model, look: loom.Look, island: loo
     let left = (w - all.w.to_f32() * k) / 2.0
     let top = (h - all.h.to_f32() * k) / 2.0
     let scene = m.world.scene()
-    let pace = motion.Spring { duration: 0.34 * std.num.max(look.motion.to_f32(), 0.02), bounce: 0.0 }
     for i in 0..m.world.monitors.len() {
         let id = m.world.monitors[i].id
         let b = m.world.monitors[i].bounds
         let frame = glass.Frame { at: .Some((left + (b.x - all.x).to_f32() * k, top + (b.y - all.y).to_f32() * k)), w: .Fixed(b.w.to_f32() * k), h: .Fixed(b.h.to_f32() * k) }
         v.item(id, .Stack, frame, glass.Look { top: 0xFF0B0B0D, radius: 12.0, rim: 0.5, depth: .High, clip: true }) { v =>
-            v.springs_all(pace)
+            v.springs_all(motion.Spring { duration: 0.34, bounce: 0.0 })
             v.image(WALL, glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {})
             for s in scene.seats {
                 if s.monitor != id { continue }

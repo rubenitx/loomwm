@@ -57,6 +57,22 @@ fn long_date(s: Status, l: loom.Lang) -> str {
     if l is .Es { "${DAYS_ES[day]}, ${s.day} de ${std.text.ascii_lower_str(MONTHS_ES[month])}" } else { "${DAYS_EN[day]}, ${MONTHS_EN[month]} ${s.day}" }
 }
 
+/// The date as it fits on the island: "vie 1 ene". Windows would cut the day to two letters.
+pub fn short_date(date: (i32, i32, i32)) -> str {
+    let (year, month, day) = date
+    "${first_three(DAYS_ES[weekday(year, month, day).to_u64()])} $day ${first_three(std.text.ascii_lower_str(MONTHS_ES[(month - 1).to_u64()]))}"
+}
+
+fn first_three(word: str) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in word.chars() {
+        if n < 3 { out.push_char(c) }
+        n += 1
+    }
+    out
+}
+
 /// Fills the island on the right once it has opened.
 pub fn status_view(mut v: glass.View<Tap>, s: Status, b: Bar) {
     let (l, t) = (b.lang, b.theme)
@@ -185,4 +201,5 @@ test "the calendar knows its days" {
 test "today reads as people say it" {
     let s = Status { year: 2027, month: 1, day: 1 }
     assert long_date(s, .Es) == "viernes, 1 de enero" && long_date(s, .En) == "Friday, January 1"
+    assert short_date((2027, 1, 1)) == "vie 1 ene" && short_date((2026, 8, 12)) == "mié 12 ago"
 }

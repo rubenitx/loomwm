@@ -98,6 +98,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
         shell_message: win.User.register_message(win.wide("SHELLHOOK")), taskbar_message: win.User.register_message(win.wide("TaskbarCreated"))
         guard: Guard.start(), memory: desk_file()
     }
+    r.kit.pace = r.desk.settings.look.motion.to_f32()
     let _ = win.User.register_shell_hook(control)
     for (lo, hi) in [(win.EVENT_FOREGROUND, win.EVENT_FOREGROUND), (win.EVENT_DRAG_START, win.EVENT_DRAG_END), (win.EVENT_MINIMIZE_START, win.EVENT_MINIMIZE_END), (win.EVENT_CLOAKED, win.EVENT_UNCLOAKED)] {
         r.hooks.push(win.listen(lo, hi, 0))
@@ -232,7 +233,7 @@ fn Running.show_landing(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
     let p = win.Point {}
     let _ = win.User.cursor_pos(mut p)
     let landing = r.desk.world.drop_at(id, p.x, p.y)
-    let light = if r.desk.program_of(id) is .Some(x) { light_for(r.desk.settings.look, x.light) } else { glass.PLAIN_LIGHT }
+    let light = r.desk.light_of(id)
     for m in r.desk.world.monitors {
         if m.bounds.contains(p.x, p.y) {
             r.hint.show(mut r.kit, r.desk.world.landing_mark(landing), light, m, now)
@@ -291,7 +292,7 @@ fn Running.mark_focus(mut r: Running) needs { win.Os, std.Unsafe } {
         if r.desk.scene.focus != .Some(s.id) || s.kind is .Fullscreen { continue }
         id = s.id
         at = s.rect
-        if r.desk.program_of(s.id) is .Some(p) { light = light_for(r.desk.settings.look, p.light) }
+        light = r.desk.light_of(s.id)
         for m in r.desk.world.monitors { if m.id == s.monitor { scale = m.scale.to_f32() } }
     }
     if moving { r.aura.dim() }
@@ -327,7 +328,7 @@ fn Running.theme(r: Running) -> glass.Theme { theme_for(r.desk.settings.look, r.
 fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.minute = now + win.until_next_minute().to_u64() * SECOND + SECOND / 20
     let clock = win.time_text()
-    let date = win.date_text()
+    let date = if r.lang is .Es { short_date(win.today()) } else { win.date_text() }
     let battery = win.battery()
     for i in 0..r.strands.len() {
         let b = bar_of(r.desk, r.strands[i].monitor, r.peek)
@@ -596,7 +597,7 @@ fn Running.end_search(mut r: Running, back: bool, now: u64) needs { Outside, std
     r.wanted.clear()
     r.stale_menu = true
     r.draw_islands(now)
-    r.soon(now + SECOND * 4 / 10, .Cover)
+    r.soon(now + r.kit.span(0.4), .Cover)
     win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }
@@ -605,6 +606,11 @@ fn Running.entries(r: Running) -> Vec<Entry> needs { win.User } {
     let out: Vec<Entry> = []
     let windows: Vec<u64> = r.recent.clone()
     for s in r.desk.scene.seats { if !windows.contains(s.id) { windows.push(s.id) } }
+    // The one you are in goes last, so that Enter alone takes you back to the one before.
+    if r.desk.scene.focus is .Some(id) {
+        windows.retain { x => x != id }
+        windows.push(id)
+    }
     for id in windows {
         if !r.desk.manages(id) { continue }
         let name: str = ""
@@ -896,7 +902,7 @@ fn Running.finish(mut r: Running) needs { win.Os, std.sys.Fs, std.Unsafe, glass.
     for s in mut r.strands { s.farewell(mut r.kit, win.now_ns()) }
     r.keep_desk()
     r.desk.give_back()
-    win.Kernel.sleep(210)
+    win.Kernel.sleep((r.kit.span(0.21) / 1_000_000).to_u32())
     r.aura.close()
     r.dress_taskbar(.Standard)
     r.hush_windows(false)

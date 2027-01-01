@@ -83,7 +83,7 @@ pub fn Strand.show(mut s: Strand, mut k: Kit, b: Bar, open: Option<(u64, u64)>, 
     s.last = now
     if open.is_some() != s.tall {
         s.tall = open.is_some()
-        if s.tall { s.reach(s.bounds.h) } else { s.lower_at = now + 700_000_000 }
+        if s.tall { s.reach(s.bounds.h) } else { s.lower_at = now + k.span(0.7) }
     }
     s.ui.show(mut k, islands(b), s.bounds.w, (CANVAS_H * s.scale).to_i32(), now)
     s.panel = .None

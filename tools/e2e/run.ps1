@@ -130,6 +130,9 @@ Loom search; $other = Start-Process notepad -PassThru; Start-Sleep -Seconds 3
 Check 'another program taking the keyboard folds the search' (-not (Open) -and (Front) -ne 'loomwm search') "$(Open) $(Front)"; if (Open) { Loom search }
 Stop-Process -Id $other.Id -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1
 $mid = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
+Loom welcome; Start-Sleep -Seconds 1; $other = Start-Process notepad -PassThru; Start-Sleep -Seconds 3; $was = "$(Front) $(Open)"; Click ([int]($mid / 2)) 60; Shot 'welcome'
+Check 'the welcome waits instead, and a click goes on with it' ($was -notmatch 'loomwm search' -and $was -match 'True' -and (Front) -eq 'loomwm search') "$was / $(Front)"
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Stop-Process -Id $other.Id -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1
 Click 30 26; Start-Sleep -Milliseconds 900; [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 900
 # One move of the pointer, as a touch screen gives: the click still acts on what is under it.
 Click ($mid - 78) 26; Start-Sleep -Milliseconds 900

@@ -214,6 +214,15 @@ fn Running.fold(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Rul
     r.end_status(false, now)
 }
 
+/// Another program has the keyboard. An island left open would be deaf, and Esc would not close it. Only the
+/// welcome waits, for whoever is starting: a click goes on with it.
+fn Running.overtaken(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.tour().is_some() { return }
+    r.end_search(false, now)
+    r.end_panel(false, now)
+    r.end_status(false, now)
+}
+
 /// Our typing window gets the keyboard, and the island it is for is there even over a program in full
 /// screen.
 fn Running.take_keyboard(mut r: Running) needs { win.Os } {

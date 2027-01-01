@@ -835,11 +835,7 @@ fn Running.search_again(mut r: Running, now: u64, fresh: bool) needs { Outside, 
 fn Running.typed(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
     if m.message == win.WM_RELAY + win.WM_ACTIVATE {
         // What was said while one thing closed for another to open is not true any more.
-        if (m.wparam & 0xFFFF) == 0 && win.User.foreground() != r.typing {
-            r.end_search(false, now)
-            r.end_panel(false, now)
-            r.end_status(false, now)
-        }
+        if (m.wparam & 0xFFFF) == 0 && win.User.foreground() != r.typing { r.overtaken(now) }
         return true
     }
     if r.panel.is_some() { return r.typed_in_panel(m, now) }
@@ -1016,10 +1012,9 @@ fn Running.title_changed(mut r: Running, now: u64) needs { Outside, std.Unsafe, 
 }
 
 fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
-    // EVENT_FOREGROUND. An island that has lost the keyboard to another program gets out of the way, as the
-    // overview does: deaf, Esc would not close it. The message that says so to our window is not enough,
-    // because it can be read before Windows has finished handing the keyboard over.
-    if event == 0x0003 && r.is_open() && win.User.foreground() == id && win.class_of(id) != win.CLASS_NAME { r.fold(now) }
+    // EVENT_FOREGROUND. The message that says so to our window is not enough, because it can be read before
+    // Windows has finished handing the keyboard over.
+    if event == 0x0003 && r.is_open() && win.User.foreground() == id && win.class_of(id) != win.CLASS_NAME { r.overtaken(now) }
     if r.paused { return }
     match event {
         // EVENT_FOREGROUND. By the time we hear it, the focus may have moved on again.

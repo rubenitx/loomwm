@@ -1098,7 +1098,9 @@ fn Running.start_over_bars(mut r: Running, now: u64) needs { Outside, std.Unsafe
 
 /// Monitors, scale or work area may have changed.
 fn Running.screens_changed(mut r: Running, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
-    if !r.desk.read_screens(r.kit) { return false }
+    let changed = r.desk.read_screens(r.kit)
+    // The islands are looked at even when the model is up to date: a dock can bring a monitor while they
+    // are being made, and the model then hears of it before they do.
     let same = r.strands.len() == r.desk.world.monitors.len()
     for i in 0..r.strands.len() {
         if same {
@@ -1107,7 +1109,7 @@ fn Running.screens_changed(mut r: Running, now: u64) -> bool needs { Outside, st
             if s.monitor != m.id || s.bounds != m.bounds || s.scale != m.scale.to_f32() { same = false }
         }
     }
-    if same { return true }
+    if same { return changed }
     // What is open hangs from islands and lenses that are about to be made again.
     r.fold(now)
     for s in mut r.strands { s.close(r.kit) }

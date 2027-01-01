@@ -24,6 +24,8 @@ pub struct Strand {
     priv last: u64 = 0
     /// The window that has the keyboard while an island is open, and where it is in the picture.
     priv panel: Option<(u64, loom.Rect)> = .None
+    /// The window of ours the pointer was last seen on.
+    priv on: u64 = 0
     priv tall: bool = false
     /// When the drawing window can go back to its usual height.
     priv lower_at: u64 = 0
@@ -183,6 +185,7 @@ pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<T
         0x0200 => {
             let .Some((x, y)) = s.point(m) else { return .None }
             if s.sliding != 0 { return s.slid(x) }
+            s.on = m.hwnd
             let t = win.TrackMouse { hwnd: m.hwnd }
             let _ = win.User.track_mouse_leave(mut t)
             if !s.ui.pointer(mut k, x, y, now) { return .None }
@@ -203,6 +206,9 @@ pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<T
         }
         // WM_MOUSELEAVE
         0x02A3 => {
+            // The leave of one island arrives after the move on the next, whose light it would put out.
+            if m.hwnd != s.on { return .None }
+            s.on = 0
             s.ui.pointer_gone(mut k, now)
             .Some(.Peek(0))
         }

@@ -977,6 +977,13 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
             d.again = now + SECOND * 12 / 100
             continue
         }
+        if how is .Stubborn { .. } && strays < 3 && real != k.found {
+            // Or it is still growing out of the scale of another monitor: it is asked once more before it is
+            // believed.
+            d.known.insert(s.id, Known { at: .None, strays: strays + 1, strayed: now, found: real, ..k })
+            changed = true
+            continue
+        }
         match how {
             .Home => {}
             .Stubborn { w, h } => {

@@ -16,6 +16,9 @@ pub struct Group {
     pub number: u32
     pub name: str = ""
     pub cells: Vec<Cell>
+    /// Windows that did not fit, before and after the ones shown.
+    pub before: u64 = 0
+    pub after: u64 = 0
 }
 
 pub struct Bar {
@@ -102,17 +105,55 @@ fn island(t: glass.Theme) -> glass.Look {
 /// How wide a group is, and where its first icon goes.
 fn group_size(g: Group, open: bool) -> (f32, f32) {
     let label: f32 = if open && !g.name.is_empty() { 24.0 + g.name.len().to_f32() * 7.0 } else { 25.0 }
+    let first = label + (if g.before > 0 { MORE } else { 0.0 })
     let cells = g.cells.len().to_f32() * (if open { WIDE_CELL } else { SMALL_CELL })
-    (label + cells + (if g.cells.is_empty() { 0.0 } else if open { 7.0 } else { 4.0 }), label)
+    let end: f32 = if g.after > 0 { MORE } else if g.cells.is_empty() { 0.0 } else if open { 7.0 } else { 4.0 }
+    (first + cells + end, first)
+}
+
+/// Room for a "+3".
+const MORE: f32 = 26.0
+
+fn total_width(groups: Vec<Group>, shown: u32) -> f32 {
+    let total: f32 = 8.0
+    for g in groups { total += group_size(g, g.number == shown).0 }
+    total
+}
+
+/// Folds what does not fit in `room`: first the windows of the other workspaces, then those of this
+/// one that are farthest from where you are.
+pub fn fitted(move groups: Vec<Group>, shown: u32, room: f32) -> Vec<Group> {
+    for most in [4u64, 2, 0] {
+        if total_width(groups, shown) <= room { return groups }
+        for g in mut groups {
+            if g.number == shown || g.cells.len() <= most { continue }
+            g.after += g.cells.len() - most
+            g.cells.truncate(most)
+        }
+    }
+    for i in 0..groups.len() {
+        if groups[i].number != shown { continue }
+        while groups[i].cells.len() > 3 && total_width(groups, shown) > room {
+            let n = groups[i].cells.len()
+            let at: u64 = 0
+            for j in 0..n { if groups[i].cells[j].focused { at = j } }
+            if n - 1 - at >= at {
+                let _ = groups[i].cells.try_pop()
+                groups[i].after += 1
+            } else {
+                let _ = groups[i].cells.try_remove(0)
+                groups[i].before += 1
+            }
+        }
+    }
+    groups
 }
 
 /// Width of the middle island.
 fn middle_width(b: Bar) -> f32 {
     if b.panel is .Some(p) { return p.w }
     if b.search.is_some() { return SEARCH_W }
-    let total: f32 = 8.0
-    for g in b.groups { total += group_size(g, g.number == b.shown).0 }
-    total
+    total_width(b.groups, b.shown)
 }
 
 pub fn islands(b: Bar) -> glass.View<Tap> {
@@ -248,6 +289,8 @@ fn spaces(mut v: glass.View<Tap>, b: Bar) {
         let open = g.number == b.shown
         let (w, first) = group_size(g, open)
         let cell = if open { WIDE_CELL } else { SMALL_CELL }
+        if g.before > 0 { more(mut v, "before ${g.number}", g.before, x + first - MORE, t) }
+        if g.after > 0 { more(mut v, "after ${g.number}", g.after, x + first + g.cells.len().to_f32() * cell, t) }
         for i in 0..g.cells.len() {
             let c = g.cells[i]
             let left = x + first + i.to_f32() * cell
@@ -266,6 +309,12 @@ fn spaces(mut v: glass.View<Tap>, b: Bar) {
 }
 
 const THREAD_Y: f32 = 29.0
+
+fn more(mut v: glass.View<Tap>, key: str, n: u64, x: f32, t: glass.Theme) {
+    v.row(key, glass.Frame { at: .Some((x, 4.0)), w: .Fixed(MORE), h: .Fixed(28.0), align: .Center, justify: .Center }, glass.Look {}) { v =>
+        v.label("n", "+$n", glass.Face { size: 11.0, weight: 620 }, t.ink2)
+    }
+}
 
 fn thread(mut v: glass.View<Tap>, b: Bar, g: Group, x: f32) {
     let t = b.theme
@@ -299,5 +348,27 @@ fn battery(mut v: glass.View<Tap>, t: glass.Theme, percent: u32, charging: bool)
             v.block("charge", glass.Frame { at: .Some((1.5, 1.5)), w: .Fixed(std.num.max(percent.to_f32() / 5.0, 2.0)), h: .Fixed(8.0) }, glass.Look { top: color, radius: 2.2 })
         }
         v.block("tip", glass.Frame { w: .Fixed(1.5), h: .Fixed(4.0) }, glass.Look { top: t.raised_hot, radius: 0.7 })
+    }
+}
+
+fn many(number: u32, n: u64, focused: u64) -> Group {
+    let cells: Vec<Cell> = []
+    for i in 0..n { cells.push(Cell { window: number.to_u64() * 1000 + i, icon: 1, focused: i == focused }) }
+    Group { number, cells }
+}
+
+test "a strip that fits is left alone" {
+    let g = fitted([many(1, 5, 2), many(2, 3, 9)], 1, 700.0)
+    assert g[0].cells.len() == 5 && g[1].cells.len() == 3 && g[0].before + g[0].after + g[1].after == 0
+}
+
+test "with too many windows the one you are on stays, and nothing is lost count of" {
+    for at in [0u64, 17, 39] {
+        let g = fitted([many(1, 40, at), many(2, 12, 99), many(3, 1, 99)], 1, 640.0)
+        assert total_width(g, 1) <= 640.0
+        assert g[0].before + g[0].cells.len() + g[0].after == 40 && g[1].cells.len() + g[1].after == 12
+        let there = false
+        for c in g[0].cells { if c.focused && c.window == 1000 + at { there = true } }
+        assert there
     }
 }

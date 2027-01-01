@@ -94,6 +94,16 @@ fn next_free(w: loom.World, after: u32) -> u32 {
     0
 }
 
+/// A rect of a workspace as if it were on show, where its card draws it.
+pub fn Plan.seen_from_afar(p: Plan, r: loom.Rect, card: loom.Rect, bounds: loom.Rect) -> loom.Rect {
+    loom.Rect.of(card.x + scaled(r.x - bounds.x, p.zoom), card.y + scaled(r.y - bounds.y, p.zoom), scaled(r.w, p.zoom), scaled(r.h, p.zoom))
+}
+
+/// The point of a workspace that is drawn at a point of its card.
+pub fn Plan.seen_from_near(p: Plan, x: i32, y: i32, card: loom.Rect, bounds: loom.Rect) -> (i32, i32) {
+    (bounds.x + ((x - card.x).to_f32() / p.zoom).round().to_i32(), bounds.y + ((y - card.y).to_f32() / p.zoom).round().to_i32())
+}
+
 /// The drawn rect of a window.
 pub fn Spot.drawn(s: Spot, zoom: f32) -> loom.Rect { loom.Rect { w: scaled(s.rect.w, zoom), h: scaled(s.rect.h, zoom), ..s.rect } }
 
@@ -114,7 +124,7 @@ pub fn Plan.card_at(p: Plan, x: i32, y: i32) -> Option<u32> {
 
 /// What is written over the picture: the name of each workspace, the light around the window you
 /// are on and what it is.
-pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>, app_name: str, title: str, light: u32) -> glass.View<u32> {
+pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>, app_name: str, title: str, light: u32, dropping: Option<loom.Rect>) -> glass.View<u32> {
     let t = glass.OBSIDIAN
     let v = glass.View.new<u32>()
     v.springs_all(motion.Spring { duration: 0.34, bounce: 0.0 })
@@ -136,6 +146,14 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>
             if c.fresh {
                 let (w, h) = (c.rect.w.to_f32() / scale, c.rect.h.to_f32() / scale)
                 v.block("fresh", glass.Frame { at: .Some((x, y)), w: .Fixed(w), h: .Fixed(h) }, glass.Look { top: 0x12FFFFFF, radius: 16.0, rim: 0.25 })
+            }
+        }
+        if dropping is .Some(r) {
+            let w = std.num.max(r.w.to_f32() / scale, 5.0)
+            let x = (r.center_x() - bounds.x).to_f32() / scale - w / 2.0
+            let frame = glass.Frame { at: .Some((x, (r.y - bounds.y).to_f32() / scale)), w: .Fixed(w), h: .Fixed(r.h.to_f32() / scale) }
+            v.stack("dropping", frame, glass.Look { top: if w < 12.0 { light } else { glass.with_alpha(light, 0.22) }, radius: if w < 12.0 { w / 2.0 } else { 9.0 }, rim: 0.5, glow: light }) { v =>
+                v.springs(motion.Spring { duration: 0.20, bounce: 0.0 })
             }
         }
         let .Some(id) = focus else { return }
@@ -191,4 +209,14 @@ test "the pointer finds windows, then cards" {
     assert p.window_at(3, 3).is_none() && p.card_at(3, 3).is_none()
     let c = p.cards[2].rect
     assert p.card_at(c.center_x(), c.center_y()) == .Some(3)
+}
+
+test "a point goes into a card and comes back" {
+    let w = two_spaces()
+    let p = overview(w, w.scene(), 7)
+    let bounds = loom.Rect.of(0, 0, 1920, 1080)
+    let card = p.cards[0].rect
+    let there = p.seen_from_afar(loom.Rect.of(900, 500, 100, 50), card, bounds)
+    let (x, y) = p.seen_from_near(there.x, there.y, card, bounds)
+    assert (x - 900).abs() <= 2 && (y - 500).abs() <= 2 && there.w == 42
 }

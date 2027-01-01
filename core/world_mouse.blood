@@ -11,12 +11,17 @@ pub enum Landing {
     Nowhere
 }
 
-/// The landing under the cursor: the outer quarters of a column are beside it, its middle onto it.
+/// The landing under the cursor.
 pub fn World.drop_at(w: World, id: u64, x: i32, y: i32) -> Landing {
+    let .Some(m) = monitor_at(w, x, y) else { return .Nowhere }
+    w.drop_in(id, w.shown[m], x, y)
+}
+
+/// The landing at a point of a workspace, on show or not: the outer quarters of a column are beside
+/// it, its middle onto it.
+pub fn World.drop_in(w: World, id: u64, space: u32, x: i32, y: i32) -> Landing {
     let .Some(from) = locate(w, id) else { return .Nowhere }
     if !w.spaces[from].strip.contains(id) { return .Nowhere }
-    let .Some(m) = monitor_at(w, x, y) else { return .Nowhere }
-    let space = w.shown[m]
     let .Some(s) = space_index(w, space) else { return .Nowhere }
     let slots = tiled_slots(w, s)
     if slots.is_empty() { return .Beside { space, column: 0 } }
@@ -40,6 +45,30 @@ pub fn World.drop_at(w: World, id: u64, x: i32, y: i32) -> Landing {
         return .Onto { space, column: slot.column, row }
     }
     .Beside { space, column: columns }
+}
+
+/// What to light to show a landing: the gap a column would open in, or the column that would be
+/// shared. In screen coordinates, as if its workspace were on show.
+pub fn World.landing_mark(w: World, to: Landing) -> Option<Rect> {
+    let (space, column, beside): (u32, u64, bool) = match to {
+        .Beside { space, column } => (space, column, true)
+        .Onto { space, column, .. } => (space, column, false)
+        .Nowhere => return .None
+    }
+    let .Some(s) = space_index(w, space) else { return .None }
+    let stage = stage_of(w, s)
+    let inner = Rect { x: stage.area.x + stage.gap, y: stage.area.y + stage.gap, w: stage.inner_w(), h: stage.inner_h() }
+    let slots = tiled_slots(w, s)
+    if slots.is_empty() { return .Some(inner) }
+    let end: i32 = inner.x
+    for slot in slots {
+        if slot.column == column {
+            if beside { return .Some(Rect { x: slot.rect.x - stage.gap, w: std.num.max(stage.gap, 6), ..inner }) }
+            return .Some(Rect { x: slot.rect.x, w: slot.rect.w, ..inner })
+        }
+        end = std.num.max(end, slot.rect.right())
+    }
+    .Some(Rect { x: end, w: std.num.max(stage.gap, 6), ..inner })
 }
 
 /// Drops a tiled window on a landing from [[World.drop_at]]. False when nothing changed.

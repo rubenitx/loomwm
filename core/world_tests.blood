@@ -530,3 +530,24 @@ fn seat_width(w: loom.World, id: u64) -> i32 {
     for s in w.scene().seats { if s.id == id { return s.rect.w } }
     0
 }
+
+test "a landing can be in a workspace that is not on show, and is marked where it will be" {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([a()])
+    for id in 1..=3u64 { assert w.open(loom.Opening { id }) }
+    assert w.run(.SendTo(2)) == .Changed
+    // Window 3 is alone in 2, on show; 1 and 2 are in 1, out of sight.
+    let slots: Vec<loom.Seat> = []
+    for s in w.scene().seats { if s.space == 1 { slots.push(s) } }
+    let first = slots[0].rect
+    let beside = w.drop_in(3, 1, first.x + 4, 500)
+    assert beside == .Beside { space: 1, column: 0 }
+    assert w.landing_mark(beside) == .Some(loom.Rect.of(first.x - 12, 52, 12, 976))
+    let onto = w.drop_in(3, 1, first.center_x(), 500)
+    assert onto == .Onto { space: 1, column: 0, row: 0 } || onto == .Onto { space: 1, column: 0, row: 1 }
+    assert w.landing_mark(onto) == .Some(loom.Rect { x: first.x, y: 52, w: first.w, h: 976 })
+    assert w.land(3, beside)
+    let seats = w.scene().seats
+    assert seats[0].id == 3 && seats[0].space == 1
+    assert w.landing_mark(.Nowhere).is_none()
+}

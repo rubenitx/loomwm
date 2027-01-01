@@ -281,6 +281,7 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
         b.saying = r.saying.clone()
         b.paused = r.paused
         b.wide = r.strands[i].bounds.w.to_f32() / r.strands[i].scale
+        b.groups = fitted(std.mem.replace(mut b.groups, []), b.shown, b.wide * 0.5)
         b.loud = r.loud
         let open: Option<(u64, u64)> = .None
         if r.is_open() && r.open_on == r.strands[i].monitor {
@@ -421,8 +422,19 @@ fn Running.through_lens(mut r: Running, m: win.Msg, now: u64) needs { Outside, s
             0x0D | 0x1B | 0x20 => r.look_from_afar(false, now)
             _ => if m.wparam >= 0x31 && m.wparam <= 0x39 { r.obey(.Space((m.wparam - 0x30).to_u32()), now) }
         }
+        // WM_LBUTTONDOWN
+        0x0201 => {
+            r.desk.pick_up(m.x, m.y)
+            let _ = win.User.set_capture(m.hwnd)
+        }
+        // WM_MBUTTONUP closes, as on the tabs of a browser.
+        0x0208 => if r.desk.far_at(m.x, m.y).0 is .Some(id) { let _ = win.User.post_message(id, win.WM_CLOSE, 0, 0) }
         // WM_MOUSEMOVE
         0x0200 => {
+            if r.desk.carried.is_some() {
+                r.desk.carry(mut r.kit, m.x, m.y, now)
+                return
+            }
             let (over, _) = r.desk.far_at(m.x, m.y)
             if over != r.desk.hover {
                 r.desk.hover = over
@@ -433,6 +445,14 @@ fn Running.through_lens(mut r: Running, m: win.Msg, now: u64) needs { Outside, s
         0x020A => r.obey(if (m.wparam >> 16).to_i16() > 0 { .Focus(.Up) } else { .Focus(.Down) }, now)
         // WM_LBUTTONUP
         0x0202 => {
+            let _ = win.User.release_capture()
+            let held: u64 = if r.desk.carried is .Some(c) { c.id } else { 0 }
+            if r.desk.put_down() {
+                for s in r.desk.stages { s.unhand(r.kit, held) }
+                r.desk.hover = .None
+                r.refresh(now)
+                return
+            }
             let (over, card) = r.desk.far_at(m.x, m.y)
             if over is .Some(id) {
                 let _ = r.desk.world.focused_by_os(id)

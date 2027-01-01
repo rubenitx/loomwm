@@ -46,6 +46,32 @@ pub struct Desk {
     pub hover: Option<u64> = .None
     /// Where everything is drawn in the overview, one plan per monitor.
     pub plans: Vec<(u64, Plan)> = []
+    /// The window the mouse is carrying there.
+    pub carried: Option<Carried> = .None
+}
+
+/// A window on its way to another place of the overview.
+@derive(Copy)
+pub struct Carried {
+    pub id: u64
+    pub monitor: u64
+    /// Where it was taken, and how far that is from its corner.
+    pub x: i32
+    pub y: i32
+    pub dx: i32
+    pub dy: i32
+    /// The mouse has gone far enough for it not to be a click.
+    pub moved: bool = false
+    pub to: Dropping = .Nowhere
+}
+
+/// Where a carried window would go.
+@derive(Copy, Eq, Show)
+pub enum Dropping {
+    Nowhere
+    On(loom.Landing)
+    /// To a workspace as a whole: one that does not exist yet, or any for a floating window.
+    Into(u32)
 }
 
 pub fn Desk.new(move settings: loom.Settings) -> Desk {
@@ -229,7 +255,8 @@ fn Desk.arrange_far(mut d: Desk, mut k: Kit, move next: loom.Scene, now: u64) ne
 }
 
 fn Desk.marks_for(d: Desk, p: Plan, scene: loom.Scene, monitor: u64, bounds: loom.Rect, scale: f32) -> glass.View<u32> needs { win.Os } {
-    let on: Option<u64> = if d.hover is .Some(h) { .Some(h) } else if d.world.focused_monitor() == .Some(monitor) { scene.focus } else { .None }
+    let dropping = d.dropping_mark(p, bounds)
+    let on: Option<u64> = if d.carrying() { .None } else if d.hover is .Some(h) { .Some(h) } else if d.world.focused_monitor() == .Some(monitor) { scene.focus } else { .None }
     let name: str = ""
     let title: str = ""
     let light = glass.PLAIN_LIGHT
@@ -240,7 +267,84 @@ fn Desk.marks_for(d: Desk, p: Plan, scene: loom.Scene, monitor: u64, bounds: loo
         }
         title = tidy_title(win.title_of(id), name)
     }
-    overview_marks(p, bounds, scale, on, name, title, light)
+    if d.carried is .Some(c) { if d.program_of(c.id) is .Some(x) { light = x.light } }
+    overview_marks(p, bounds, scale, on, name, title, light, dropping)
+}
+
+pub fn Desk.carrying(d: Desk) -> bool { if d.carried is .Some(c) { c.moved } else { false } }
+
+/// What to light on a monitor for the window being carried, in screen pixels.
+fn Desk.dropping_mark(d: Desk, p: Plan, bounds: loom.Rect) -> Option<loom.Rect> {
+    let .Some(c) = d.carried else { return .None }
+    if !c.moved { return .None }
+    match c.to {
+        .Nowhere => .None
+        .Into(n) => {
+            for card in p.cards { if card.number == n { return .Some(card.rect) } }
+            .None
+        }
+        .On(landing) => {
+            let space: u32 = match landing { .Beside { space, .. } => space, .Onto { space, .. } => space, .Nowhere => 0 }
+            let .Some(mark) = d.world.landing_mark(landing) else { return .None }
+            for card in p.cards { if card.number == space { return .Some(p.seen_from_afar(mark, card.rect, bounds)) } }
+            .None
+        }
+    }
+}
+
+/// The button went down on a window of the overview.
+pub fn Desk.pick_up(mut d: Desk, x: i32, y: i32) {
+    d.carried = .None
+    for (monitor, p) in d.plans {
+        if !d.bounds_of(monitor).contains(x, y) { continue }
+        let .Some(id) = p.window_at(x, y) else { return }
+        for s in p.spots { if s.id == id { d.carried = .Some(Carried { id, monitor, x, y, dx: x - s.rect.x, dy: y - s.rect.y }) } }
+        return
+    }
+}
+
+/// The mouse moves with the button down: the window goes with it.
+pub fn Desk.carry(mut d: Desk, mut k: Kit, x: i32, y: i32, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    let .Some(c) = d.carried else { return }
+    if !c.moved && (x - c.x).abs() < 7 && (y - c.y).abs() < 7 { return }
+    let first = !c.moved
+    let to = d.dropping_at(c.id, x, y)
+    let changed = first || to != c.to
+    d.carried = .Some(Carried { moved: true, to, ..c })
+    for i in 0..d.stages.len() { if d.stages[i].monitor == c.monitor { d.stages[i].hold(k, c.id, x - c.dx, y - c.dy, first, now) } }
+    if changed { d.remark(mut k, now) } else { k.flush() }
+}
+
+fn Desk.dropping_at(d: Desk, id: u64, x: i32, y: i32) -> Dropping {
+    let .Some(seat) = seat_in(d.scene, id) else { return .Nowhere }
+    for (monitor, p) in d.plans {
+        let bounds = d.bounds_of(monitor)
+        if !bounds.contains(x, y) { continue }
+        for card in p.cards {
+            if !card.rect.contains(x, y) { continue }
+            if card.fresh { return .Into(card.number) }
+            if !(seat.kind is .Tiled) { return if card.number == seat.space { .Nowhere } else { .Into(card.number) } }
+            let (rx, ry) = p.seen_from_near(x, y, card.rect, bounds)
+            return .On(d.world.drop_in(id, card.number, rx, ry))
+        }
+    }
+    .Nowhere
+}
+
+/// The button came up. True when a window was being carried, and then it has been put down.
+pub fn Desk.put_down(mut d: Desk) -> bool {
+    let .Some(c) = d.carried else { return false }
+    d.carried = .None
+    if !c.moved { return false }
+    match c.to {
+        .Nowhere => {}
+        .On(landing) => { let _ = d.world.land(c.id, landing) }
+        .Into(n) => {
+            let _ = d.world.focused_by_os(c.id)
+            let _ = d.world.run(.SendTo(n))
+        }
+    }
+    true
 }
 
 /// Only the writing changed: the mouse is over something else.

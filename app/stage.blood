@@ -301,6 +301,28 @@ fn Stage.send(s: Stage, k: Kit, mut a: Actor, to: loom.Rect, zoom: f32, spring: 
     if !nearer.is_empty() { win.play(a.holder.object, k.c.names.scale, k.c.triple(scale_cues(nearer), 1.0, a.grow.span)) }
 }
 
+/// Takes a window wherever the mouse goes, above the others. `first` lifts it.
+pub fn Stage.hold(mut s: Stage, k: Kit, id: u64, x: i32, y: i32, first: bool, now: u64) needs { win.Os, std.Unsafe } {
+    for i in 0..s.actors.len() {
+        if s.actors[i].id != id { continue }
+        let a = s.actors[i]
+        if first {
+            s.floor.take_out(a.holder)
+            s.floor.add_top(a.holder)
+            fade_by(k, a.holder, [win.Cue { at: 1.0, x: 0.86, y: 0.0 }], 0.12)
+        }
+        let (w, h) = a.size.goal()
+        let zoom = a.grow.goal().0
+        s.send(k, mut a, loom.Rect.of(x, y, w.to_i32(), h.to_i32()), zoom, motion.Spring { duration: 0.11, bounce: 0.0 }, now)
+        s.actors[i] = a
+    }
+}
+
+/// Lets go of what [[Stage.hold]] held.
+pub fn Stage.unhand(s: Stage, k: Kit, id: u64) needs { win.Os, std.Unsafe } {
+    for a in s.actors { if a.id == id { fade_by(k, a.holder, [win.Cue { at: 1.0, x: 1.0, y: 0.0 }], 0.18) } }
+}
+
 /// The wallpaper and its icons. They live in one window that spans every monitor; `at` is where
 /// this monitor's piece of it goes.
 fn Stage.desktop(s: Stage, mut k: Kit, at: loom.Rect, bare: bool) -> Option<Actor> needs { win.Os, std.Unsafe } {
@@ -417,12 +439,17 @@ pub fn Stage.tick(mut s: Stage, mut k: Kit, now: u64, arrived: () -> ()) -> Opti
         s.marks = .Some(move m)
     }
     let pending = false
+    let grew = false
     for i in 0..s.actors.len() {
         let a = s.actors[i]
-        if follow_paint(mut a) { s.actors[i] = a }
+        if follow_paint(mut a) {
+            s.actors[i] = a
+            grew = true
+        }
         let (w, h) = a.size.goal()
         if !a.leaving && ((a.drawn.x - w.to_i32()).abs() > 2 || (a.drawn.y - h.to_i32()).abs() > 2) { pending = true }
     }
+    if grew { k.flush() }
     if now < s.until { return .Some(std.num.min(s.until, now + 16_000_000)) }
     match s.phase {
         .Moving => {

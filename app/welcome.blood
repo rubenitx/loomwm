@@ -286,7 +286,7 @@ fn plan(p: Panel, s: Step) -> Bands {
             out.keys_y = out.try_y - (if c { 4.0 } else { 10.0 }) - key_h
             out.text_y = out.keys_y - (if c { 8.0 } else { 18.0 }) - text_h
         } else {
-            out.text_y = above - text_h
+            out.text_y = above - (if c { 0.0 } else { 16.0 }) - text_h
         }
         out.title_y = out.text_y - (if c { 2.0 } else { 6.0 }) - title_h
     }
@@ -602,7 +602,7 @@ fn footer(mut v: glass.View<Tap>, p: Panel, tour: Tour, light: u32, saying: str)
             v.hot(glass.Look { top: if lit { light } else { t.raised_hot }, radius: 20.0, rim: 0.9, glow: if lit { light } else { 0 }, scale: 1.03 })
             let ink: u32 = if lit { glass.ink_on(light) } else { t.ink }
             if tour.done { v.glyph(.Check, 17.0, ink) }
-            v.label("says", if last { if tour.again { l.say("Cerrar", "Close") } else { l.say("Empezar a usarlo", "Start using it") } } else if tour.step is .Hello { l.say("Enséñame", "Show me") } else { l.say("Seguir", "Continue") }, glass.Face { size: 14.5, weight: 650 }, ink)
+            v.label("says", if last { if tour.again { l.say("Cerrar", "Close") } else { l.say("Empezar a usarlo", "Start using it") } } else if tour.step is .Hello { l.say("Enséñame", "Show me") } else { l.say("Continuar", "Continue") }, glass.Face { size: 14.5, weight: 650 }, ink)
         }
     }
     v.row("back", glass.Frame { at: .Some((24.0, p.h - WAY_ON)), h: .Fixed(40.0), align: .Center }, glass.Look {}) { v =>

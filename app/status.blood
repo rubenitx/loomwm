@@ -155,7 +155,7 @@ fn status_parts(mut v: glass.View<Tap>, s: Status, b: Bar) {
     }
     v.row("buttons", glass.Frame { at: .Some((IN, y + 114.0)), gap: 8.0 }, glass.Look {}) { v =>
         v.enters(.Rise(12.0), 0.18)
-        let (glyph, word): (glass.Glyph, str) = if b.paused { (.Play, l.say("Seguir", "Resume")) } else { (.Pause, l.say("Pausar", "Pause")) }
+        let (glyph, word): (glass.Glyph, str) = if b.paused { (.Play, l.say("Reanudar", "Resume")) } else { (.Pause, l.say("Pausar", "Pause")) }
         wide_button(mut v, "pause", glyph, word, t, .Do(.Pause))
         wide_button(mut v, "settings", .Gear, l.say("Ajustes", "Settings"), t, .Do(.Settings))
     }
@@ -319,7 +319,7 @@ test "pausing and the settings are two wide buttons at the bottom, the last ones
     let s = Status { year: 2027, month: 1, day: 1 }
     paused.stack("root", glass.Frame {}, glass.Look {}) { v => status_view(mut v, s, Bar { groups: [], paused: true }) }
     let said = false
-    for x in paused.nodes { if x.kind is .Text { text, .. } { if text == "Seguir" { said = true } } }
+    for x in paused.nodes { if x.kind is .Text { text, .. } { if text == "Reanudar" { said = true } } }
     assert said
 }
 

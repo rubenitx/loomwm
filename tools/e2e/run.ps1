@@ -1,0 +1,103 @@
+# Uses loomwm on a real desktop and checks that windows are where it says they are. It moves and closes
+# windows and opens its own: run it on a machine nobody is working on, like the one of the CI.
+param([string]$Bin = 'dist', [string]$Out = 'e2e', [int]$Random = 250)
+$ErrorActionPreference = 'Stop'
+$Bin = (Resolve-Path $Bin).Path; New-Item -ItemType Directory -Force $Out | Out-Null; $Out = (Resolve-Path $Out).Path
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -Namespace E2E -Name W -MemberDefinition @"
+[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);
+[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string c, string t);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
+[DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+[DllImport("kernel32.dll")] public static extern System.IntPtr OpenProcess(uint a, bool i, int pid);
+[DllImport("kernel32.dll")] public static extern System.IntPtr CreateRemoteThread(System.IntPtr p, System.IntPtr a, System.IntPtr s, System.IntPtr at, System.IntPtr arg, uint f, System.IntPtr id);
+"@
+[void][E2E.W]::SetProcessDpiAwarenessContext([IntPtr]-4)
+$script:failed = 0
+function Check([string]$What, [bool]$Ok, $Seen = '') { if ($Ok) { "  ok    $What" } else { $script:failed++; "  FAIL  $What   $Seen" } }
+function Loom([string]$Command) { & "$Bin\loomc.exe" $Command | Out-Null; Start-Sleep -Milliseconds 700 }
+function Window([string]$Title) { [E2E.W]::FindWindowW([NullString]::Value, $Title) }
+function Front { $s = New-Object System.Text.StringBuilder 200; [void][E2E.W]::GetWindowTextW([E2E.W]::GetForegroundWindow(), $s, 200); "$s" }
+function Shot([string]$Name) {
+  $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $i.Size); $i.Save("$Out\$Name.png"); $g.Dispose(); $i.Dispose()
+}
+function State {
+  & "$Bin\loomc.exe" state | Where-Object { $_ -match '^(.) w(\d+) Kind\.(\w+) shown=(\w+) want (-?\d+),(-?\d+) (\d+)x(\d+) real (-?\d+),(-?\d+) (\d+)x(\d+) .*\| (.*)$' } | ForEach-Object {
+    $m = $Matches; [pscustomobject]@{ Focus = $m[1] -eq '*'; Space = [int]$m[2]; Kind = $m[3]; Shown = $m[4] -eq 'true'; X = [int]$m[5]; Y = [int]$m[6]; W = [int]$m[7]; H = [int]$m[8]; RX = [int]$m[9]; RY = [int]$m[10]; RW = [int]$m[11]; RH = [int]$m[12]; Title = $m[13] }
+  }
+}
+function Astray {
+  $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  State | Where-Object { $_.Shown -and $_.X -lt $screen.Right -and ($_.X + $_.W) -gt 0 -and ([Math]::Abs($_.X - $_.RX) -gt 3 -or [Math]::Abs($_.Y - $_.RY) -gt 3 -or [Math]::Abs($_.W - $_.RW) -gt 40) }
+}
+function Order { (State | Where-Object Kind -eq 'Tiled' | Sort-Object X | ForEach-Object Title) -join ' ' }
+function Running { @(Get-Process loomwm -ErrorAction SilentlyContinue).Count }
+function Out-Of-Sight {
+  foreach ($t in 1..5) { $h = Window "W$t"; if ($h -ne [IntPtr]::Zero -and -not ([System.Windows.Forms.Screen]::FromHandle($h).Bounds.IntersectsWith((Rect $h)))) { "W$t" } }
+}
+Add-Type -Namespace E2E -Name R -MemberDefinition '[DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, int[] r);'
+function Rect($h) { $r = [int[]]::new(4); [void][E2E.R]::GetWindowRect($h, $r); New-Object System.Drawing.Rectangle $r[0], $r[1], ($r[2] - $r[0]), ($r[3] - $r[1]) }
+
+(New-Object -ComObject Shell.Application).MinimizeAll()
+$forms = "$Out\forms.ps1"
+Set-Content $forms @'
+Add-Type -AssemblyName System.Windows.Forms
+$all = foreach ($i in 1..5) { $f = New-Object System.Windows.Forms.Form; $f.Text = "W$i"; $f.StartPosition = 'Manual'; $f.Size = New-Object System.Drawing.Size 500, 400; $f.Location = New-Object System.Drawing.Point (40 * $i), (60 * $i); $f.Show(); $f }
+[System.Windows.Forms.Application]::Run()
+'@
+$host_ = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-File', $forms -PassThru
+foreach ($t in 1..60) { if ((Window 'W5') -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 500 }
+Start-Sleep -Seconds 1
+$settings = "$env:APPDATA\loomwm"; New-Item -ItemType Directory -Force $settings | Out-Null; Set-Content "$settings\settings.toml" '[look]'
+Start-Process "$Bin\loomwm.exe"; Start-Sleep -Seconds 4
+
+'starting'
+Check 'it looks after the five windows' ((State | Where-Object Title -match '^W\d$').Count -eq 5) (Order)
+Check 'the top of the monitor is kept for the islands' ([System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Top -gt 0)
+Check 'every window in sight is where it should be' (-not (Astray)) (Astray | Out-String)
+Shot 'start'
+
+'moving around'
+Loom focus-first; $first = Front; Loom focus-right; $second = Front
+Check 'the keyboard goes to the next window' ($first -ne $second -and $second -eq (State | Where-Object Focus).Title) "$first $second"
+$before = Order; Loom move-right; $moved = Order; Loom move-left
+Check 'a window is taken along and back' ($moved -ne $before -and (Order) -eq $before) "$before / $moved"
+Loom workspace-2; Loom workspace-1
+Check 'another workspace and back' (-not (Astray)) (Astray | Out-String)
+
+'habits of Windows'
+$shell = New-Object -ComObject Shell.Application; $before = Order
+$shell.MinimizeAll(); Start-Sleep -Seconds 2; $gone = @(State).Count; $shell.UndoMinimizeALL(); Start-Sleep -Seconds 3
+Check 'everything minimised comes back in order' ($gone -eq 0 -and (Order) -eq $before) "$gone / $before / $(Order)"
+Loom focus-first; $w = Window (Front); [void][E2E.W]::ShowWindow($w, 3); Start-Sleep -Seconds 2
+Check 'the maximise button is full width' ((State | Where-Object Focus).W -gt ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width * 0.9) -and -not (Astray)) (State | Where-Object Focus | Out-String)
+Loom wide; $last = Front; [void][E2E.W]::PostMessageW((Window $last), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Seconds 2
+Check 'when a window closes the one beside it gets the keyboard' ((Front) -match '^W\d$' -and (Front) -ne $last) (Front)
+
+'islands'
+foreach ($c in 'overview', 'search', 'settings') { Loom $c; Start-Sleep -Milliseconds 600; Shot $c; Loom $c }
+Check 'they fold again and the window has the keyboard' ((Front) -match '^W\d$' -and (Running) -eq 2) (Front)
+
+'anything in any order'
+$all = & "$Bin\loomc.exe" list | ForEach-Object { ($_ -split ' ')[0] } | Where-Object { $_ -notin 'quit', 'close', 'pause', 'reload', 'welcome' }
+$r = New-Object System.Random 11
+foreach ($i in 1..$Random) { & "$Bin\loomc.exe" $all[$r.Next($all.Count)] | Out-Null; Start-Sleep -Milliseconds $r.Next(5, 60) }
+foreach ($i in 1..3) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 300 }; Loom workspace-1; Start-Sleep -Seconds 2
+Check "$Random commands later it is alive and everything is in its place" ((Running) -eq 2 -and -not (Astray)) (Astray | Out-String)
+
+'if it dies'
+$main = Get-CimInstance Win32_Process -Filter "Name='loomwm.exe'" | Where-Object { $_.CommandLine -notmatch '--guardian' }
+$h = [E2E.W]::OpenProcess(0x1F0FFF, $false, $main.ProcessId); [void][E2E.W]::CreateRemoteThread($h, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]1, [IntPtr]::Zero, 0, [IntPtr]::Zero); Start-Sleep -Seconds 5
+$again = Get-CimInstance Win32_Process -Filter "Name='loomwm.exe'" | Where-Object { $_.CommandLine -notmatch '--guardian' }
+Check 'it is running again after a crash' ($again -and $again.ProcessId -ne $main.ProcessId)
+Loom quit; Start-Sleep -Seconds 2
+Check 'it leaves nothing running' ((Running) -eq 0)
+Check 'and every window where it can be seen' (-not (Out-Of-Sight)) ((Out-Of-Sight) -join ' ')
+Check 'and the whole monitor to the others' ([System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Top -eq 0)
+Shot 'end'
+Stop-Process -Id $host_.Id -ErrorAction SilentlyContinue
+Copy-Item "$env:LOCALAPPDATA\loomwm\log*.txt" $Out -ErrorAction SilentlyContinue
+if ($script:failed) { "$($script:failed) checks failed"; exit 1 } else { 'all good' }

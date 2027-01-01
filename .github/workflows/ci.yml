@@ -1,0 +1,65 @@
+name: ci
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+      - run: blood check
+      - run: blood test core glass app win cli
+      - name: random use of the engine
+        run: blood test core -k property --engine native --release --seeds 0:1000
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+      - name: build
+        shell: pwsh
+        run: ./tools/build.ps1 -Out dist
+      - name: on a real desktop
+        shell: pwsh
+        run: ./tools/e2e/run.ps1 -Bin dist -Out e2e
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: loomwm-windows-x64
+          path: dist
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: e2e
+          path: e2e
+          if-no-files-found: ignore
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [engine, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: loomwm-windows-x64
+          path: dist
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp LICENSE-MIT LICENSE-APACHE assets/font/OFL.txt dist/
+          cd dist && zip -9 ../loomwm-windows-x64.zip * && cd ..
+          sha256sum loomwm-windows-x64.zip > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" loomwm-windows-x64.zip SHA256SUMS.txt tools/install.ps1 --title "loomwm $GITHUB_REF_NAME" --generate-notes

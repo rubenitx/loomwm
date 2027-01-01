@@ -8,13 +8,14 @@ $ProgressPreference = 'SilentlyContinue'
 $home_ = Join-Path $env:LOCALAPPDATA 'Programs\loomwm'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'loomwm.lnk'
 
+function Test-Gone { foreach ($i in 1..30) { if (-not (Get-Process loomwm -ErrorAction SilentlyContinue)) { return $true }; Start-Sleep -Milliseconds 200 }; $false }
 function Stop-Loom {
-  # Asked to leave, it gives every window back; killed, its guardian would.
-  $loomc = Join-Path $home_ 'loomc.exe'
-  if (Test-Path $loomc) { & $loomc quit 2>$null | Out-Null }
-  foreach ($i in 1..30) { if (-not (Get-Process loomwm -ErrorAction SilentlyContinue)) { return }; Start-Sleep -Milliseconds 200 }
-  Get-Process loomwm -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Sleep -Seconds 1
+  # Asked to leave, it gives every window back. It may be running from a folder that is not the installed one.
+  foreach ($d in $home_, $From) { if ($d -and (Test-Path "$d\loomc.exe")) { Start-Process "$d\loomc.exe" quit -WindowStyle Hidden -Wait } }
+  if (Test-Gone) { return }
+  # It does not answer: it is ended, but not its guardian, another loomwm.exe that gives them back and leaves.
+  Get-CimInstance Win32_Process -Filter "Name='loomwm.exe'" | Where-Object { $_.CommandLine -notmatch '--guardian' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  if (-not (Test-Gone)) { throw 'loomwm is still running. End it in the Task Manager and try again.' }
 }
 function Set-UserPath([scriptblock]$Change) {
   $now = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ })

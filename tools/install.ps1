@@ -18,8 +18,12 @@ function Stop-Loom {
   if (-not (Test-Gone)) { throw 'loomwm is still running. End it in the Task Manager and try again.' }
 }
 function Set-UserPath([scriptblock]$Change) {
-  $now = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ })
-  [Environment]::SetEnvironmentVariable('Path', ((& $Change $now) -join ';'), 'User')
+  # In the registry itself: [Environment] would write the variables it has as what they are worth today.
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  $now = @("$($key.GetValue('Path', '', 'DoNotExpandEnvironmentNames'))" -split ';' | Where-Object { $_ })
+  $key.SetValue('Path', ((& $Change $now) -join ';'), 'ExpandString'); $key.Close()
+  # Clearing a variable that is not there changes nothing, and tells everybody to read them again.
+  [Environment]::SetEnvironmentVariable('loomwm', $null, 'User')
 }
 
 if ($Remove) {

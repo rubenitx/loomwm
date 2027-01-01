@@ -501,7 +501,7 @@ fn tidy_title(raw: str, app_name: str) -> str {
     let title = raw.replace("\u{200B}", "")
     let at = title.find(" ") ?? 0
     if at > 0 && turns(title[..at]) { title = title[at + 1..].clone() }
-    for mark in [" - ", " — ", " – ", " | "] {
+    for mark in [" - ", " — ", " – ", " | ", ": "] {
         let tail = "$mark$app_name"
         if !app_name.is_empty() && title.ends_with(tail) { return title[..title.len() - tail.len()].clone() }
     }
@@ -543,6 +543,7 @@ test "a title is what the window is about" {
     assert tidy_title("Paint", "Paint") == "" && tidy_title("● main.rs - Code", "Code") == "● main.rs"
     for sign in ["⠋", "⠙", "✳", "✻", "◐", "·"] { assert tidy_title("$sign Building", "WezTerm") == "Building" }
     assert tidy_title("⠋", "WezTerm") == "⠋" && tidy_title("a b", "WezTerm") == "a b"
+    assert tidy_title("Descargas: Explorador de archivos", "Explorador de archivos") == "Descargas"
 }
 
 /// A character past the first 65536 arrives as two halves, one message each. `held` is the first one

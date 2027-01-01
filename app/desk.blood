@@ -185,7 +185,9 @@ fn file_start(path: str) -> u64 {
 fn Desk.meet(mut d: Desk, path: str, exe: str, face: str) -> u64 needs { win.Os } {
     let key = glass.name_key(path)
     if !d.programs.contains(key) {
-        d.programs.insert(key, Program { name: win.product_name(path) ?? plain_name(exe), path: path.clone(), face: face.clone() })
+        // The folders' own file still says a name from before.
+        let name = if std.text.ascii_lower_str(exe) == "explorer.exe" { d.lang.say("Explorador de archivos", "File Explorer") } else { win.product_name(path) ?? plain_name(exe) }
+        d.programs.insert(key, Program { name, path: path.clone(), face: face.clone() })
         d.unread.push(key)
     }
     key

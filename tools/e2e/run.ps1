@@ -10,6 +10,9 @@ Add-Type -Namespace E2E -Name W -MemberDefinition @"
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(System.IntPtr h, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, int d, System.IntPtr e);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int w, int he, uint f);
 [DllImport("user32.dll")] public static extern System.IntPtr GetWindowLongPtrW(System.IntPtr h, int i);
 [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.IntPtr extra);
@@ -108,6 +111,12 @@ Check 'when a window closes the one beside it gets the keyboard' ((Front) -match
 'islands'
 foreach ($c in 'overview', 'search', 'settings') { Loom $c; Start-Sleep -Milliseconds 600; Shot $c; Loom $c }
 Check 'they fold again and the window has the keyboard' ((Front) -match '^W\d$' -and (Running) -eq 2) (Front)
+function Open { [E2E.W]::IsWindowVisible([E2E.W]::FindWindowW('loomwm', 'loomwm search')) }
+function Click($X, $Y) { [void][E2E.W]::SetCursorPos($X, $Y); Start-Sleep -Milliseconds 250; foreach ($f in 2, 4) { [E2E.W]::mouse_event($f, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 } }
+Loom clock; Start-Sleep -Milliseconds 600; $was = Open; Click ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 49) 47; Start-Sleep -Milliseconds 1200; Shot 'settings-from-clock'
+Check 'the button of the settings under the clock opens them' ($was -and (Open) -and (Front) -eq 'loomwm search') "$was $(Open) $(Front)"; Loom settings
+Loom search; [System.Windows.Forms.SendKeys]::SendWait('loomwm settings'); Start-Sleep -Milliseconds 600; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 1200; Shot 'settings-from-search'
+Check 'and so does looking for them' ((Open) -and (Front) -eq 'loomwm search') "$(Open) $(Front)"; if (Open) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }; Start-Sleep -Milliseconds 900
 
 'anything in any order'
 $all = & "$Bin\loomc.exe" list | ForEach-Object { ($_ -split ' ')[0] } | Where-Object { $_ -notin 'quit', 'close', 'pause', 'reload', 'welcome' }

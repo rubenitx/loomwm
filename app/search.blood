@@ -29,6 +29,8 @@ pub struct Entry {
     pub icon: u64 = 0
     /// Its shortcut, shown as keys.
     pub chord: Option<loom.Chord> = .None
+    /// Other words for it, which find it without being shown.
+    pub also: str = ""
 }
 
 /// What is printed on the keys that have no name of their own, on the layout in use, and which key
@@ -105,10 +107,11 @@ pub fn Search.look(mut s: Search, entries: Vec<Entry>) {
         // A program goes by its name; a window by that or by what is in it, and it comes first, because
         // going to windows is what one does all day.
         let title = m.score_only(plain, without_accents(e.title)) ?? 0
-        let all = m.score_only(plain, without_accents("${e.title} ${e.detail}")) ?? 0
+        let all = m.score_only(plain, without_accents("${e.title} ${e.detail} ${e.also}")) ?? 0
         if title == 0 && all == 0 { continue }
         let score = match e.hit { .Window(_) => std.num.max(title, all) * 2 + 12, .Program(_) => std.num.max(title * 2, all) + 4, .Do(_) => std.num.max(title, all) }
-        let clear = clearness("${e.title} ${e.detail}", plain)
+        // What is called that goes before what is only another word for it.
+        let clear = std.num.max(clearness("${e.title} ${e.detail}", plain), std.num.min(clearness(e.also, plain), 2))
         let at: u64 = 0
         for f in s.found { if f.clear > clear || (f.clear == clear && f.score >= score) { at += 1 } }
         if at >= MOST_FOUND { continue }
@@ -364,6 +367,20 @@ test "what is clearly there leaves scattered letters out" {
     s.text = "wztm"
     s.look(list)
     assert s.found[0].hit == .Window(2)
+}
+
+test "an action is found by the words people have for it, after what is called that" {
+    let entries: Vec<Entry> = [
+        Entry { hit: .Do(.Settings), title: loom.Lang.Es.command(.Settings), detail: "Acción", also: loom.Lang.Es.also(.Settings) }
+        Entry { hit: .Do(.Wide), title: loom.Lang.Es.command(.Wide), detail: "Acción", also: loom.Lang.Es.also(.Wide) }
+        Entry { hit: .Program(0), title: "Configuración", detail: "Programa" }
+    ]
+    let s = Search { text: "configura" }
+    s.look(entries)
+    assert s.found.map(|f| f.title.clone()) == ["Configuración", "Ajustes de loomwm"]
+    s.text = "maximizar"
+    s.look(entries)
+    assert s.found.len() == 1 && s.found[0].hit == .Do(.Wide)
 }
 
 test "the pick goes round and the text loses whole letters and words" {

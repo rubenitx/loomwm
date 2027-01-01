@@ -719,7 +719,7 @@ fn Running.entries(r: Running) -> Vec<Entry> needs { win.User } {
         if c == .Search { continue }
         let chord: Option<loom.Chord> = .None
         for s in r.desk.settings.shortcuts { if s.command == c && chord.is_none() { chord = .Some(s.chord) } }
-        out.push(Entry { hit: .Do(c), title: r.lang.command(c), detail: r.lang.say("Acción", "Action"), chord })
+        out.push(Entry { hit: .Do(c), title: r.lang.command(c), detail: r.lang.say("Acción", "Action"), also: r.lang.also(c), chord })
     }
     out
 }
@@ -745,7 +745,8 @@ fn Running.search_again(mut r: Running, now: u64, fresh: bool) needs { Outside, 
 /// A message for the window that types. False when it is only about the mouse.
 fn Running.typed(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
     if m.message == win.WM_RELAY + win.WM_ACTIVATE {
-        if (m.wparam & 0xFFFF) == 0 {
+        // What was said while one thing closed for another to open is not true any more.
+        if (m.wparam & 0xFFFF) == 0 && win.User.foreground() != r.typing {
             r.end_search(false, now)
             r.end_panel(false, now)
             r.end_status(false, now)

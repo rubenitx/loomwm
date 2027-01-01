@@ -107,6 +107,8 @@ pub enum Entry {
     Slide(f32)
     /// Fades while it grows from this scale.
     Pop(f32)
+    /// Fades while it travels from [[View.travel]] to the side, and leaves to the other one.
+    Turn
 }
 
 pub enum Kind {
@@ -161,6 +163,8 @@ pub struct View<M> {
     priv open: Vec<u64>
     /// The spring of every node that does not choose its own.
     pub spring: motion.Spring
+    /// How far to the right what turns comes from; negative, from the left.
+    pub travel: f32 = 0.0
 }
 
 pub fn View.new<M>() -> View<M> {
@@ -339,6 +343,13 @@ pub fn View.last_taps<M>(mut v: View<M>, move msg: M) {
     if v.nodes.len() < 2 { return }
     let i = v.nodes.len() - 2
     v.nodes[i].press = .Some(move msg)
+}
+
+/// What the last chip added looks like under the pointer.
+pub fn View.last_hot<M>(mut v: View<M>, look: Look) {
+    if v.nodes.len() < 2 { return }
+    let i = v.nodes.len() - 2
+    v.nodes[i].hot = .Some(look)
 }
 
 /// The entrance of the leaf just added.

@@ -351,7 +351,9 @@ fn tiled_slots(w: World, s: u64) -> Vec<Slot> {
     let stage = stage_of(w, s)
     let slots = w.spaces[s].strip.slots(stage)
     if !w.spaces[s].mosaic || slots.is_empty() { return slots }
-    let rects = mosaic(stage.area, stage.gap, w.spaces[s].strip.columns[0].share, slots.len())
+    let least: Vec<(i32, i32)> = []
+    for c in w.spaces[s].strip.columns { for t in c.tiles { least.push((t.least_w, t.least_h)) } }
+    let rects = mosaic(stage.area, stage.gap, w.spaces[s].strip.columns[0].share, least)
     for i in 0..slots.len() { slots[i].rect = rects[i] }
     slots
 }

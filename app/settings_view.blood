@@ -28,8 +28,6 @@ pub struct Panel {
     pub recording: Option<loom.Command> = .None
     /// The key whose meaning is being chosen.
     pub picking: u8 = 0
-    /// A short answer to the last thing done.
-    pub note: str = ""
     pub autostart: bool = false
     /// Whether this Windows lets the taskbar be transparent.
     pub can_clear: bool = false
@@ -136,12 +134,6 @@ pub fn settings_view(mut v: glass.View<Tap>, p: Panel) {
                     .Light => light_page(mut v, p)
                     _ => shortcuts_page(mut v, p)
                 }
-            }
-        }
-        if !p.note.is_empty() {
-            v.row("note", glass.Frame { at: .Some((0.0, p.h - 58.0)), w: .Fixed(p.w), justify: .Center }, glass.Look {}) { v =>
-                v.enters(.Rise(12.0))
-                v.chip("text", p.note, glass.Face { size: 13.0, weight: 560 }, t.ink, glass.Frame { h: .Fixed(34.0), pad: glass.Edges.xy(18.0, 0.0) }, glass.Look { top: t.raised_hot, radius: 17.0, rim: t.rim * 0.6 })
             }
         }
     }

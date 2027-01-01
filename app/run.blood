@@ -768,9 +768,7 @@ fn Running.shell(mut r: Running, code: u32, id: u64, now: u64) needs { Outside, 
     }
     match code & 0x7FFF {
         // Created
-        1 => {
-            if r.desk.appeared(id) { r.refresh(now) } else { r.newcomers.push((now + 40_000_000, id, 0)) }
-        }
+        1 => r.came(id, now)
         // Gone, or hidden by its program
         2 => r.gone(id, now)
         // Being maximised or minimised, with its button or a shortcut of Windows
@@ -779,6 +777,11 @@ fn Running.shell(mut r: Running, code: u32, id: u64, now: u64) needs { Outside, 
         6 => if r.desk.scene.focus == .Some(id) { r.title_changed(now) } else if !r.desk.manages(id) { if r.desk.appeared(id) { r.refresh(now) } }
         _ => {}
     }
+}
+
+/// A window is new, or back. Some are not themselves yet when we hear of them, and are looked at again.
+fn Running.came(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.desk.appeared(id) { r.refresh(now) } else if !r.desk.manages(id) { r.newcomers.push((now + 40_000_000, id, 0)) }
 }
 
 /// A window has gone, or is out of sight for a while. The one beside it gets the keyboard.
@@ -829,7 +832,7 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
         // EVENT_MINIMIZE_START, EVENT_CLOAKED
         0x0016 | 0x8017 => r.gone(id, now)
         // EVENT_MINIMIZE_END, EVENT_UNCLOAKED
-        0x0017 | 0x8018 => if r.desk.appeared(id) { r.refresh(now) }
+        0x0017 | 0x8018 => r.came(id, now)
         // EVENT_MOVED
         0x800B => if r.desk.manages(id) { r.soon(now + SECOND * 15 / 100, .LookOver) }
         // EVENT_DRAG_START

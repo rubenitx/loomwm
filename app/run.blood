@@ -65,6 +65,8 @@ struct Running {
     carried: u64 = 0
     next_look: u64 = 0
     hint: Hint = Hint {}
+    /// Until when we say who has the keyboard: the window you were in has just gone.
+    hold: u64 = 0
     /// The window whose icon the pointer is over.
     peek: u64 = 0
     /// The title on the islands, and when they can show the next one.
@@ -759,13 +761,21 @@ fn Running.shell(mut r: Running, code: u32, id: u64, now: u64) needs { Outside, 
             if r.desk.appeared(id) { r.refresh(now) } else { r.newcomers.push((now + 40_000_000, id, 0)) }
         }
         // Gone, or hidden by its program
-        2 => if r.desk.left(id) { r.refresh(now) }
+        2 => r.gone(id, now)
         // Being maximised or minimised, with its button or a shortcut of Windows
         5 => r.soon(now + SECOND * 25 / 100, .LookOver)
         // Title or icon changed
         6 => if r.desk.scene.focus == .Some(id) { r.title_changed(now) } else if !r.desk.manages(id) { if r.desk.appeared(id) { r.refresh(now) } }
         _ => {}
     }
+}
+
+/// A window has gone, or is out of sight for a while. The one beside it gets the keyboard.
+fn Running.gone(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let mine = r.desk.scene.focus == .Some(id)
+    if !r.desk.left(id) { return }
+    if mine { r.hold = now + SECOND / 4 }
+    r.refresh(now)
 }
 
 /// The title of the window in hand is another one. Some programs write there many times a second what
@@ -789,8 +799,8 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
             // The window you were in has just gone and Windows gave the keyboard to any other. The one
             // beside it is the one you want.
             if r.desk.scene.focus is .Some(was) {
-                if was != id && !win.is_there(was) && r.desk.left(was) {
-                    r.follow(now)
+                if was != id && !win.is_there(was) && r.desk.manages(was) {
+                    r.gone(was, now)
                     return
                 }
             }
@@ -799,11 +809,13 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
             if owner != id && r.desk.manages(owner) {
                 if r.desk.scene.focus != .Some(owner) && r.desk.world.focused_by_os(owner) { r.refresh(now) }
             } else if !r.desk.manages(id) && r.desk.appeared(id) { r.refresh(now) } else if r.desk.manages(id) && r.desk.scene.focus != .Some(id) {
-                if r.desk.world.focused_by_os(id) { r.refresh(now) }
+                // Its program may hand the keyboard to another window of its own after we have: unless a
+                // click did it, it goes back to the one beside.
+                if now < r.hold && !held(0x01) { r.desk.focus_real(false) } else if r.desk.world.focused_by_os(id) { r.refresh(now) }
             }
         }
         // EVENT_MINIMIZE_START, EVENT_CLOAKED
-        0x0016 | 0x8017 => if r.desk.left(id) { r.refresh(now) }
+        0x0016 | 0x8017 => r.gone(id, now)
         // EVENT_MINIMIZE_END, EVENT_UNCLOAKED
         0x0017 | 0x8018 => if r.desk.appeared(id) { r.refresh(now) }
         // EVENT_MOVED

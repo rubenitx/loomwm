@@ -26,7 +26,9 @@ struct Actor {
     /// The live image: its visual and the system's handle for it.
     image: u64
     thumb: u64
-    /// Size the image is being drawn at, which is the size the window has painted itself at.
+    /// Size the image was made at, which Windows never lets change, and the one it is being drawn at:
+    /// the size the window has painted itself at.
+    made: win.Point
     drawn: win.Point
     place: glass.Track
     size: glass.Track
@@ -162,7 +164,7 @@ fn Stage.cast(s: Stage, mut k: Kit, id: u64, at: loom.Rect, focused: bool, bare:
     let _ = win.set(body.kids, win.abi.VISUAL_COLLECTION_INSERT_AT_TOP, visual)
     holder.add_top(body)
     let a = Actor {
-        id, holder, shade, body, clip, image: visual, thumb, drawn: win.Point { x: first.right, y: first.bottom }
+        id, holder, shade, body, clip, image: visual, thumb, made: win.Point { x: first.right, y: first.bottom }, drawn: win.Point { x: first.right, y: first.bottom }
         place: glass.Track.still(x, y), size: glass.Track.still(w, h), fade: glass.Track.still(1.0, 0.0), grow: glass.Track.still(1.0, 0.0)
         focused
     }
@@ -173,7 +175,7 @@ fn Stage.cast(s: Stage, mut k: Kit, id: u64, at: loom.Rect, focused: bool, bare:
 /// Keeps the image at the size the program has really painted, never stretched. Seen from afar it is
 /// stretched to its place instead: a window out of sight does not paint, and its old size would leave
 /// a hole.
-fn follow_paint(mut a: Actor, far: bool) -> bool needs { win.Dwm } {
+fn follow_paint(mut a: Actor, far: bool) -> bool needs { win.Dwm, win.Com, std.Unsafe } {
     let size = win.Point {}
     if win.Dwm.thumbnail_size(a.thumb, mut size) < 0 || size.x <= 0 || size.y <= 0 { return false }
     if far && !a.fixed {
@@ -182,7 +184,7 @@ fn follow_paint(mut a: Actor, far: bool) -> bool needs { win.Dwm } {
     }
     if size == a.drawn { return false }
     a.drawn = size
-    let _ = win.Dwm.update_thumbnail(a.thumb, win.ThumbnailProps { flags: 1, to: win.RectL { left: 0, top: 0, right: size.x, bottom: size.y } })
+    let _ = win.set_v3(a.image, win.abi.VISUAL_PUT_SCALE, size.x.to_f32() / a.made.x.to_f32(), size.y.to_f32() / a.made.y.to_f32(), 1.0)
     true
 }
 

@@ -900,7 +900,7 @@ pub fn Desk.focus_real(d: Desk, insist: bool) needs { win.Os } {
     if seat == 0 || front == seat || win.root_owner(front) == seat { return }
     let popup = win.User.last_popup(seat)
     let goal = if popup != 0 && win.is_there(popup) { popup } else { seat }
-    if !insist && front != 0 && !d.manages(win.root_owner(front)) {
+    if !insist && win.is_there(front) && !d.manages(win.root_owner(front)) {
         let class = win.class_of(front)
         if class != win.CLASS_NAME && class != "Progman" && class != "WorkerW" { return }
     }

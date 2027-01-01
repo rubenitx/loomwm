@@ -106,7 +106,9 @@ fn read_document(mut s: Settings, root: toml.Value, mut problems: Report) {
     }
     for e in section(root, "keys", mut problems) {
         let path = "keys.${e.key}"
-        if e.key != "mod" {
+        if e.key == "remind" {
+            if bool_of(e.value, path, mut problems) is .Some(b) { s.remind = b }
+        } else if e.key != "mod" {
             unknown(mut problems, path)
         } else if text_of(e.value, path, mut problems) is .Some(name) {
             if modifiers(name) is .Some(mods) {

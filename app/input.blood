@@ -42,7 +42,7 @@ fn wants(s: loom.Settings, control: u64) -> Option<win.Wants> {
     let taps: u8 = 0
     for t in s.input.double_tap { taps = taps | t.mods }
     if s.mod_key == 0 && taps == 0 && !s.input.natural_scroll && s.input.remap.is_empty() { return .None }
-    let w = win.Wants { control, mods: s.mod_key, taps, natural_scroll: s.input.natural_scroll }
+    let w = win.Wants { control, mods: s.mod_key, taps, natural_scroll: s.input.natural_scroll, remind: s.remind }
     for r in s.input.remap { w.remap.push((r.from, r.to)) }
     .Some(move w)
 }
@@ -71,6 +71,8 @@ pub fn Hands.stop(mut h: Hands) needs { win.Os, std.Unsafe } {
 fn Running.listen_input(mut r: Running) needs { win.Os, std.Unsafe, std.sys.Stdio } {
     if r.hands.drag is .Some(d) { r.desk.put_back(d.id) }
     r.hands.stop()
+    // The thread that would say when to fold it is gone.
+    r.reminding = .None
     if r.paused { return }
     let .Some(w) = wants(r.desk.settings, r.control) else { return }
     if win.start_input(w) is .Some(l) {
@@ -114,6 +116,8 @@ fn Running.input_note(mut r: Running, what: win.Heard, x: i32, y: i32, now: u64)
         }
         .WinUp => r.soon(now + SECOND * 25 / 100, .LookOver)
         .Rehooked => note(r, "Windows had dropped an input hook; installed again")
+        .Held => r.remind(now)
+        .LetGo => r.stop_reminding(now)
         .Nothing => {}
     }
 }

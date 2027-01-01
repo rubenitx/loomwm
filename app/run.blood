@@ -27,6 +27,8 @@ struct Running {
     lang: loom.Lang
     /// The search, the monitor where an island is open and the window that takes the keyboard for it.
     search: Option<Search> = .None
+    /// What your key does, while it is held, and on which monitor.
+    reminding: Option<(u64, Reminder)> = .None
     open_on: u64 = 0
     typing: u64
     start_menu: Vec<win.StartItem> = []
@@ -393,6 +395,7 @@ fn Running.turn_camera(mut r: Running, far: bool) -> bool needs { win.Os, std.Un
     if r.desk.far == far || (far && !r.kit.has_stage()) { return false }
     if !far { r.let_fall() }
     r.desk.far = far
+    r.reminding = .None
     r.desk.hover = .None
     for (monitor, h) in r.lenses {
         if far { win.show(h) } else { win.hide(h) }
@@ -442,6 +445,7 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
         b.wide = r.strands[i].bounds.w.to_f32() / r.strands[i].scale
         b.groups = fitted(std.mem.replace(mut b.groups, []), b.shown, b.wide * 0.5, r.strands[i].scale)
         b.loud = r.loud
+        if r.reminding is .Some((monitor, what)) { if monitor == r.strands[i].monitor { b.remind = .Some(what.clone()) } }
         if r.desk.world.focused_monitor() == .Some(r.strands[i].monitor) { r.titled = b.title.clone() }
         let open: Option<(u64, u64)> = .None
         if r.is_open() && r.open_on == r.strands[i].monitor {

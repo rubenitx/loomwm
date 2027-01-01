@@ -81,6 +81,8 @@ const EXPLAINED_ES: str = r##"# Ajustes de loomwm. Todo es opcional: lo que falt
 [keys]
 # Tu tecla, la que en los atajos se llama mod: "alt", "ctrl+alt", "win"...
 # mod = "alt"
+# Al mantener tu tecla un momento se ven los atajos.
+# remind = true
 
 [shortcuts]
 # Cada uno es una combinación y lo que hace. "none" quita un atajo.
@@ -143,6 +145,8 @@ const EXPLAINED_EN: str = r##"# loomwm settings. Everything is optional: what is
 [keys]
 # Your key, called mod in the shortcuts: "alt", "ctrl+alt", "win"...
 # mod = "alt"
+# Holding your key for a moment shows the shortcuts.
+# remind = true
 
 [shortcuts]
 # Each one is a combination and what it does. "none" removes a shortcut.
@@ -217,7 +221,7 @@ test "the explained file changes nothing, and what it explains is what happens a
         assert problems.is_empty() && first.shortcuts == plain.shortcuts && first.look == plain.look
         let (shown, wrong) = loom.Settings.load(uncommented(first_file(l)))
         assert wrong.is_empty()
-        assert shown.look == plain.look && shown.island == plain.island && shown.mod_key == plain.mod_key && shown.taskbar == plain.taskbar
+        assert shown.look == plain.look && shown.island == plain.island && shown.mod_key == plain.mod_key && shown.remind == plain.remind && shown.taskbar == plain.taskbar
         assert shown.layout.gap == plain.layout.gap && shown.layout.widths == plain.layout.widths && shown.layout.default_share == plain.layout.default_share
         assert shown.layout.solo_fills == plain.layout.solo_fills && shown.layout.centering == plain.layout.centering
         assert shown.input.natural_scroll == plain.input.natural_scroll && shown.input.remap.is_empty()

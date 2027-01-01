@@ -1,0 +1,265 @@
+/// What holding your key shows: the shortcuts it makes with the others, out of the middle island. It
+/// takes neither the keyboard nor the mouse.
+namespace app
+
+/// A command, or several that go together, and the keys that go with yours.
+pub struct Reminded {
+    pub glyph: glass.Glyph
+    pub name: str
+    pub keys: Vec<str>
+}
+
+/// Two columns, as long as there are commands with a shortcut to put in them.
+pub struct Reminder {
+    pub left: Vec<Reminded>
+    pub right: Vec<Reminded>
+}
+
+/// The keys of the shortcuts as they are now. A command without one that uses your key, or whose
+/// shortcut another program has, is left out.
+pub fn reminder_of(s: loom.Settings, taken: Vec<loom.Command>, l: loom.Lang, signs: Signs) -> Reminder {
+    let spaces: Vec<loom.Command> = []
+    for n in 1..=loom.LAST_SPACE { spaces.push(.Space(n)) }
+    let left: Vec<(glass.Glyph, str, Vec<loom.Command>)> = [
+        (.ArrowRight, l.say("Moverte", "Move around"), [.Focus(.Left), .Focus(.Right), .Focus(.Up), .Focus(.Down)])
+        (.Window, l.say("Llevarte la ventana", "Take the window along"), [.Carry(.Left), .Carry(.Right), .Carry(.Up), .Carry(.Down)])
+        (.Strip, l.say("Cambiar el ancho", "Change the width"), [.WidthPrevious, .WidthNext])
+        (.Fullscreen, l.command(.Wide), [.Wide])
+        (.ArrowDown, l.say("Escritorios", "Workspaces"), move spaces)
+        (glyph_of(.Overview), l.command(.Overview), [.Overview])
+    ]
+    let right: Vec<(glass.Glyph, str, Vec<loom.Command>)> = []
+    for c in [loom.Command.Search, .Mosaic, .Float, .Pocket, .Close, .Settings] { right.push((glyph_of(c), l.command(c), [c])) }
+    Reminder { left: lines_of(left, s, taken, l, signs), right: lines_of(right, s, taken, l, signs) }
+}
+
+fn lines_of(rows: Vec<(glass.Glyph, str, Vec<loom.Command>)>, s: loom.Settings, taken: Vec<loom.Command>, l: loom.Lang, signs: Signs) -> Vec<Reminded> {
+    let out: Vec<Reminded> = []
+    for (glyph, name, commands) in rows {
+        let chords: Vec<loom.Chord> = []
+        for c in commands {
+            if taken.contains(c) { continue }
+            for x in s.shortcuts {
+                // What is held is not said again.
+                if x.command == c && (x.chord.mods & s.mod_key) == s.mod_key {
+                    chords.push(loom.Chord { mods: x.chord.mods & ~s.mod_key, ..x.chord })
+                    break
+                }
+            }
+        }
+        if chords.is_empty() { continue }
+        // Many alike, like the workspaces: the first and the last say it.
+        let keys = if chords.len() > 4 {
+            let ends = keys_of([chords[0], chords[chords.len() - 1]], l, signs)
+            let cut: Vec<str> = []
+            for i in 0..ends.len() {
+                if i + 1 == ends.len() { cut.push(BETWEEN.clone()) }
+                cut.push(ends[i].clone())
+            }
+            cut
+        } else {
+            keys_of(chords, l, signs)
+        }
+        out.push(Reminded { glyph, name: name.clone(), keys })
+    }
+    out
+}
+
+/// The keys of several shortcuts, one after another, a modifier they share said once.
+fn keys_of(chords: Vec<loom.Chord>, l: loom.Lang, signs: Signs) -> Vec<str> {
+    let out: Vec<str> = []
+    let before: Vec<str> = []
+    for c in chords {
+        let names = chord_keys(c, l, signs)
+        let Some(key) = names.try_pop() else { continue }
+        if names != before { for m in names { out.push(m.clone()) } }
+        out.push(key)
+        before = move names
+    }
+    out
+}
+
+// ---------------------------------------------------------------- how it looks
+
+/// Stands between the first and the last of many keys.
+const BETWEEN: str = "…"
+const REMINDER_W: f32 = 760.0
+const COLUMN: f32 = 360.0
+const LINE_TALL: f32 = 38.0
+const ROUND: f32 = 10.0
+
+/// How big it is on a monitor `wide` logical pixels wide: one standing on its side has room for one column,
+/// with the right one under the left one.
+pub fn reminder_size(r: Reminder, wide: f32) -> (f32, f32) {
+    if wide < REMINDER_W + 24.0 { return (COLUMN + ROUND * 2.0, ROUND * 2.0 + (r.left.len() + r.right.len()).to_f32() * LINE_TALL) }
+    (REMINDER_W, ROUND * 2.0 + std.num.max(r.left.len(), r.right.len()).to_f32() * LINE_TALL)
+}
+
+/// Fills the middle island while your key is held.
+pub fn reminder_view(mut v: glass.View<Tap>, r: Reminder, wide: f32, t: glass.Theme) {
+    let (w, h) = reminder_size(r, wide)
+    reminded_column(mut v, "left", r.left, ROUND, ROUND, t)
+    if w < REMINDER_W {
+        reminded_column(mut v, "right", r.right, ROUND, ROUND + r.left.len().to_f32() * LINE_TALL, t)
+        return
+    }
+    reminded_column(mut v, "right", r.right, REMINDER_W - ROUND - COLUMN, ROUND, t)
+    v.block("rule", glass.Frame { at: .Some((REMINDER_W / 2.0, ROUND + 8.0)), w: .Fixed(1.0), h: .Fixed(h - ROUND * 2.0 - 16.0) }, glass.Look { top: t.line })
+}
+
+fn reminded_column(mut v: glass.View<Tap>, key: str, lines: Vec<Reminded>, x: f32, y: f32, t: glass.Theme) {
+    v.column(key, glass.Frame { at: .Some((x, y)), w: .Fixed(COLUMN) }, glass.Look {}) { v =>
+        for i in 0..lines.len() {
+            let line = lines[i]
+            v.row(line.name, glass.Frame { w: .Fixed(COLUMN), h: .Fixed(LINE_TALL), pad: glass.Edges.xy(12.0, 0.0), gap: 12.0, align: .Center }, glass.Look {}) { v =>
+                v.enters(.Rise(8.0), 0.03 + i.to_f32() * 0.014)
+                v.glyph(line.glyph, 17.0, t.ink2)
+                v.text_in(line.name, glass.Face { size: 13.5, weight: 540 }, t.ink, glass.Frame { w: .Fill(1.0) })
+                many_keys(mut v, line.keys, t)
+            }
+        }
+    }
+}
+
+/// Keycaps, with the dots of a range between them as plain ink.
+fn many_keys(mut v: glass.View<Tap>, keys: Vec<str>, t: glass.Theme) {
+    let at = keys.find_index(|k| k == BETWEEN)
+    let Some(cut) = at else {
+        keycaps(mut v, keys.clone(), t)
+        return
+    }
+    v.row("range", glass.Frame { gap: 4.0, align: .Center }, glass.Look {}) { v =>
+        v.row("from", glass.Frame {}, glass.Look {}) { v => keycaps(mut v, keys[..cut].to_vec(), t) }
+        v.text(BETWEEN, glass.Face { size: 11.5, weight: 600 }, t.ink3)
+        v.row("to", glass.Frame {}, glass.Look {}) { v => keycaps(mut v, keys[cut + 1..].to_vec(), t) }
+    }
+}
+
+// ---------------------------------------------------------------- when it shows
+
+/// Your key has been held alone: the island of the monitor in use says what it does, unless something
+/// else is going on there.
+fn Running.remind(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    // The welcome may be on its way.
+    if r.paused || r.reminding.is_some() || r.is_open() || r.desk.far || r.desk.waiting { return }
+    let .Some(monitor) = r.desk.world.focused_monitor() else { return }
+    for s in r.strands { if s.monitor == monitor && s.aside() { return } }
+    let what = reminder_of(r.desk.settings, r.taken, r.lang, Signs.read())
+    if what.left.is_empty() && what.right.is_empty() { return }
+    // Letting go of Alt or Win after having looked opens no menu.
+    if (r.desk.settings.mod_key & (loom.MOD_ALT | loom.MOD_WIN)) != 0 { win.mask_modifier() }
+    r.reminding = .Some((monitor, move what))
+    r.draw_islands(now)
+}
+
+fn Running.stop_reminding(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.reminding.is_none() { return }
+    r.reminding = .None
+    r.draw_islands(now)
+}
+
+// ---------------------------------------------------------------- tests
+
+fn reminded(file: str, taken: Vec<loom.Command> = [], lang: loom.Lang = .Es, signs: Signs = Signs {}) -> (Vec<str>, Vec<str>) {
+    let (s, _) = loom.Settings.load(file)
+    let r = reminder_of(s, taken, lang, signs)
+    (said(r.left), said(r.right))
+}
+
+fn said(lines: Vec<Reminded>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in lines { out.push("${x.name}: ${std.text.join(x.keys.clone(), " ")}") }
+    out
+}
+
+test "C10 two columns of six say what your key does with the others" {
+    let (left, right) = reminded("")
+    assert left == [
+        "Moverte: ← → ↑ ↓"
+        "Llevarte la ventana: Mayús ← → ↑ ↓"
+        "Cambiar el ancho: , ."
+        "Ocupar todo el ancho: Mayús F"
+        "Escritorios: 1 … 9"
+        "Vista general: Mayús O"
+    ]
+    assert right == [
+        "Buscar: Espacio"
+        "Cambiar entre tira y mosaico: Mayús M"
+        "Hacer flotar la ventana: Mayús Espacio"
+        "Guardar en el bolsillo o sacar: Mayús S"
+        "Cerrar la ventana: Mayús Q"
+        "Ajustes de loomwm: /"
+    ]
+    let (english, _) = reminded("", [], .En)
+    assert english[0] == "Move around: ← → ↑ ↓" && english[1] == "Take the window along: Shift ← → ↑ ↓"
+}
+
+test "C10 the keys of the reminder are as printed on this keyboard" {
+    let (left, right) = reminded("", [], .Es, spanish())
+    assert left[2] == "Cambiar el ancho: , ." && right[5] == "Ajustes de loomwm: Ç"
+}
+
+test "C10 a command without a shortcut, or whose shortcut another program has, is left out" {
+    let (left, right) = reminded("[shortcuts]\n\"mod+up\" = \"none\"\n\"mod+shift+f\" = \"none\"\n\"mod+space\" = \"none\"\n\"mod+5\" = \"none\"\n")
+    assert left[0] == "Moverte: ← → ↓" && left[3] == "Escritorios: 1 … 9" && left.len() == 5
+    assert right[0].starts_with("Cambiar entre tira") && right.len() == 5
+    let (gone, _) = reminded("[shortcuts]\n\"mod+9\" = \"none\"\n")
+    assert gone[4] == "Escritorios: 1 … 8"
+    let (mine, theirs) = reminded("", [.Focus(.Left), .Wide, .Pocket, .Settings])
+    assert mine[0] == "Moverte: → ↑ ↓" && !mine.map(|x| x.clone()).contains("Ocupar todo el ancho: Mayús F") && mine.len() == 5
+    assert theirs.len() == 4
+}
+
+test "C10 only what your key is part of is shown, without repeating it" {
+    // A shortcut of one's own that does not use your key has no place here; one that does comes first.
+    let (_, right) = reminded("[shortcuts]\n\"mod+space\" = \"none\"\n\"ctrl+win+k\" = \"search\"\n\"mod+ctrl+w\" = \"close\"\n")
+    assert right[0].starts_with("Cambiar entre tira") && right[3] == "Cerrar la ventana: Ctrl W"
+    let (left, both) = reminded("[keys]\nmod = \"ctrl+alt\"\n")
+    assert left[0] == "Moverte: ← → ↑ ↓" && left[1] == "Llevarte la ventana: Mayús ← → ↑ ↓" && both[0] == "Buscar: Espacio"
+}
+
+/// Every letter half its size wide, however many bytes it takes: an arrow is one.
+layer LetterRuler: glass.Ruler {
+    fn text(text: str, face: glass.Face, max_w: f32, _scale: f32) -> (f32, f32) {
+        let n: u64 = 0
+        for _ in text.chars() { n += 1 }
+        (std.num.min(n.to_f32() * face.size * 0.5, max_w), face.size * 1.25)
+    }
+}
+
+/// The island as it is on a monitor that wide and tall.
+fn held_island(file: str, lang: loom.Lang, wide: f32, tall: f32, theme: glass.Theme = glass.OBSIDIAN) -> glass.View<Tap> needs { glass.Ruler } {
+    let (s, _) = loom.Settings.load(file)
+    let r = reminder_of(s, [], lang, spanish())
+    islands(Bar { groups: [], lang, theme, wide, remind: .Some(move r) }).laid(wide, tall)
+}
+
+test "C10 the island holds it all, whole, at every size" {
+    provide { LetterRuler } {
+        // The last two stand on their side: a 1080 x 1920 at 150 and at 200 %.
+        for (w, h) in [(853.0f32, 480.0f32), (1024.0, 768.0), (1280.0, 720.0), (1536.0, 864.0), (1920.0, 1080.0), (720.0, 1280.0), (540.0, 960.0)] {
+            for lang in [loom.Lang.Es, .En] {
+                let v = held_island("", lang, w, h)
+                let strip = glass.Area {}
+                let own: f32 = if w > 800.0 { REMINDER_W } else { COLUMN + ROUND * 2.0 }
+                for i in 0..v.nodes.len() { if v.place_of(i).w == own && v.nodes[i].look.depth is .High { strip = v.place_of(i) } }
+                assert strip.w == own && strip.x >= 0.0 && strip.x + strip.w <= w && strip.y + strip.h <= h
+                let said: u64 = 0
+                for i in 0..v.nodes.len() {
+                    // Nothing here is pressed: the mouse goes through.
+                    let x = v.nodes[i]
+                    if !(x.kind is .Text { .. }) { continue }
+                    let a = v.place_of(i)
+                    // The side islands have their own.
+                    if a.x + a.w < strip.x || a.x >= strip.x + strip.w { continue }
+                    let .Text { text, face, .. } = x.kind else { continue }
+                    assert a.x >= strip.x && a.x + a.w <= strip.x + strip.w && a.y + a.h <= strip.y + strip.h
+                    assert a.w + 0.5 >= glass.Ruler.text(text, face, 2000.0, 1.0).0
+                    said += 1
+                }
+                assert said >= 12
+                for x in v.nodes { if x.press is .Some(t) { assert !(t is .Found(_) | .Do(_)) } }
+            }
+        }
+    }
+}

@@ -727,7 +727,10 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
             // Its monitor has changed while it was away. What hangs from it would come along, so then it stays.
             let other = scale != k.scale || was.w != target.w || was.h != target.h
             if other && !in_sight(d.world.monitors, was) && followers.find_index(|f| f.owner == s.id).is_none() && win.sleeps_unseen(s.id) { paints = win.now_ns() + PAINTING }
-            if paints != 0 { target = a_line_of(target, bounds, d.world.monitors) ?? target }
+            if paints != 0 {
+                // Surrounded by other monitors there is nowhere to show it, and nothing to wait for.
+                if a_line_of(target, bounds, d.world.monitors) is .Some(line) { target = line } else { paints = 0 }
+            }
         }
         if !last && k.at is .Some(now) {
             if wanted.is_some() {

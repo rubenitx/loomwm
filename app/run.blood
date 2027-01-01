@@ -939,6 +939,7 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
                     r.regroup = 0
                     r.forget(.LookOver)
                     r.forget(.LookAgain)
+                    r.forget(.Heed)
                     r.draw_islands(now)
                 } else {
                     r.resume(now)
@@ -997,6 +998,12 @@ fn Running.came(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, 
 /// half way, which would end it for Windows.
 fn Running.gone(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     let mine = r.desk.scene.focus == .Some(id)
+    if r.carried == id {
+        // Gone while it was in the hand: nobody will say that it has been let go.
+        r.carried = 0
+        r.dragging = false
+        r.hint.close(r.kit)
+    }
     if !r.desk.left(id) { return }
     r.calls.retain { x => x != id }
     r.recent.retain { x => x != id }

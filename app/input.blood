@@ -108,6 +108,7 @@ fn Running.input_note(mut r: Running, what: win.Heard, x: i32, y: i32, now: u64)
             }
             r.obey(c, now)
         }
+        .WinUp => r.soon(now + SECOND * 25 / 100, .LookOver)
         .Rehooked => note(r, "Windows had dropped an input hook; installed again")
         .Nothing => {}
     }

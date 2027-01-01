@@ -16,8 +16,8 @@ enum Later {
     Unstrike
     /// The welcome, once the icons it is going to show have been read.
     Greet
-    /// Looks whether every window took the size it was asked to.
-    Measure
+    /// Looks whether every window is where it was put.
+    LookOver
     /// The panel under the clock looks again at what it shows.
     Pulse
     /// The model shows what a shortcut does.
@@ -63,7 +63,10 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             }
             .Pulse => r.look_around(now)
             .Greet => if r.desk.unread.is_empty() { r.obey(.Welcome, now) } else { r.soon(now + SECOND / 5, .Greet) }
-            .Measure => if r.desk.learn_sizes() { r.refresh(now) }
+            .LookOver => {
+                if r.desk.stop_watching(now) is .Some(until) { r.soon(until, .LookOver) }
+                if !r.dragging && !r.desk.far && r.desk.look_over(now) { r.refresh(now) }
+            }
             .Unstrike => {
                 let held = mods_held()
                 if r.tour() is .Some(t) { r.with_panel() { p => p.tour = .Some(Tour { struck: 0, held, ..t }) } }

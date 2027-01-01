@@ -18,6 +18,10 @@ pub shareable extern service User {
     fn is_hung(hwnd: u64) -> i32 = "IsHungAppWindow"
     fn get_window(hwnd: u64, rel: u32) -> u64 = "GetWindow"
     fn get_ancestor(hwnd: u64, flags: u32) -> u64 = "GetAncestor"
+    /// The dialog a window is waiting for, or itself.
+    fn last_popup(hwnd: u64) -> u64 = "GetLastActivePopup"
+    /// Not zero while answering a message another thread is waiting for.
+    fn in_send() -> i32 = "InSendMessage"
     fn get_window_long(hwnd: u64, index: i32) -> i64 = "GetWindowLongPtrW"
     fn set_window_long(hwnd: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
     fn get_class_name(hwnd: u64, @ptr mut buf: [u16], cap: i32) -> i32 = "GetClassNameW"

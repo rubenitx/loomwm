@@ -85,8 +85,10 @@ pub fn is_app_window(hwnd: u64) -> bool needs { User, Dwm } {
     if (style & WS_CHILD) != 0 { return false }
     if (ex & EX_NOACTIVATE.to_i64()) != 0 && (ex & EX_APPWINDOW) == 0 { return false }
     if (ex & EX_TOOLWINDOW.to_i64()) != 0 { return false }
-    // 4: GW_OWNER. Dialogs belong to their window and move with it.
-    if User.get_window(hwnd, 4) != 0 && (ex & EX_APPWINDOW) == 0 { return false }
+    // 4: GW_OWNER. Dialogs belong to their window and move with it; some old programs hang their main
+    // window from one nobody sees.
+    let owner = User.get_window(hwnd, 4)
+    if owner != 0 && ((ex & EX_APPWINDOW) == 0 || User.is_window_visible(owner) != 0) { return false }
     if (style & WS_CAPTION) != WS_CAPTION && (style & WS_THICKFRAME) == 0 { return false }
     !title_of(hwnd).is_empty()
 }
@@ -104,6 +106,31 @@ pub fn least_size_of(hwnd: u64, t: Trim) -> Point needs { User } {
     // 0x24: WM_GETMINMAXINFO; 2: SMTO_ABORTIFHUNG.
     if User.ask_limits(hwnd, 0x24, 0, mut limits, 2, 60, mut result) == 0 { return Point {} }
     Point { x: std.num.max(limits.least.x - t.left - t.right, 0), y: std.num.max(limits.least.y - t.top - t.bottom, 0) }
+}
+
+/// Whether we may move a window: Windows does not let us touch those of a program run as administrator
+/// unless we are too.
+pub fn can_move(hwnd: u64) -> bool needs { User } {
+    let nothing = SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS
+    User.set_window_pos(hwnd, 0, 0, 0, 0, 0, nothing) != 0
+}
+
+/// The window a dialog, a menu or a tooltip hangs from, at the top of the chain; itself when it is
+/// nobody's. (`GA_ROOTOWNER` stops at owned windows that are not pop-ups.)
+pub fn root_owner(hwnd: u64) -> u64 needs { User } {
+    let at = hwnd
+    for _ in 0..16u64 {
+        let owner = User.get_window(at, 4)
+        if owner == 0 { return at }
+        at = owner
+    }
+    at
+}
+
+pub fn process_of(hwnd: u64) -> u32 needs { User } {
+    let pid: u32 = 0
+    let _ = User.get_window_thread_process(hwnd, mut pid)
+    pid
 }
 
 /// Whether a window is there to be used: not gone, hidden, minimised or on another virtual desktop.

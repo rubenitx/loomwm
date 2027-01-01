@@ -92,6 +92,11 @@ pub fn listen(lo: u32, hi: u32, thread: u32) -> u64 needs { User, Entry } {
     User.hook_events(lo, hi, 0, std.ffi.CFn.raw(Entry.win_event()), 0, thread, 2)
 }
 
+/// Listens to one event of one process.
+pub fn listen_to(event: u32, pid: u32) -> u64 needs { User, Entry } {
+    User.hook_events(event, event, 0, std.ffi.CFn.raw(Entry.win_event()), pid, 0, 2)
+}
+
 /// Messages Windows sends straight to the procedure that the main loop has to know about.
 fn relayed(msg: u32) -> bool {
     match msg {
@@ -103,6 +108,8 @@ fn relayed(msg: u32) -> bool {
 @c_fn("loom_wndproc")
 fn wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 needs { User } {
     if relayed(msg) { let _ = User.post_message(hwnd, WM_RELAY + msg, w, l) }
+    // Messages with a name instead of a number, like the one that says the taskbar is new.
+    if msg >= 0xC000 && User.in_send() != 0 { let _ = User.post_message(hwnd, msg, w, l) }
     match msg {
         // Close is a request; the loop decides.
         0x0010 => 0

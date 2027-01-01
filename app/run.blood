@@ -55,6 +55,10 @@ struct Running {
     /// What we have done to the taskbar, and how it was before we hid it.
     bar_style: loom.TaskbarStyle = .Standard
     bar_before: Option<u32> = .None
+    /// Somebody is moving or resizing a window by its own edges.
+    dragging: bool = false
+    /// Sent by the shell when its taskbar is new: it has forgotten us.
+    taskbar_message: u32
     /// Commands whose shortcut another program has already.
     taken: Vec<loom.Command> = []
     guard: Guard
@@ -78,7 +82,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
         store: move store, light_system: win.system_is_light(), load: (0, 0)
         desk: Desk.new(move settings), aura: Aura.open(kit), kit: move kit, control, log
         lang: loom.Lang.from_locale(win.locale_name()), typing: win.create(.Panel, "loomwm search", 0, 0, 1, 1)
-        shell_message: win.User.register_message(win.wide("SHELLHOOK"))
+        shell_message: win.User.register_message(win.wide("SHELLHOOK")), taskbar_message: win.User.register_message(win.wide("TaskbarCreated"))
         guard: Guard.start()
     }
     let _ = win.User.register_shell_hook(control)
@@ -190,7 +194,7 @@ fn Running.settle(mut r: Running, insist: bool, now: u64) needs { Outside, std.U
     r.hands.watch(r.desk.scene)
     r.cover_strands()
     r.mark_focus()
-    r.soon(now + SECOND * 7 / 10, .Measure)
+    r.soon(now + SECOND * 7 / 10, .LookOver)
     r.guard.note(r.places())
     if !r.desk.far && !r.is_open() { r.desk.focus_real(insist) }
     if r.desk.scene.focus is .Some(id) {
@@ -364,6 +368,7 @@ fn Running.hear(mut r: Running, m: win.Msg) needs { Outside, std.Unsafe, glass.R
         return
     }
     if m.hwnd == r.control {
+        if m.message == r.taskbar_message { r.start_over_bars(now) }
         if m.message == r.shell_message { r.shell(m.wparam.to_u32(), m.lparam.to_u64(), now) }
         if m.message == WM_COMMAND_INDEX {
             let all = loom.Command.every()
@@ -662,6 +667,8 @@ fn Running.shell(mut r: Running, code: u32, id: u64, now: u64) needs { Outside, 
         }
         // Gone, or hidden by its program
         2 => if r.desk.left(id) { r.refresh(now) }
+        // Being maximised or minimised, with its button or a shortcut of Windows
+        5 => r.soon(now + SECOND * 25 / 100, .LookOver)
         // Title or icon changed
         6 => if r.desk.scene.focus == .Some(id) { r.draw_islands(now) } else if !r.desk.manages(id) { if r.desk.appeared(id) { r.refresh(now) } }
         _ => {}
@@ -681,7 +688,11 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
                     return
                 }
             }
-            if !r.desk.manages(id) && r.desk.appeared(id) { r.refresh(now) } else if r.desk.manages(id) && r.desk.scene.focus != .Some(id) {
+            // A dialog stands for the window it belongs to.
+            let owner = win.root_owner(id)
+            if owner != id && r.desk.manages(owner) {
+                if r.desk.scene.focus != .Some(owner) && r.desk.world.focused_by_os(owner) { r.refresh(now) }
+            } else if !r.desk.manages(id) && r.desk.appeared(id) { r.refresh(now) } else if r.desk.manages(id) && r.desk.scene.focus != .Some(id) {
                 if r.desk.world.focused_by_os(id) { r.refresh(now) }
             }
         }
@@ -689,12 +700,31 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
         0x0016 | 0x8017 => if r.desk.left(id) { r.refresh(now) }
         // EVENT_MINIMIZE_END, EVENT_UNCLOAKED
         0x0017 | 0x8018 => if r.desk.appeared(id) { r.refresh(now) }
+        // EVENT_MOVED
+        0x800B => if r.desk.manages(id) { r.soon(now + SECOND * 15 / 100, .LookOver) }
         // EVENT_DRAG_START
-        0x000A => r.aura.dim()
+        0x000A => {
+            r.dragging = true
+            r.aura.dim()
+        }
         // EVENT_DRAG_END
-        0x000B => if r.desk.dropped(id) { r.refresh(now) } else { r.mark_focus() }
+        0x000B => {
+            r.dragging = false
+            if r.desk.dropped(id) { r.refresh(now) } else { r.mark_focus() }
+        }
         _ => {}
     }
+}
+
+/// The shell has started again: our strips of screen and what we did to its taskbar are gone.
+fn Running.start_over_bars(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    for s in r.strands { s.reserve() }
+    let style = r.desk.settings.taskbar
+    r.bar_style = .Standard
+    r.bar_before = .None
+    r.dress_taskbar(style)
+    let _ = r.desk.read_screens(r.kit)
+    r.refresh(now)
 }
 
 /// Monitors, scale or work area may have changed.
@@ -755,6 +785,7 @@ fn Running.describe(r: Running) -> str needs { win.Os } {
 fn Running.finish(mut r: Running) needs { win.Os, std.Unsafe } {
     r.hands.stop()
     for h in r.hooks { let _ = win.User.unhook_events(h) }
+    let _ = r.desk.stop_watching(std.u64.MAX)
     let _ = win.User.deregister_shell_hook(r.control)
     r.desk.give_back()
     r.aura.close()

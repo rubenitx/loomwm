@@ -21,6 +21,8 @@ pub enum Heard {
     Step { forward: bool, shift: bool }
     /// Windows had dropped one of our hooks; it is installed again.
     Rehooked
+    /// The Windows key came up: one of its own shortcuts may have moved a window.
+    WinUp
     Nothing
 }
 
@@ -33,6 +35,7 @@ pub fn heard(w: u64, l: i64) -> Heard {
         5 => .Cancel
         6 => .Step { forward: (l & 1) != 0, shift: (l & 2) != 0 }
         7 => .Rehooked
+        8 => .WinUp
         _ => .Nothing
     }
 }
@@ -434,6 +437,7 @@ fn raw_input(handle: u64, time: u32) needs { User, Kernel, Hook, HookEntry, std.
         cell<u32>(KEY_RAW).write(time)
         // RI_KEY_BREAK
         let fired = b.tap.key(bit, (e.d0 & 0x1_0000) == 0, time)
+        if bit == 8 && (e.d0 & 0x1_0000) != 0 { note(b.control, 8, 0) }
         if fired != 0 && (b.taps & fired) != 0 { note(b.control, 1, fired.to_i64()) }
     } else {
         if b.mouse_hook != 0 && hook_lost(cell<u32>(MOUSE_RAW).read(), cell<u32>(MOUSE_SEEN).read()) {

@@ -48,8 +48,15 @@ pub fn Strand.open(k: Kit, m: loom.Monitor) -> Strand needs { win.Os, std.Unsafe
     let touch: Vec<Touch> = []
     for _ in 0..3u64 { touch.push(Touch { hwnd: win.create(.Touch, "loomwm touch", b.x, b.y, 1, 1) }) }
     let anchor = win.create(.Touch, "loomwm bar", b.x, b.y, 1, 1)
-    win.reserve_top(anchor, win.RectL { left: b.x, top: b.y, right: b.right(), bottom: b.bottom() }, (RESERVED * scale).to_i32(), win.WM_RELAY)
-    Strand { monitor: m.id, bounds: b, scale, picture, touch, ui: Surface.open(k, picture, scale), anchor }
+    let s = Strand { monitor: m.id, bounds: b, scale, picture, touch, ui: Surface.open(k, picture, scale), anchor }
+    s.reserve()
+    s
+}
+
+/// Asks the shell to keep the top of the monitor free for the islands.
+pub fn Strand.reserve(s: Strand) needs { win.Os } {
+    let b = s.bounds
+    win.reserve_top(s.anchor, win.RectL { left: b.x, top: b.y, right: b.right(), bottom: b.bottom() }, (RESERVED * s.scale).to_i32(), win.WM_RELAY)
 }
 
 pub fn Strand.close(mut s: Strand, k: Kit) needs { win.Os, std.Unsafe } {

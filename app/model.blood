@@ -256,16 +256,16 @@ pub struct Shot {
     /// The whole width of the panel, and the height the page has for it.
     pub w: f32
     pub h: f32
-    /// How much of that height the monitor takes.
+    /// How much of that height the monitor takes, and how much of the width at most, so that the strip is
+    /// seen going on at its sides.
     pub part: f32 = 1.0
+    pub across: f32 = 0.52
     /// Draws the taskbar: whether it has hidden.
     pub bar: Option<bool> = .None
     /// The window in hand says how wide it is.
     pub sizes: bool = false
 }
 
-/// What of the panel the monitor may take across, so that the strip is seen going on at its sides.
-const ACROSS: f32 = 0.52
 /// How strong what is outside the monitor is drawn.
 const FAINT: f32 = 0.3
 
@@ -279,7 +279,7 @@ pub fn desk_view(mut v: glass.View<Tap>, m: Model, look: loom.Look, island: loom
     let screen = m.world.monitors[0].clone()
     let b = screen.bounds
     let aspect = b.w.to_f32() / b.h.to_f32()
-    let mh = even(std.num.min(s.h * s.part, s.w * ACROSS / aspect))
+    let mh = even(std.num.min(s.h * s.part, s.w * s.across / aspect))
     let mw = even(mh * aspect)
     let mx = even((s.w - mw) / 2.0)
     let my = even((s.h - mh) / 2.0)

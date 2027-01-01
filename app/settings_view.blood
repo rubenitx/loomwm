@@ -218,8 +218,13 @@ fn open_page(mut v: glass.View<Tap>, p: Panel, saying: str) {
             .Programs => programs_page(mut v, p)
             .General => general_page(mut v, p)
             _ => {
-                v.stack("hero", glass.Frame { at: .Some((SIDE, HERO_Y)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.hero()) }, glass.Look {}) { v =>
-                    model_view(mut v, p.model, p.settings.look, p.settings.island, glass_for(p.settings.look, t), p.w - SIDE * 2.0, p.hero())
+                // A monitor on its own leaves room at its sides for what of the strip is outside it. Trying
+                // shortcuts takes the camera away too, and needs all of the desk.
+                let one = p.model.world.monitors.len() == 1 && !(p.page is .Shortcuts)
+                let side: f32 = if one { 0.0 } else { SIDE }
+                let (look, island, glass_) = (p.settings.look, p.settings.island, glass_for(p.settings.look, t))
+                v.stack("hero", glass.Frame { at: .Some((side, HERO_Y)), w: .Fixed(p.w - side * 2.0), h: .Fixed(p.hero()) }, glass.Look {}) { v =>
+                    if one { desk_view(mut v, p.model, look, island, glass_, Shot { w: p.w, h: p.hero(), across: 0.64 }) } else { model_view(mut v, p.model, look, island, glass_, p.w - SIDE * 2.0, p.hero()) }
                 }
                 match p.page {
                     .Strip => strip_page(mut v, p)

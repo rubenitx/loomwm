@@ -22,10 +22,10 @@ pub struct Verdict {
     pub share: Option<f64>
 }
 
-const LAUNCHERS: [str; 13] = [
+const LAUNCHERS: [str; 15] = [
     "raycast.exe", "powertoys.powerlauncher.exe", "microsoft.cmdpal.ui.exe", "flow.launcher.exe"
     "everythingtoolbar.exe", "everythingtoolbar.launcher.exe", "listary.exe", "ueli.exe", "wox.exe"
-    "powertoys.run.exe", "powertoys.cmdpal.exe", "keypirinha.exe", "searchhost.exe"
+    "powertoys.run.exe", "powertoys.cmdpal.exe", "keypirinha.exe", "searchhost.exe", "switcheroo.exe", "fluentsearch.exe"
 ]
 
 fn matches(want: Option<str>, have: str) -> bool {

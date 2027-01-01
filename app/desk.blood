@@ -199,15 +199,15 @@ test "in an empty workspace nobody asked for a window of another one" {
     assert w.open(loom.Opening { id: 2 }) && !is_unasked(w.scene(), 1) && !is_unasked(w.scene(), 2)
 }
 
-/// Whether a program is the desk of Windows itself. Without a frame, its windows are the Start menu, the task
-/// view, the widgets... and they come and go by themselves.
+/// Whether a program comes with Windows. Without a frame, its windows are the Start menu, the task view, the
+/// quick settings, the widgets... and they come and go by themselves. What runs the scripts of others is not.
 fn is_of_the_shell(path: str) -> bool {
     let p = std.text.ascii_lower_str(path)
-    p.ends_with(":\\windows\\explorer.exe") || p.contains(":\\windows\\systemapps\\") || p.contains("\\windowsapps\\microsoftwindows.")
+    (p.contains(":\\windows\\") && !p.ends_with("\\powershell.exe") && !p.ends_with("\\mshta.exe")) || p.contains("\\windowsapps\\microsoftwindows.")
 }
 
 test "the panels of Windows are told from the programs without a frame" {
-    for path in ["C:\\Windows\\explorer.exe", "c:\\WINDOWS\\SystemApps\\ShellExperienceHost_cw5n1h2txyewy\\ShellExperienceHost.exe", "C:\\Program Files\\WindowsApps\\MicrosoftWindows.Client.WebExperience_1.0_x64\\Dashboard\\Widgets.exe"] { assert is_of_the_shell(path) }
+    for path in ["C:\\Windows\\explorer.exe", "C:\\Windows\\System32\\ShellHost.exe", "c:\\WINDOWS\\SystemApps\\ShellExperienceHost_cw5n1h2txyewy\\ShellExperienceHost.exe", "C:\\Program Files\\WindowsApps\\MicrosoftWindows.Client.WebExperience_1.0_x64\\Dashboard\\Widgets.exe"] { assert is_of_the_shell(path) }
     for path in ["C:\\Program Files\\Stackshot\\stackshot.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "C:\\Program Files\\WindowsApps\\SpotifyAB.SpotifyMusic_1.0_x64\\Spotify.exe", ""] { assert !is_of_the_shell(path) }
 }
 

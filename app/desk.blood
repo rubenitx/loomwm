@@ -22,6 +22,8 @@ struct Known {
     alone: bool = false
     /// Inside our full screen it is in one of its own, without a title bar.
     bare: bool = false
+    /// It floats only because it could not be stretched when it opened.
+    rigid: bool = false
     /// We have minimised it, because its workspace is out of sight.
     tucked: bool = false
     /// Times in a row it has been found somewhere else than where we put it, and when it last was.
@@ -164,14 +166,28 @@ fn Desk.consider(mut d: Desk, id: u64) -> Option<loom.Opening> needs { win.Os } 
     let exe = path[file_start(path)..].clone()
     // An empty frame: its program has not moved in yet, or is asleep.
     if class == win.CLASS_NAME || exe == win.STORE_FRAME { return .None }
+    if !win.is_framed(id) && is_of_the_shell(path) { return .None }
     let verdict = loom.judge(d.settings.rules, exe, win.title_of(id), class)
     if verdict.ignore || !win.can_move(id) { return .None }
     let program = d.meet(path, exe, face)
     let rect = to_rect(win.frame_of(id))
     let trim = win.trim_of(id)
     let least = win.least_size_of(id, trim)
-    d.known.insert(id, Known { id, program, trim, scale: d.scale_at(rect), at: .Some(rect), before: rect, least })
-    .Some(loom.Opening { id, rect, floating: verdict.floating || !win.is_resizable(id), space: verdict.space, share: verdict.share, least_w: least.x, least_h: least.y })
+    let rigid = !verdict.floating && !win.is_resizable(id)
+    d.known.insert(id, Known { id, program, trim, scale: d.scale_at(rect), at: .Some(rect), before: rect, least, rigid })
+    .Some(loom.Opening { id, rect, floating: verdict.floating || rigid, space: verdict.space, share: verdict.share, least_w: least.x, least_h: least.y })
+}
+
+/// Whether a program is the desk of Windows itself. Without a frame, its windows are the Start menu, the task
+/// view, the widgets... and they come and go by themselves.
+fn is_of_the_shell(path: str) -> bool {
+    let p = std.text.ascii_lower_str(path)
+    p.ends_with(":\\windows\\explorer.exe") || p.contains(":\\windows\\systemapps\\") || p.contains("\\windowsapps\\microsoftwindows.")
+}
+
+test "the panels of Windows are told from the programs without a frame" {
+    for path in ["C:\\Windows\\explorer.exe", "c:\\WINDOWS\\SystemApps\\ShellExperienceHost_cw5n1h2txyewy\\ShellExperienceHost.exe", "C:\\Program Files\\WindowsApps\\MicrosoftWindows.Client.WebExperience_1.0_x64\\Dashboard\\Widgets.exe"] { assert is_of_the_shell(path) }
+    for path in ["C:\\Program Files\\Stackshot\\stackshot.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "C:\\Program Files\\WindowsApps\\SpotifyAB.SpotifyMusic_1.0_x64\\Spotify.exe", ""] { assert !is_of_the_shell(path) }
 }
 
 /// Scale of the monitor a rect belongs to.
@@ -245,7 +261,8 @@ pub fn Desk.meet_all(mut d: Desk) needs { win.Os } {
         if !win.is_app_window(id) { continue }
         let (path, face) = win.program_of(id)
         let exe = path[file_start(path)..].clone()
-        if exe != win.STORE_FRAME && !loom.judge(d.settings.rules, exe, win.title_of(id), win.class_of(id)).ignore { let _ = d.meet(path, exe, face) }
+        if exe == win.STORE_FRAME || (!win.is_framed(id) && is_of_the_shell(path)) { continue }
+        if !loom.judge(d.settings.rules, exe, win.title_of(id), win.class_of(id)).ignore { let _ = d.meet(path, exe, face) }
     }
 }
 
@@ -1023,6 +1040,15 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
             }
             continue
         }
+        if s.kind is .Floating && k.rigid && win.is_resizable(s.id) {
+            // That was its program loading. This is its window, and it goes with the others.
+            let had = d.scene.focus == .Some(s.id)
+            d.known.insert(s.id, Known { rigid: false, at: .None, ..k })
+            d.reopen(s, false)
+            if had { let _ = d.world.focused_by_os(s.id) }
+            changed = true
+            continue
+        }
         if s.kind is .Floating {
             // A floating window goes where it likes.
             if real != put {
@@ -1165,6 +1191,13 @@ fn Desk.let_go(mut d: Desk, id: u64) needs { win.Os, std.Unsafe } {
     let _ = d.world.close(id)
 }
 
+/// Takes a window in again where it is, to float or to go with the others.
+fn Desk.reopen(mut d: Desk, s: loom.Seat, floats: bool) {
+    let least = if d.known.lookup(s.id) is .Some(k) { k.least } else { win.Point {} }
+    let _ = d.world.close(s.id)
+    let _ = d.world.open(loom.Opening { id: s.id, rect: s.rect, floating: floats, space: .Some(s.space), focus: false, least_w: least.x, least_h: least.y })
+}
+
 /// The rules have changed: looks at every window again.
 pub fn Desk.judge_again(mut d: Desk) needs { win.Os, std.Unsafe } {
     let focus = d.scene.focus
@@ -1181,9 +1214,7 @@ pub fn Desk.judge_again(mut d: Desk) needs { win.Os, std.Unsafe } {
         if verdict.ignore {
             d.let_go(s.id)
         } else if floats != (s.kind is .Floating) && !(s.kind is .Fullscreen) {
-            let least = if d.known.lookup(s.id) is .Some(k) { k.least } else { win.Point {} }
-            let _ = d.world.close(s.id)
-            let _ = d.world.open(loom.Opening { id: s.id, rect: s.rect, floating: floats, space: .Some(s.space), focus: false, least_w: least.x, least_h: least.y })
+            d.reopen(s, floats)
         }
     }
     for id in win.top_windows() { let _ = d.appeared(id) }

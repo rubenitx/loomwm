@@ -230,7 +230,7 @@ fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Rul
             r.newcomers.push((due, id, tries))
         } else if r.desk.appeared(id) {
             changed = true
-        } else if tries < 5 && win.User.is_window(id) != 0 && !r.desk.manages(id) {
+        } else if tries < 8 && win.User.is_window(id) != 0 && !r.desk.manages(id) {
             r.newcomers.push((now + 60_000_000 * (1u64 << tries), id, tries + 1))
         }
     }

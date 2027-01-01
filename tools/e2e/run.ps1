@@ -85,6 +85,12 @@ Check 'a window is taken along and back' ($moved -ne $before -and (Order) -eq $b
 Loom workspace-2; Loom workspace-1
 Check 'another workspace and back' (-not (Astray)) (Astray | Out-String)
 
+$bare = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-Command', 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.Text = \"Bare\"; $f.FormBorderStyle = \"None\"; $f.Size = New-Object System.Drawing.Size 600, 400; [System.Windows.Forms.Application]::Run($f)' -PassThru
+foreach ($t in 1..40) { if ((Window 'Bare') -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 300 }; Start-Sleep -Seconds 2; $there = (Front) -eq 'Bare' -and (State | Where-Object Title -eq 'Bare').Kind -eq 'Floating'
+Loom workspace-2; $gone = -not [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.IntersectsWith((Rect (Window 'Bare'))); Loom workspace-1
+Check 'a program that draws its own window has a place too, and goes away with its workspace' ($there -and $gone) "$there $gone $(Front)"
+Stop-Process -Id $bare.Id; Start-Sleep -Seconds 1
+
 'habits of Windows'
 $shell = New-Object -ComObject Shell.Application; $before = Order
 # Not the first: Windows brings back the window that had the keyboard its own way.

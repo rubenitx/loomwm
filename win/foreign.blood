@@ -101,7 +101,20 @@ const WS_THICKFRAME: i64 = 0x0004_0000
 const WS_CHILD: i64 = 0x4000_0000
 const EX_APPWINDOW: i64 = 0x0004_0000
 
-/// Whether a window is one of those you would find in the taskbar, and could be resized.
+/// Whether it has a title bar, or borders to stretch it by. Programs without them draw the whole window
+/// themselves, or have not finished opening.
+pub fn is_framed(hwnd: u64) -> bool needs { User } {
+    let style = User.get_window_long(hwnd, GWL_STYLE)
+    (style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME) != 0
+}
+
+/// Whether there is something of it to be seen: some are visible for Windows and have no size.
+fn has_body(hwnd: u64, w: i32, h: i32) -> bool needs { User } {
+    let r = RectL {}
+    User.is_window_visible(hwnd) != 0 && User.get_window_rect(hwnd, mut r) != 0 && r.right - r.left >= w && r.bottom - r.top >= h
+}
+
+/// Whether a window is one of those you would find in the taskbar.
 pub fn is_app_window(hwnd: u64) -> bool needs { User, Dwm } {
     if User.is_window_visible(hwnd) == 0 || is_cloaked(hwnd) { return false }
     let style = User.get_window_long(hwnd, GWL_STYLE)
@@ -113,8 +126,9 @@ pub fn is_app_window(hwnd: u64) -> bool needs { User, Dwm } {
     // 4: GW_OWNER. Dialogs belong to their window and move with it; some old programs hang their main
     // window from one nobody sees.
     let owner = User.get_window(hwnd, 4)
-    if owner != 0 && ((ex & EX_APPWINDOW) == 0 || User.is_window_visible(owner) != 0) { return false }
-    if (style & WS_CAPTION) != WS_CAPTION && (style & WS_THICKFRAME) == 0 { return false }
+    if owner != 0 && has_body(owner, 1, 1) { return false }
+    // Without a frame, a speck or something the mouse goes through is not a window anybody works in.
+    if !is_framed(hwnd) && ((ex & EX_TRANSPARENT.to_i64()) != 0 || !has_body(hwnd, 160, 90)) { return false }
     !title_of(hwnd).is_empty()
 }
 
@@ -178,12 +192,12 @@ pub fn hand_keyboard(hwnd: u64) needs { User } {
 }
 
 /// The window a dialog, a menu or a tooltip hangs from, at the top of the chain; itself when it is
-/// nobody's. (`GA_ROOTOWNER` stops at owned windows that are not pop-ups.)
+/// nobody's, or of one that nobody sees. (`GA_ROOTOWNER` stops at owned windows that are not pop-ups.)
 pub fn root_owner(hwnd: u64) -> u64 needs { User } {
     let at = hwnd
     for _ in 0..16u64 {
         let owner = User.get_window(at, 4)
-        if owner == 0 { return at }
+        if owner == 0 || !has_body(owner, 1, 1) { return at }
         at = owner
     }
     at

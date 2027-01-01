@@ -93,6 +93,8 @@ pub struct World {
     pub memory: Vec<Float> = []
     /// Windows that refuse to be smaller than something.
     pub least: Vec<Least> = []
+    /// Windows put aside for a while.
+    pub shelf: Vec<Shelved> = []
     /// What each monitor name showed last, for when it is plugged again.
     pub remembered: Vec<Remembered> = []
 }

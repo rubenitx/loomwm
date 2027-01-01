@@ -1256,14 +1256,29 @@ pub fn Desk.take_icon(mut d: Desk, program: u64, bgra: [u8]) {
     d.programs.insert(program, move known)
 }
 
-/// Whether a window has just been taken by its inside, to move it, and not by an edge to stretch it.
-pub fn taken_whole(id: u64) -> bool needs { win.Os } {
-    let p = win.Point {}
-    let _ = win.User.cursor_pos(mut p)
-    let r = to_rect(win.frame_of(id))
-    // What is left of the edges that stretch it.
-    let edge: i32 = 7
-    loom.Rect.of(r.x + edge, r.y + edge / 2, r.w - edge * 2, r.h - edge * 3 / 2).contains(p.x, p.y)
+/// Whether a window taken by hand at `was` is being moved, and not stretched by an edge.
+pub fn Desk.moves(d: Desk, id: u64, was: loom.Rect) -> bool needs { win.Os } {
+    let now = to_rect(win.frame_of(id))
+    goes_whole(was, now, d.scale_at(now) / d.scale_at(was))
+}
+
+/// A window that is moved keeps its size, or takes on a monitor of another scale, `k` times the first, the
+/// one that goes with it: in one of its sides at least, as the other may not fit. Where the pointer is
+/// tells nothing: in a quick movement it is far from the window by the time we hear of it.
+fn goes_whole(was: loom.Rect, now: loom.Rect, k: f32) -> bool {
+    if was.x == now.x && was.y == now.y { return false }
+    if (now.w - was.w).abs() <= 2 && (now.h - was.h).abs() <= 2 { return true }
+    let goes: fn(i32, i32, f32) -> bool = { a, b, k => (a.to_f32() * k - b.to_f32()).abs() <= 4.0 + a.to_f32() * k * 0.02 }
+    k != 1.0 && (goes(was.w, now.w, k) || goes(was.h, now.h, k))
+}
+
+test "a window that keeps its size was moved, also onto a monitor of another scale, and if not it was stretched" {
+    let was = loom.Rect.of(1287, 1510, 938, 935)
+    assert goes_whole(was, loom.Rect.of(1030, 704, 938, 935), 1.0) && goes_whole(was, loom.Rect.of(1030, 704, 749, 747), 0.8)
+    // From an upright monitor to one of twice the scale, where it would be taller than there is.
+    assert goes_whole(loom.Rect.of(6306, 56, 522, 1804), loom.Rect.of(615, 1434, 1050, 2179), 2.0)
+    // By the right edge, by the left one, and taken but not moved yet.
+    assert !goes_whole(was, loom.Rect.of(1287, 1510, 663, 935), 1.0) && !goes_whole(was, loom.Rect.of(1387, 1510, 838, 935), 1.0) && !goes_whole(was, was, 1.0)
 }
 
 /// The user let go of a window they were moving (`whole`) or resizing by hand.

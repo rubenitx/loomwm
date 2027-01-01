@@ -68,10 +68,11 @@ struct Running {
     /// What we have done to the taskbar, and how it was before we hid it.
     bar_style: loom.TaskbarStyle = .Standard
     bar_before: Option<u32> = .None
-    /// Somebody is moving or resizing a window by its own title or edges; `carried` is the one being
-    /// moved, 0 when none is, and `next_look` when to look again where it would land.
+    /// Somebody is moving or resizing a window by its own title or edges; `carried` is that window, 0 when
+    /// it is not ours, `taken_at` where it was, and `next_look` when to look again where it would land.
     dragging: bool = false
     carried: u64 = 0
+    taken_at: loom.Rect = loom.Rect {}
     next_look: u64 = 0
     hint: Hint = Hint {}
     /// Until when we say who has the keyboard: the window you were in has just gone.
@@ -329,6 +330,7 @@ fn Running.show_landing(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
     let id = held ?? r.carried
     if id == 0 || (held.is_none() && now < r.next_look) { return }
     r.next_look = now + SECOND / 40
+    if held.is_none() && !r.desk.moves(id, r.taken_at) { return }
     let p = win.Point {}
     let _ = win.User.cursor_pos(mut p)
     let landing = r.desk.world.drop_at(id, p.x, p.y)
@@ -1070,13 +1072,14 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
         // EVENT_DRAG_START
         0x000A => {
             r.dragging = true
-            r.carried = if r.desk.manages(id) && taken_whole(id) { id } else { 0 }
+            r.carried = if r.desk.manages(id) { id } else { 0 }
+            r.taken_at = to_rect(win.frame_of(id))
             r.next_look = now + SECOND / 10
             r.aura.dim()
         }
         // EVENT_DRAG_END
         0x000B => {
-            let whole = r.carried == id
+            let whole = r.carried == id && r.desk.moves(id, r.taken_at)
             r.dragging = false
             r.carried = 0
             r.hint.close(r.kit)

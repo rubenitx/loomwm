@@ -71,9 +71,9 @@ presses, <kbd>←</kbd> <kbd>→</kbd> change what is in hand.
 
 | Measured on Windows Server 2025, 4 cores, no graphics card | |
 | --- | --- |
-| At rest, five windows | 0 ms of processor in 10 s |
+| At rest, nine windows | 0 ms of processor in 20 s |
 | A terminal whose title spins twelve times a second | 0 ms of processor in 10 s |
-| A long session: 1,320 commands at random, windows opening and closing | 20 MB of private memory |
+| 6,400 commands at random, programs opening and closing | 20 MB of private memory, 3 ms of processor each |
 | Download | 1.5 MB, two programs, nothing else to install |
 
 - **Several monitors**, each with its own strip and scale. Unplug one and its workspaces wait on another; plug it again and they

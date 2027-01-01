@@ -51,6 +51,8 @@ pub fn Store.say(mut s: Store, move text: str) {
 /// Writes it whole or not at all: first beside it, then in its place. One that could not be read is
 /// not lost: it stays there too, with another name.
 pub fn Store.write(mut s: Store) -> bool needs { std.sys.Fs } {
+    // Written or not, it has had its turn: what somebody writes in the file from now on counts.
+    s.unsaved = false
     if s.shut {
         if (try std.sys.Fs.rename(s.path, "${s.path}.old")) is .Err(_) { return false }
         s.shut = false
@@ -58,9 +60,7 @@ pub fn Store.write(mut s: Store) -> bool needs { std.sys.Fs } {
     let fresh = "${s.path}.new"
     let bytes: [u8] = s.text
     if (try std.sys.Fs.write(fresh, bytes.to_vec())) is .Err(_) { return false }
-    if (try std.sys.Fs.rename(fresh, s.path)) is .Err(_) { return false }
-    s.unsaved = false
-    true
+    (try std.sys.Fs.rename(fresh, s.path)) is .Ok(_)
 }
 
 /// Leaving the welcome leaves the explained file behind, so that it does not come back at every start.
@@ -251,6 +251,17 @@ test "a change that is still to be written is not lost to what the file said bef
         // With everything written, what somebody else writes counts again.
         assert s.write() && !s.read()
         assert (try std.sys.Fs.write("settings.toml", b"# theirs\n".to_vec())) is .Ok(_)
+        assert s.read() && s.text == "# theirs\n"
+    }
+}
+
+test "a change that could not be written does not stop what the file says later from counting" {
+    provide { std.sys.MemFs } {
+        let s = Store { path: "gone/settings.toml" }
+        s.say("[layout]\ngap = 4\n")
+        assert !s.write()
+        assert (try std.sys.Fs.make_dir_all("gone")) is .Ok(_)
+        assert (try std.sys.Fs.write("gone/settings.toml", b"# theirs\n".to_vec())) is .Ok(_)
         assert s.read() && s.text == "# theirs\n"
     }
 }

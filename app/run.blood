@@ -269,7 +269,7 @@ fn Running.learn(mut r: Running, move a: Answer, now: u64) needs { win.Os, std.U
                 r.kit.keep_picture(key, p.bgra, p.w, p.h)
                 r.desk.take_icon(key, p.bgra)
             } else if key == HAZE || key == WALL {
-                r.kit.keep_plain_desktop()
+                r.kit.keep_plain(key)
             }
         }
     }
@@ -1101,8 +1101,8 @@ fn Running.finish(mut r: Running) needs { win.Os, std.sys.Fs, std.Unsafe, glass.
     let _ = r.desk.stop_watching(std.u64.MAX)
     let _ = win.User.deregister_shell_hook(r.control)
     for s in mut r.strands { s.farewell(mut r.kit, win.now_ns()) }
-    r.keep_desk()
     r.helper.stop()
+    r.keep_last_desk()
     r.desk.give_back()
     win.Kernel.sleep((r.kit.span(0.21) / 1_000_000).to_u32())
     r.aura.close()

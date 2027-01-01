@@ -17,3 +17,10 @@ pub fn Running.keep_desk(mut r: Running) needs { win.User } {
     r.memory.text = move text
     r.helper.ask(.Keep { path: r.memory.path.clone(), text: r.memory.text.clone() })
 }
+
+/// The last time, when leaving: here and now, because the helper may have left without getting to it.
+pub fn Running.keep_last_desk(mut r: Running) needs { win.User, std.sys.Fs } {
+    if r.desk.waiting { return }
+    r.memory.text = r.desk.save()
+    let _ = r.memory.write()
+}

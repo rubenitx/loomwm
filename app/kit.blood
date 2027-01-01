@@ -20,9 +20,10 @@ pub struct Kit {
     priv stamps: Map<u64, Stamp>
     /// App icons by executable, as stretchable pictures.
     priv pictures: Map<u64, u64>
-    /// The file of the desktop picture the haze was asked for, and the small copy.
-    priv haze: str = ""
-    priv wall: str = ""
+    /// The file of the desktop picture the haze was asked for, and the small copy. An empty one is a desktop
+    /// without a picture, which is not the same as not having asked.
+    priv haze: Option<str> = .None
+    priv wall: Option<str> = .None
     /// The pace of every movement: 2 takes twice as long as 1, and 0 is no movement at all.
     pub pace: f32 = 1.0
 }
@@ -49,7 +50,8 @@ pub fn Kit.open() -> Option<Kit> needs { win.Os, std.Unsafe } {
     let .Some(c) = win.Compositor.adopt(any) else { return .None }
     let .Some(p) = win.Painter.open(mut c, app.font.DATA, "Loom Sans") else { return .None }
     let k = Kit { c: move c, p: move p, commit, stamps: Map.new(), pictures: Map.new() }
-    k.keep_plain_desktop()
+    k.keep_plain(HAZE)
+    k.keep_plain(WALL)
     .Some(move k)
 }
 
@@ -167,8 +169,8 @@ pub const HAZE: u64 = 0x4841_5A45
 /// Asks for the desktop picture that goes out of focus behind things, unless it is the one we have.
 pub fn Kit.want_haze(mut k: Kit, h: Helper) needs { win.Os } {
     let path = win.wallpaper_path()
-    if path == k.haze { return }
-    k.haze = path.clone()
+    if k.haze is .Some(had) && had == path { return }
+    k.haze = .Some(path.clone())
     h.ask(.Haze { path })
 }
 
@@ -177,21 +179,20 @@ pub const WALL: u64 = 0x5741_4C4C
 
 pub fn Kit.want_wall(mut k: Kit, h: Helper) needs { win.Os } {
     let path = win.wallpaper_path()
-    if path == k.wall { return }
-    k.wall = path.clone()
+    if k.wall is .Some(had) && had == path { return }
+    k.wall = .Some(path.clone())
     h.ask(.Wall { path })
 }
 
-/// What is seen of a desktop without a picture, and until it has been read.
-pub fn Kit.keep_plain_desktop(mut k: Kit) needs { win.Os, std.Unsafe } {
-    k.keep_picture(HAZE, [46, 34, 30, 255], 1, 1)
-    k.keep_picture(WALL, [74, 52, 42, 255], 1, 1)
+/// What is seen of a desktop without a picture, and until it has been read: `key` is one of the two.
+pub fn Kit.keep_plain(mut k: Kit, key: u64) needs { win.Os, std.Unsafe } {
+    k.keep_picture(key, if key == HAZE { [46, 34, 30, 255] } else { [74, 52, 42, 255] }, 1, 1)
 }
 
 /// The desktop picture is another one, whatever its file is called.
 pub fn Kit.forget_desktop(mut k: Kit) {
-    k.haze = ""
-    k.wall = ""
+    k.haze = .None
+    k.wall = .None
 }
 
 /// The numbers of the logo: whole, small enough to stand beside a word, and its three panes; each

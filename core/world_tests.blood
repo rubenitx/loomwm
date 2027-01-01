@@ -180,6 +180,116 @@ test "E3 arrows reach floating windows and come back" {
     assert w.run(.Focus(.Left)) == .Changed && focus(w) == 1
 }
 
+/// A workspace with columns of so many rows, then floating windows.
+fn desk(rows: [u64], floats: [loom.Rect], mosaic: bool) -> (loom.World, u64) {
+    let w = one()
+    let n: u64 = 0
+    for c in rows {
+        for r in 0..c {
+            n += 1
+            let _ = w.open(win(n))
+            if r > 0 { let _ = w.run(.Stack) }
+        }
+    }
+    for rect in floats {
+        n += 1
+        let _ = w.open(loom.Opening { id: n, rect, floating: true })
+    }
+    if mosaic { let _ = w.run(.Mosaic) }
+    (w, n)
+}
+
+/// What the arrows can tell apart: the scene, and the tile the strip remembers behind a floating window.
+@derive(Eq)
+struct Stood {
+    scene: loom.Scene
+    tiles: Vec<u64>
+}
+
+/// How many windows arrows alone reach from `start`, without leaving the workspace.
+fn walked(rows: [u64], floats: [loom.Rect], mosaic: bool, start: u64) -> u64 {
+    let ways: [loom.Way] = [.Left, .Right, .Up, .Down]
+    let paths: Vec<Vec<loom.Way>> = [[]]
+    let seen: Vec<Stood> = []
+    let found: Vec<u64> = []
+    let next: u64 = 0
+    while next < paths.len() {
+        let (w, _) = desk(rows, floats, mosaic)
+        let _ = w.focused_by_os(start)
+        for way in paths[next] { let _ = w.run(.Focus(way)) }
+        let stood = Stood { scene: w.scene(), tiles: [w.spaces[0].strip.focus] }
+        for c in w.spaces[0].strip.columns { stood.tiles.push(c.row) }
+        if w.shown_on(1) == .Some(1) && !seen.contains(stood) {
+            seen.push(stood)
+            if !found.contains(focus(w)) { found.push(focus(w)) }
+            for way in ways {
+                let path = paths[next].clone()
+                path.push(way)
+                paths.push(path)
+            }
+        }
+        next += 1
+    }
+    found.len()
+}
+
+test "E3 every window of a workspace is reached from any other with arrows alone" {
+    let middle = loom.Rect.of(660, 390, 600, 300)
+    let small = loom.Rect.of(900, 500, 100, 80)
+    let top_left = loom.Rect.of(0, 40, 300, 200)
+    let top_right = loom.Rect.of(1620, 40, 300, 200)
+    let bottom_left = loom.Rect.of(0, 840, 300, 200)
+    let bottom_right = loom.Rect.of(1620, 840, 300, 200)
+    let columns: [Vec<u64>] = [[1], [2], [1, 1], [2, 2], [1, 3, 1], [2, 1], [3, 3]]
+    let floating: [Vec<loom.Rect>] = [
+        [], [middle], [small], [top_left], [top_right], [bottom_left], [bottom_right]
+        [middle, bottom_right], [middle, small], [top_left, bottom_right]
+    ]
+    for rows in columns {
+        for floats in floating {
+            for mosaic in [false, true] {
+                let (_, n) = desk(rows, floats, mosaic)
+                for start in 1..=n { assert walked(rows, floats, mosaic, start) == n }
+            }
+        }
+    }
+}
+
+test "E3 a floating window over a column is a step between its rows" {
+    let (w, _) = desk([2, 2], [loom.Rect.of(660, 390, 600, 300)], false)
+    let _ = w.focused_by_os(1)
+    assert w.run(.Focus(.Down)) == .Changed && focus(w) == 5
+    assert w.run(.Focus(.Down)) == .Changed && focus(w) == 2
+    assert w.run(.Focus(.Up)) == .Changed && focus(w) == 5
+    assert w.run(.Focus(.Up)) == .Changed && focus(w) == 1
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 5
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 4
+}
+
+test "E3 a floating window away from the tile you leave does not steal the step" {
+    let (w, _) = desk([2, 2], [loom.Rect.of(1620, 440, 300, 200)], false)
+    let _ = w.focused_by_os(1)
+    assert w.run(.Focus(.Down)) == .Changed && focus(w) == 2
+    let _ = w.focused_by_os(1)
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 4
+}
+
+test "with one window that fills the monitor the width commands do nothing" {
+    let w = with(1)
+    for c in [loom.Command.Wider, .Narrower, .WidthNext, .WidthPrevious, .Wide] {
+        assert w.run(c) == .None
+    }
+    let _ = w.open(win(2))
+    assert seat(w, 1).rect.w == 942 && seat(w, 2).rect.w == 942
+    // Alone in a mosaic it fills the monitor too.
+    assert w.close(2) && w.run(.Mosaic) == .Changed && w.run(.Narrower) == .None
+    assert w.run(.Mosaic) == .Changed && w.open(win(2)) && seat(w, 1).rect.w == 942
+    // A column that does not fill it still takes a width.
+    let v = loom.World.new(loom.Layout { solo_fills: false })
+    v.set_monitors([a()])
+    assert v.open(win(1)) && v.run(.Wider) == .Changed && seat(v, 1).rect.w > 942
+}
+
 test "E3 focus first and last" {
     let w = with(3)
     assert w.run(.FocusFirst) == .Changed && focus(w) == 1

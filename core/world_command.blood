@@ -149,22 +149,12 @@ fn mark_before(a: Mark, b: Mark) -> bool {
     a.id < b.id
 }
 
-/// The nearest window of space `s` that way from the focused one, looking at floating windows and,
-/// when the focus floats, at tiled ones too.
-fn beyond(w: World, s: u64, way: Way) -> Option<u64> {
-    let .Some(id) = w.spaces[s].focused() else { return .None }
-    let floating = float_index(w.spaces[s], id)
-    let marks: Vec<Mark> = []
-    for f in w.spaces[s].floats { marks.push(mark(way, f.rect, 1, f.id)) }
-    if floating.is_some() {
-        for slot in tiled_slots(w, s) { marks.push(mark(way, slot.rect, 0, slot.id)) }
-    }
-    let from = mark(way, tiled_rect(w, s, id), 0, id)
-    if floating is .Some(i) { from = mark(way, w.spaces[s].floats[i].rect, 1, id) }
+/// The first of `marks` after `from` going `way`.
+fn nearest(way: Way, from: Mark, marks: Vec<Mark>) -> Option<Mark> {
     let forward = step_of(way) > 0
     let best: Option<Mark> = .None
     for m in marks {
-        if m.id == id { continue }
+        if m.id == from.id { continue }
         let ahead = if forward { mark_before(from, m) } else { mark_before(m, from) }
         if !ahead { continue }
         if best is .Some(b) {
@@ -173,7 +163,82 @@ fn beyond(w: World, s: u64, way: Way) -> Option<u64> {
         }
         best = .Some(m)
     }
-    let .Some(b) = best else { return .None }
+    best
+}
+
+/// The tiled windows that arrows along the axis of `way` step through from the focused one, floating
+/// windows aside: the rows of its column, or the row each column remembers; in a mosaic, who is seen
+/// one after another.
+fn line(w: World, s: u64, way: Way) -> Vec<Slot> {
+    let slots = tiled_slots(w, s)
+    let out: Vec<Slot> = []
+    let .Some(id) = w.spaces[s].strip.focused() else { return out }
+    if !w.spaces[s].mosaic {
+        for slot in slots {
+            let on_it = if is_sideways(way) {
+                slot.row == w.spaces[s].strip.columns[slot.column].row
+            } else {
+                slot.column == w.spaces[s].strip.focus
+            }
+            if on_it { out.push(slot) }
+        }
+        return out
+    }
+    let rects: Vec<Rect> = []
+    let from: u64 = 0
+    for i in 0..slots.len() {
+        rects.push(slots[i].rect)
+        if slots[i].id == id { from = i }
+    }
+    out.push(slots[from])
+    let ways: [Way] = if is_sideways(way) { [.Left, .Right] } else { [.Up, .Down] }
+    for side in ways {
+        let at = from
+        while neighbour(rects, at, side) is .Some(next) {
+            out.push(slots[next])
+            at = next
+        }
+    }
+    out
+}
+
+/// The floating window that stands between the focused tile and the next one that way: over the tile
+/// being left, and with its middle nearer than the next one's.
+fn float_between(w: World, s: u64, way: Way) -> Option<u64> {
+    if w.spaces[s].floats.is_empty() { return .None }
+    let .Some(id) = w.spaces[s].strip.focused() else { return .None }
+    let at = tiled_rect(w, s, id)
+    let from = mark(way, at, 0, id)
+    let tiles: Vec<Mark> = []
+    for slot in line(w, s, way) { tiles.push(mark(way, slot.rect, 0, slot.id)) }
+    let .Some(next) = nearest(way, from, tiles) else { return .None }
+    let floats: Vec<Mark> = []
+    for f in w.spaces[s].floats {
+        let aside = if is_sideways(way) {
+            gap_between(at.y, at.bottom(), f.rect.y, f.rect.bottom())
+        } else {
+            gap_between(at.x, at.right(), f.rect.x, f.rect.right())
+        }
+        if aside == 0 { floats.push(mark(way, f.rect, 1, f.id)) }
+    }
+    let .Some(first) = nearest(way, from, floats) else { return .None }
+    let before = if step_of(way) > 0 { mark_before(first, next) } else { mark_before(next, first) }
+    if before { .Some(first.id) } else { .None }
+}
+
+/// The nearest window of space `s` that way from the focused one, looking at floating windows and,
+/// when the focus floats, at the tiled ones in its line too.
+fn beyond(w: World, s: u64, way: Way) -> Option<u64> {
+    let .Some(id) = w.spaces[s].focused() else { return .None }
+    let floating = float_index(w.spaces[s], id)
+    let marks: Vec<Mark> = []
+    for f in w.spaces[s].floats { marks.push(mark(way, f.rect, 1, f.id)) }
+    if floating.is_some() {
+        for slot in line(w, s, way) { marks.push(mark(way, slot.rect, 0, slot.id)) }
+    }
+    let from = mark(way, tiled_rect(w, s, id), 0, id)
+    if floating is .Some(i) { from = mark(way, w.spaces[s].floats[i].rect, 1, id) }
+    let .Some(b) = nearest(way, from, marks) else { return .None }
     .Some(b.id)
 }
 
@@ -200,6 +265,10 @@ fn on_float(w: World, s: u64) -> bool {
 fn go(mut w: World, way: Way) {
     let s = here(w)
     if !on_float(w, s) {
+        if float_between(w, s, way) is .Some(id) {
+            focus_in(mut w, s, id)
+            return
+        }
         if w.spaces[s].mosaic {
             if mosaic_neighbour(w, s, way) is .Some(id) {
                 focus_in(mut w, s, id)
@@ -354,6 +423,11 @@ fn resize_focused(mut w: World, how: Sizing) {
     if on_float(w, s) || w.spaces[s].strip.is_empty() { return }
     let mosaic = w.spaces[s].mosaic
     if mosaic && (how is .Taller | .Shorter | .Wide) { return }
+    // A width nobody would see is not kept for later.
+    if !(how is .Taller | .Shorter) && w.spaces[s].strip.columns.len() == 1 {
+        let fills = if mosaic { w.spaces[s].strip.columns[0].tiles.len() == 1 } else { w.layout.solo_fills }
+        if fills { return }
+    }
     let focus = w.spaces[s].strip.focus
     if mosaic { w.spaces[s].strip.focus = 0 }
     match how {

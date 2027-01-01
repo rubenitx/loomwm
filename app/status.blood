@@ -9,8 +9,9 @@ pub struct Status {
     /// How many months away from today's the calendar is.
     pub turn: i32 = 0
     pub hand: Option<u64> = .None
-    /// 0 to 1, and nothing when there are no speakers.
+    /// 0 to 1, and nothing when there are no speakers, or when Windows has not said yet (`asking`).
     pub volume: Option<f32> = .None
+    pub asking: bool = false
     pub muted: bool = false
     /// Share of the processor and of the memory in use.
     pub busy: f32 = 0.0
@@ -142,7 +143,7 @@ fn status_parts(mut v: glass.View<Tap>, s: Status, b: Bar) {
             }
             track(mut v, .Volume, if s.muted { 0.0 } else { level }, 0, 100, STATUS_W - IN * 2.0 - 36.0, t, b.light)
         }
-    } else {
+    } else if !s.asking {
         v.row("sound", glass.Frame { at: .Some((IN, y + 11.0)), h: .Fixed(40.0), align: .Center }, glass.Look {}) { v =>
             v.text(l.say("No hay altavoces", "No speakers"), glass.Face { size: 13.0, weight: 500 }, t.ink2)
         }
@@ -321,6 +322,13 @@ test "pausing and the settings are two wide buttons at the bottom, the last ones
     let said = false
     for x in paused.nodes { if x.kind is .Text { text, .. } { if text == "Reanudar" { said = true } } }
     assert said
+}
+
+test "nothing is said of the speakers until Windows has answered" {
+    for asking in [true, false] {
+        let words: Vec<str> = written(with_battery(Status { year: 2027, month: 1, day: 1, asking }, .None)).map(|t| t.0.clone())
+        assert words.contains("No hay altavoces") == !asking
+    }
 }
 
 test "the battery stands at the top right and the panel is as tall with it or without" {

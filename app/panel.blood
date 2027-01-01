@@ -34,6 +34,8 @@ enum Later {
     Remember
     /// The panel under the clock looks again at what it shows.
     Pulse
+    /// Asks Windows what plays sound.
+    Listen
     /// The model shows what a shortcut does.
     Try(loom.Command)
 }
@@ -82,6 +84,12 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             }
             .Cover => r.cover_strands()
             .Pulse => r.look_around(now)
+            .Listen => {
+                win.release(r.speakers)
+                r.speakers = win.speakers()
+                r.with_status() { s => s.asking = false }
+                r.look_around(now)
+            }
             .Retitle => r.title_changed(now)
             .Greet { by } => if now >= by || (r.coming == 0 && r.kit.has_picture(HALO)) { r.start_panel(.General, .Some(Tour { again: !r.desk.waiting }), now) } else { r.soon(now + SECOND / 50, .Greet { by }) }
             .Unveil => r.unveil(now)
@@ -479,14 +487,16 @@ fn Running.typed_in_tour(mut r: Running, t: Tour, m: win.Msg, now: u64) needs { 
 fn Running.start_status(mut r: Running, monitor: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.fold(now)
     r.open_on = monitor
-    win.release(r.speakers)
-    r.speakers = win.speakers()
     let (year, month, day) = win.today()
     r.load = win.processor_times()
     let brief = false
     for m in r.desk.world.monitors { if m.id == monitor { brief = is_brief((m.bounds.h.to_f64() / m.scale).to_f32()) } }
-    r.status = .Some(Status { year, month, day, brief })
+    // The speakers belong to a service of Windows that may take its time: they come in once the rest is there.
+    win.release(r.speakers)
+    r.speakers = 0
+    r.status = .Some(Status { year, month, day, brief, asking: true })
     r.look_around(now)
+    r.soon(now, .Listen)
     // The use of the processor is the difference between two moments, so the first one comes soon.
     r.soon(now + SECOND * 35 / 100, .Pulse)
     r.take_keyboard()
@@ -495,6 +505,7 @@ fn Running.start_status(mut r: Running, monitor: u64, now: u64) needs { Outside,
 fn Running.end_status(mut r: Running, back: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     if r.status.is_none() { return }
     r.status = .None
+    r.forget(.Listen)
     r.forget(.Pulse)
     r.draw_islands(now)
     r.soon(now + r.kit.span(0.4), .Cover)

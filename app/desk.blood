@@ -86,6 +86,9 @@ pub struct Desk {
     pub again: u64 = 0
     /// The window being dragged by hand, which the model does not place meanwhile.
     priv held: Option<u64> = .None
+    /// Until when a window of ours that is minimised is Windows' doing: when a monitor goes away it
+    /// minimises windows, and expects nobody else to be looking after them.
+    priv uprooted: u64 = 0
 }
 
 /// A window on its way to another place of the overview.
@@ -137,6 +140,7 @@ pub fn Desk.read_screens(mut d: Desk, k: Kit) -> bool needs { win.Os, std.Unsafe
     // Windows lists them in an order of its own.
     let list = loom.ordered(move list)
     if list.is_empty() || list == d.world.monitors { return false }
+    if loom.any_gone(d.world.monitors, list) { d.uprooted = win.now_ns() + 3 * SECOND }
     d.world.set_monitors(move list)
     for s in mut d.stages { s.close(k) }
     d.stages.clear()
@@ -263,6 +267,12 @@ pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os, std.Unsafe } {
     if gone { d.forget_aside(id) }
     let .Some(k) = d.known.lookup(id) else { return false }
     if k.tucked && !gone { return false }
+    // Its monitor has gone, not the window: its workspace is on another one now, and it goes with it.
+    if !gone && win.now_ns() < d.uprooted && win.User.is_iconic(id) != 0 {
+        let _ = win.User.show_window_async(id, 4)
+        d.known.insert(id, Known { at: .None, calm_at: win.now_ns() + SECOND / 2, ..k })
+        return true
+    }
     let _ = d.known.remove(id)
     // The shell is not to think that it still takes the whole monitor.
     if k.full && !gone { win.tell_fullscreen(id, false) }

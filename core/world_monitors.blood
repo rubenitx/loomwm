@@ -23,6 +23,20 @@ pub fn ordered(move list: Vec<Monitor>) -> Vec<Monitor> {
     sorted
 }
 
+/// Whether a monitor of `old` is not among `now`. A monitor is the screen of its name.
+pub fn any_gone(old: Vec<Monitor>, now: Vec<Monitor>) -> bool {
+    old.find_index(|o| now.find_index(|n| n.name == o.name).is_none()).is_some()
+}
+
+test "a monitor is gone when no monitor has its name, wherever it was" {
+    let screen = Rect.of(0, 0, 1920, 1080)
+    let a = Monitor { id: 1, name: "A", bounds: screen, work: screen, primary: true }
+    let b = Monitor { id: 2, name: "B", bounds: screen, work: screen }
+    let moved = Monitor { id: 9, name: "B", bounds: Rect.of(-1920, 0, 1920, 1080), work: screen }
+    assert !any_gone([a.clone(), b.clone()], [a.clone(), moved.clone()]) && !any_gone([a.clone()], [a.clone(), b.clone()])
+    assert any_gone([a.clone(), b.clone()], [moved]) && any_gone([a.clone(), b], [a]) && !any_gone([], [])
+}
+
 /// The monitor a rect belongs to: the one that has most of it or, when it is on none, the nearest one.
 pub fn monitor_for(list: Vec<Monitor>, r: Rect) -> Option<u64> {
     let best: Option<u64> = .None

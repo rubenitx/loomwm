@@ -704,8 +704,9 @@ fn on_mouse(message: u32, m: MouseEvent) -> bool needs { User, Kernel, Hook, std
         }
     } else if message == 0x020A || message == 0x020E {
         let delta = (m.data >> 16).to_i16().to_i32()
-        if message == 0x020A && mod_held(b.mods, mods_down()) {
-            let (steps, rest) = notches(b.wheel_rest, delta)
+        if mod_held(b.mods, mods_down()) {
+            // To the right is the same as towards you.
+            let (steps, rest) = notches(b.wheel_rest, if message == 0x020E { -delta } else { delta })
             b.wheel_rest = rest
             let how: i64 = (if steps < 0 { 1 } else { 0 }) | (if down(0x10) { 2 } else { 0 })
             for _ in 0..std.num.max(steps, -steps) { note(b.control, 6, how) }

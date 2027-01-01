@@ -326,9 +326,12 @@ fn Running.act(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, gl
             r.with_status() { s => s.turn += by }
             r.draw_islands(now)
         }
-        .Wheel { island, up } => {
-            if island == MIDDLE { r.obey(if up { .Focus(.Left) } else { .Focus(.Right) }, now) }
-            if island == RIGHT { r.nudge_volume(if up { 0.02 } else { -0.02 }, now) }
+        .Wheel { island, turned, across } => {
+            if island == MIDDLE {
+                let n = r.notches(turned, across)
+                for _ in 0..std.num.max(n, -n) { r.obey(.Focus(if (n > 0) == across { .Right } else { .Left }), now) }
+            }
+            if island == RIGHT && !across { r.nudge_volume(louder(turned), now) }
         }
         _ => {}
     }
@@ -505,6 +508,17 @@ fn Running.make_loud(mut r: Running, level: f32, now: u64) needs { Outside, std.
     r.look_around(now)
 }
 
+/// What the wheel adds to the volume: two hundredths for each notch, and its part for a piece of one.
+fn louder(turned: i32) -> f32 { turned.to_f32() / 120.0 * 0.02 }
+
+/// Whole notches in what has been turned so far. Two fingers on a touchpad come in pieces, and to go to another
+/// window for each one would be to cross the whole strip in one stroke.
+fn Running.notches(mut r: Running, turned: i32, across: bool) -> i32 {
+    let (n, rest) = win.notches(if across { r.turned_across } else { r.turned }, turned)
+    if across { r.turned_across = rest } else { r.turned = rest }
+    n
+}
+
 /// The wheel over the clock: a little louder or quieter, shown there for a moment.
 fn Running.nudge_volume(mut r: Running, by: f32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     if r.loud.is_none() {
@@ -561,7 +575,7 @@ fn Running.hand_to(mut r: Running, what: (Tap) -> bool, now: u64) needs { Outsid
 /// A message for the window that types while the panel under the clock is open.
 fn Running.typed_in_status(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
     if m.message == win.WM_MOUSEWHEEL {
-        r.nudge_volume(if (m.wparam >> 16).to_i16() > 0 { 0.02 } else { -0.02 }, now)
+        r.nudge_volume(louder((m.wparam >> 16).to_i16().to_i32()), now)
         return true
     }
     if m.message != win.WM_KEYDOWN { return m.message == win.WM_CHAR || m.message == win.WM_SYSKEYDOWN }

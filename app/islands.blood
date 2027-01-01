@@ -82,8 +82,9 @@ pub enum Tap {
     /// A slider between two whole numbers, and where it has been taken.
     Slide { what: Slider, lo: i32, hi: i32 }
     Slid { what: Slider, to: i32 }
-    /// The wheel turned over an island, by its place in [[ISLANDS]].
-    Wheel { island: u64, up: bool }
+    /// The wheel, or two fingers on a touchpad, over an island, by its place in [[ISLANDS]]: how much, 120
+    /// for each notch, away from you or, when it goes across, to the right.
+    Wheel { island: u64, turned: i32, across: bool }
     /// The calendar goes this many months on.
     Month(i32)
     Mute

@@ -47,7 +47,7 @@ Keys are named as on an American keyboard; loomwm shows yours (on a Spanish one,
 Do not remember one? Hold <kbd>Alt</kbd> alone for a moment and the island in the middle shows what it does with the other keys;
 let go and it is gone (`remind = false` under `[keys]` turns it off).
 
-With <kbd>Alt</kbd> held, the mouse moves windows (left button), resizes them (right button) and walks along the strip (wheel).
+With <kbd>Alt</kbd> held, the mouse moves windows (left button), resizes them (right button) and walks along the strip (wheel, or two fingers on a touchpad).
 Every shortcut can be changed in the settings, where you also see what each one does before using it. Letters always go with
 <kbd>Shift</kbd>, so menus, terminals and editors keep theirs.
 

@@ -204,9 +204,9 @@ pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<T
                 _ => .Some(.Peek(0))
             }
         }
-        // WM_MOUSEWHEEL
-        0x020A => {
-            for i in 0..s.touch.len() { if s.touch[i].hwnd == m.hwnd { return .Some(.Wheel { island: i, up: (m.wparam >> 16).to_i16() > 0 }) } }
+        // WM_MOUSEWHEEL, WM_MOUSEHWHEEL
+        0x020A | 0x020E => {
+            for i in 0..s.touch.len() { if s.touch[i].hwnd == m.hwnd { return .Some(.Wheel { island: i, turned: (m.wparam >> 16).to_i16().to_i32(), across: m.message == 0x020E }) } }
             .None
         }
         // WM_MOUSELEAVE

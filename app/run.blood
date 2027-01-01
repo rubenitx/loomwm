@@ -83,6 +83,9 @@ struct Running {
     calls: Vec<u64> = []
     /// The window whose icon the pointer is over.
     peek: u64 = 0
+    /// What the wheel has turned, short of a whole notch: away from you, and to the right.
+    turned: i32 = 0
+    turned_across: i32 = 0
     /// The title on the islands, and when they can show the next one.
     titled: str = ""
     next_title: u64 = 0
@@ -540,10 +543,10 @@ test "pointing at another window names it and leaves the light with the one in h
 
 test "a title is what the window is about" {
     assert tidy_title("On looms - Microsoft\u{200B} Edge", "Microsoft Edge") == "On looms"
+    assert tidy_title("Descargas: Explorador de archivos", "Explorador de archivos") == "Descargas"
     assert tidy_title("Paint", "Paint") == "" && tidy_title("● main.rs - Code", "Code") == "● main.rs"
     for sign in ["⠋", "⠙", "✳", "✻", "◐", "·"] { assert tidy_title("$sign Building", "WezTerm") == "Building" }
     assert tidy_title("⠋", "WezTerm") == "⠋" && tidy_title("a b", "WezTerm") == "a b"
-    assert tidy_title("Descargas: Explorador de archivos", "Explorador de archivos") == "Descargas"
 }
 
 /// A character past the first 65536 arrives as two halves, one message each. `held` is the first one
@@ -691,8 +694,13 @@ fn Running.through_lens(mut r: Running, m: win.Msg, now: u64) needs { Outside, s
                 r.desk.remark(mut r.kit, now)
             }
         }
-        // WM_MOUSEWHEEL
-        0x020A => r.obey(if (m.wparam >> 16).to_i16() > 0 { .Focus(.Up) } else { .Focus(.Down) }, now)
+        // WM_MOUSEWHEEL, WM_MOUSEHWHEEL
+        0x020A | 0x020E => {
+            let across = m.message == 0x020E
+            let n = r.notches((m.wparam >> 16).to_i16().to_i32(), across)
+            let way: loom.Way = if across { if n > 0 { .Right } else { .Left } } else if n > 0 { .Up } else { .Down }
+            for _ in 0..std.num.max(n, -n) { r.obey(.Focus(way), now) }
+        }
         // WM_LBUTTONUP
         0x0202 => {
             // The button that carried a window comes up after Esc: that is no click.

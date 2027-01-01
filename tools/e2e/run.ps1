@@ -120,6 +120,12 @@ Check 'and so does looking for them' ((Open) -and (Front) -eq 'loomwm search') "
 function Tall { (Rect ([E2E.W]::FindWindowW('loomwm', 'loomwm'))).Height -gt 300 }
 $was = Front; [E2E.W]::keybd_event(0x12, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 1300; $shown = Tall; Shot 'reminder'; [E2E.W]::keybd_event(0x12, 0, 2, [IntPtr]::Zero); Start-Sleep -Milliseconds 1300
 Check 'holding Alt shows its shortcuts, and letting go leaves all as it was' ($shown -and -not (Tall) -and (Front) -eq $was) "$shown $(Tall) $was / $(Front)"
+# Two fingers on a touchpad: a wheel in pieces, ten for each notch here.
+function Fingers([int]$Wheel, [int]$Piece) { foreach ($i in 1..10) { [E2E.W]::mouse_event($Wheel, 0, 0, $Piece, [IntPtr]::Zero); Start-Sleep -Milliseconds 8 }; Start-Sleep -Milliseconds 900; Front }
+Loom focus-first; $first = Front; Loom focus-right; $second = Front; Loom focus-first
+[void][E2E.W]::SetCursorPos([int]([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / 2), 20); Start-Sleep -Milliseconds 300
+$down = Fingers 0x800 -12; $up = Fingers 0x800 12; $right = Fingers 0x1000 12; $left = Fingers 0x1000 -12
+Check 'two fingers over the islands go one window at a time' ("$down $up $right $left" -eq "$second $first $second $first") "$down $up $right $left"
 
 'anything in any order'
 $all = & "$Bin\loomc.exe" list | ForEach-Object { ($_ -split ' ')[0] } | Where-Object { $_ -notin 'quit', 'close', 'pause', 'reload', 'welcome' }

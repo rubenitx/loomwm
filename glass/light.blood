@@ -21,6 +21,12 @@ pub fn shine(light: u32, t: Theme) -> u32 {
 /// A channel farther from the strongest one: more colour, same brightness at the top.
 fn deeper(x: f64, top: f64) -> f64 { std.num.max(top - (top - x) * 1.45, 0.0) }
 
+/// What can be read on something lit: dark on a pale light, white on a deep one.
+pub fn ink_on(light: u32) -> u32 {
+    let bright = 0.2126 * ((light >> 16) & 255).to_f64() + 0.7152 * ((light >> 8) & 255).to_f64() + 0.0722 * (light & 255).to_f64()
+    if bright > 128.0 { PORCELAIN.ink } else { 0xFFFFFFFF }
+}
+
 /// The light of an icon given as premultiplied BGRA pixels.
 pub fn light_of(bgra: [u8]) -> u32 {
     // Twelve hues; each pixel votes with its colourfulness.
@@ -150,6 +156,11 @@ test "on porcelain a pale light takes colour and on obsidian it stays" {
     assert (amber & 255) < 60 && ((amber >> 16) & 255) > 230
     // White has no colour to take, so it is toned down.
     assert ((shine(0xFFFFFFFF, PORCELAIN) >> 8) & 255) < 200
+}
+
+test "what is written on a light can be read" {
+    assert ink_on(PLAIN_LIGHT) == PORCELAIN.ink && ink_on(0xFF3BB2F0) == PORCELAIN.ink
+    assert ink_on(0xFF2F74FF) == 0xFFFFFFFF && ink_on(0xFFE5484D) == 0xFFFFFFFF
 }
 
 test "opacity replaces the alpha byte" {

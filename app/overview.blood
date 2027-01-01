@@ -29,7 +29,7 @@ pub struct Plan {
 /// How the camera moves.
 pub const CAMERA: motion.Spring = motion.Spring { duration: 0.36, bounce: 0.0 }
 /// Logical pixels between workspaces, above the first one, where its name is, and below the last.
-const CARD_GAP: i32 = 44
+const CARD_GAP: i32 = 56
 const HEAD: i32 = 42
 const FOOT: i32 = 22
 
@@ -193,7 +193,7 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>
             let w = r.w.to_f32() / scale
             let h = r.h.to_f32() / scale
             light_around(mut v, r, bounds, scale, light, 1.0)
-            v.row("what", glass.Frame { at: .Some((x, y + h + 12.0)), w: .Fixed(w), justify: .Center }, glass.Look {}) { v =>
+            v.row("what", glass.Frame { at: .Some((x, y + h + 8.0)), w: .Fixed(w), justify: .Center }, glass.Look {}) { v =>
                 v.enters(.Rise(6.0), 0.26)
                 v.row("pill", glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(14.0, 0.0), gap: 8.0, align: .Center, max_w: 420.0 }, glass.Look { top: t.body, bottom: t.body_low, radius: 15.0, rim: t.rim, depth: .Island }) { v =>
                     v.text(app_name, glass.Face { size: 13.0, weight: 650 }, t.ink)
@@ -263,5 +263,5 @@ test "a point goes into a card and comes back" {
     let card = p.cards[0].rect
     let there = p.seen_from_afar(loom.Rect.of(900, 500, 100, 50), card, bounds)
     let (x, y) = p.seen_from_near(there.x, there.y, card, bounds)
-    assert (x - 900).abs() <= 2 && (y - 500).abs() <= 2 && there.w == 41
+    assert (x - 900).abs() <= 2 && (y - 500).abs() <= 2 && there.w == scaled(100, p.zoom)
 }

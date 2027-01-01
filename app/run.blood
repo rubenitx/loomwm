@@ -67,6 +67,8 @@ struct Running {
     hint: Hint = Hint {}
     /// Until when we say who has the keyboard: the window you were in has just gone.
     hold: u64 = 0
+    /// Windows whose program is asking for you.
+    calls: Vec<u64> = []
     /// The window whose icon the pointer is over.
     peek: u64 = 0
     /// The title on the islands, and when they can show the next one.
@@ -222,6 +224,7 @@ fn Running.settle(mut r: Running, insist: bool, now: u64) needs { Outside, std.U
     if r.desk.scene.focus is .Some(id) {
         r.recent.retain { x => x != id }
         loom.place(mut r.recent, 0, id)
+        r.calls.retain { x => x != id }
     }
     r.draw_islands(now)
 }
@@ -333,7 +336,7 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
     let date = if r.lang is .Es { short_date(win.today()) } else { win.date_text() }
     let battery = win.battery()
     for i in 0..r.strands.len() {
-        let b = bar_of(r.desk, r.strands[i].monitor, r.peek)
+        let b = bar_of(r.desk, r.strands[i].monitor, r.peek, r.calls)
         b.clock = clock.clone()
         b.date = date.clone()
         b.battery = battery
@@ -358,7 +361,7 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
 }
 
 /// What the islands of a monitor say.
-fn bar_of(d: Desk, monitor: u64, peek: u64) -> Bar needs { win.User } {
+fn bar_of(d: Desk, monitor: u64, peek: u64, calls: Vec<u64>) -> Bar needs { win.User } {
     let shown = d.world.shown_on(monitor) ?? 1
     let here = d.world.focused_monitor() == .Some(monitor)
     let groups: Vec<Group> = []
@@ -368,7 +371,7 @@ fn bar_of(d: Desk, monitor: u64, peek: u64) -> Bar needs { win.User } {
         let cells: Vec<Cell> = []
         for seat in d.scene.seats {
             if seat.space != s.number { continue }
-            cells.push(Cell { window: seat.id, icon: d.icon_of(seat.id), seen: seat.rect.touches(bounds), focused: s.number == shown && s.focused() == .Some(seat.id) })
+            cells.push(Cell { window: seat.id, icon: d.icon_of(seat.id), seen: seat.rect.touches(bounds), focused: s.number == shown && s.focused() == .Some(seat.id), calls: calls.contains(seat.id) })
         }
         if cells.is_empty() && s.number != shown && s.name.is_none() { continue }
         groups.push(Group { number: s.number, name: s.name.clone() ?? "", cells })
@@ -755,6 +758,14 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
 /// Windows that come and go, as the taskbar hears about them.
 fn Running.shell(mut r: Running, code: u32, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     if r.paused { return }
+    // Flashing: it wants you to go there.
+    if code == 0x8006 {
+        if r.desk.manages(id) && r.desk.scene.focus != .Some(id) && !r.calls.contains(id) {
+            r.calls.push(id)
+            r.draw_islands(now)
+        }
+        return
+    }
     match code & 0x7FFF {
         // Created
         1 => {
@@ -774,6 +785,7 @@ fn Running.shell(mut r: Running, code: u32, id: u64, now: u64) needs { Outside, 
 fn Running.gone(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     let mine = r.desk.scene.focus == .Some(id)
     if !r.desk.left(id) { return }
+    r.calls.retain { x => x != id }
     if mine { r.hold = now + SECOND / 4 }
     r.refresh(now)
 }

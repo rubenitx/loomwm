@@ -18,8 +18,8 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
       - run: blood check
       - run: blood test core glass app win cli
-      - name: random use of the engine
-        run: blood test core -k property --engine native --release --seeds 0:1000
+      - name: random use, and titles in any writing
+        run: blood test core app -k property --engine native --release --seeds 0:1000
   windows:
     runs-on: windows-2025
     timeout-minutes: 25

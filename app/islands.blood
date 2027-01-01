@@ -10,6 +10,8 @@ pub struct Cell {
     /// Whether it is on the monitor right now or further along the strip.
     pub seen: bool = true
     pub focused: bool = false
+    /// Its program asks for you, as it would by flashing on the taskbar.
+    pub calls: bool = false
 }
 
 pub struct Group {
@@ -306,8 +308,14 @@ fn spaces(mut v: glass.View<Tap>, b: Bar) {
                 v.tap(.Window(c.window))
                 v.hot(glass.Look { radius: 8.0, scale: 1.1 })
                 let side: f32 = if open { 19.0 } else { 15.0 }
-                let fade: f32 = if open && c.seen { 1.0 } else if open { 0.5 } else { 0.8 }
+                let fade: f32 = if c.calls || (open && c.seen) { 1.0 } else if open { 0.5 } else { 0.8 }
                 v.picture(c.icon, side, glass.Look { fade })
+                if c.calls {
+                    v.stack("call", glass.Frame { at: .Some((cell - 10.0, 4.0)), w: .Fixed(7.0), h: .Fixed(7.0) }, glass.Look { top: CALL, radius: 3.5, glow: CALL }) { v =>
+                        v.enters(.Pop(0.0))
+                        v.springs(motion.Spring { duration: 0.5, bounce: 0.5 })
+                    }
+                }
             }
         }
         if open { thread(mut v, b, g, x + first) }
@@ -315,6 +323,8 @@ fn spaces(mut v: glass.View<Tap>, b: Bar) {
     }
 }
 
+/// The colour of what needs you.
+const CALL: u32 = 0xFFFF6B57
 const THREAD_Y: f32 = 29.0
 
 fn more(mut v: glass.View<Tap>, key: str, n: u64, x: f32, t: glass.Theme) {
@@ -362,6 +372,18 @@ fn many(number: u32, n: u64, focused: u64) -> Group {
     let cells: Vec<Cell> = []
     for i in 0..n { cells.push(Cell { window: number.to_u64() * 1000 + i, icon: 1, focused: i == focused }) }
     Group { number, cells }
+}
+
+test "a window that calls has a dot on its icon, wherever it is" {
+    let dots: fn(Bar) -> u64 = { b =>
+        let n: u64 = 0
+        for x in islands(b).nodes { if x.look.top == CALL { n += 1 } }
+        n
+    }
+    let b = Bar { groups: [many(1, 3, 0), many(2, 2, 9)], shown: 1 }
+    assert dots(b) == 0
+    b.groups[1].cells[1].calls = true
+    assert dots(b) == 1
 }
 
 test "a strip that fits is left alone" {

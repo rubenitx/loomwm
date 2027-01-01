@@ -32,21 +32,29 @@ pub fn class_of(hwnd: u64) -> str needs { User } {
     text_from(buf, std.num.max(n, 0).to_u64())
 }
 
-/// The program a window belongs to. Store apps live inside a frame that is not theirs, so the
-/// window they draw in is asked instead.
-pub fn program_of(hwnd: u64) -> str needs { User, Kernel } {
+/// The program a window belongs to, and what its icon is asked for: the same file or, for the programs
+/// of the Store, what they are called in the Start menu, because their files have no icon. They live
+/// inside a frame that is not theirs, so the window they draw in is asked instead.
+pub fn program_of(hwnd: u64) -> (str, str) needs { User, Kernel } {
     let pid: u32 = 0
     let _ = User.get_window_thread_process(hwnd, mut pid)
     let inner = User.find_child(hwnd, 0, wide("Windows.UI.Core.CoreWindow"), 0)
     if inner != 0 { let _ = User.get_window_thread_process(inner, mut pid) }
     let process = Kernel.open_process(0x1000, 0, pid)
-    if process == 0 { return "" }
+    if process == 0 { return ("", "") }
     let buf: Vec<u16> = Vec.filled(1024, 0)
     let len: u32 = 1024
-    let ok = Kernel.process_path(process, 0, mut buf, mut len)
+    let path = if Kernel.process_path(process, 0, mut buf, mut len) == 0 { "" } else { text_from(buf, len.to_u64()) }
+    let id: Vec<u16> = Vec.filled(256, 0)
+    let size: u32 = 256
+    let packed = Kernel.store_id(process, mut size, mut id) == 0
     let _ = Kernel.close(process)
-    if ok == 0 { "" } else { text_from(buf, len.to_u64()) }
+    let face: str = if packed { "shell:AppsFolder\\${text_until_zero(id)}" } else { path.clone() }
+    (path, face)
 }
+
+/// The frame Windows draws around the programs of the Store.
+pub const STORE_FRAME: str = "ApplicationFrameHost.exe"
 
 /// Where a window is seen, without its invisible borders.
 pub fn frame_of(hwnd: u64) -> RectL needs { User, Dwm } {

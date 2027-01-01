@@ -37,6 +37,7 @@ pub shareable extern service Com {
     @indirect fn text_format(fp: u64, o: u64, family: u64, fonts: u64, weight: u32, style: u32, stretch: u32, size: f32, locale: u64, mut r: u64) -> i32
     @indirect fn text_layout(fp: u64, o: u64, @ptr text: [u16], len: u32, format: u64, w: f32, h: f32, mut r: u64) -> i32
     @indirect fn text_metrics(fp: u64, o: u64, mut m: TextMetrics) -> i32
+    @indirect fn text_trimming(fp: u64, o: u64, how: Trimming, sign: u64) -> i32
     /// `DwmpCreateSharedThumbnailVisual`, exported by ordinal only.
     @indirect fn shared_thumbnail(fp: u64, to: u64, from: u64, flags: u32, props: ThumbnailProps, device: u64, mut visual: u64, mut id: u64) -> i32
     /// `IInteropCompositorFactoryPartner.CreateInteropCompositor`.

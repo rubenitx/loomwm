@@ -178,6 +178,7 @@ pub shareable extern service Kernel {
     fn local_alloc(flags: u32, bytes: u64) -> u64 = "LocalAlloc"
     fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
     fn process_path(process: u64, flags: u32, @ptr mut path: [u16], mut len: u32) -> i32 = "QueryFullProcessImageNameW"
+    fn store_id(process: u64, mut len: u32, @ptr mut id: [u16]) -> i32 = "GetApplicationUserModelId"
     fn close(handle: u64) -> i32 = "CloseHandle"
     fn current_process_id() -> u32 = "GetCurrentProcessId"
     fn sleep(ms: u32) = "Sleep"

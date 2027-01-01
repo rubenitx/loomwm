@@ -36,6 +36,8 @@ struct Follower { id: u64, owner: u64, rect: loom.Rect }
 pub struct Program {
     pub name: str
     pub path: str
+    /// What Windows is asked for its icon.
+    pub face: str
     /// 0 until its icon has been read.
     pub icon: u64 = 0
     pub light: u32 = glass.PLAIN_LIGHT
@@ -132,13 +134,14 @@ pub fn Desk.manages(d: Desk, id: u64) -> bool { d.known.contains(id) }
 /// Looks at a window for the first time: whether we should look after it, and how.
 fn Desk.consider(mut d: Desk, id: u64) -> Option<loom.Opening> needs { win.Os } {
     if d.known.contains(id) || !win.is_app_window(id) || win.User.is_iconic(id) != 0 { return .None }
-    let path = win.program_of(id)
+    let (path, face) = win.program_of(id)
     let class = win.class_of(id)
-    if class == win.CLASS_NAME { return .None }
     let exe = path[file_start(path)..].clone()
+    // An empty frame: its program has not moved in yet, or is asleep.
+    if class == win.CLASS_NAME || exe == win.STORE_FRAME { return .None }
     let verdict = loom.judge(d.settings.rules, exe, win.title_of(id), class)
     if verdict.ignore || !win.can_move(id) { return .None }
-    let program = d.meet(path, exe)
+    let program = d.meet(path, exe, face)
     let rect = to_rect(win.frame_of(id))
     let trim = win.trim_of(id)
     let least = win.least_size_of(id, trim)
@@ -169,10 +172,10 @@ fn file_start(path: str) -> u64 {
     at
 }
 
-fn Desk.meet(mut d: Desk, path: str, exe: str) -> u64 needs { win.Os } {
+fn Desk.meet(mut d: Desk, path: str, exe: str, face: str) -> u64 needs { win.Os } {
     let key = glass.name_key(path)
     if !d.programs.contains(key) {
-        d.programs.insert(key, Program { name: win.product_name(path) ?? plain_name(exe), path: path.clone() })
+        d.programs.insert(key, Program { name: win.product_name(path) ?? plain_name(exe), path: path.clone(), face: face.clone() })
         d.unread.push(key)
     }
     key
@@ -911,9 +914,9 @@ pub fn Desk.focus_real(d: Desk, insist: bool) needs { win.Os } {
 /// Reads a program's icon and the light in it. True when it has one.
 pub fn Desk.read_icon(mut d: Desk, mut k: Kit, program: u64) -> bool needs { win.Os, std.Unsafe } {
     let .Some(p) = d.programs.get_view(program) else { return false }
-    let .Some(px) = win.icon_of(p.path, 48) else { return false }
+    let .Some(px) = win.icon_of(p.face, 48) else { return false }
     k.keep_picture(program, px.bgra, px.w, px.h)
-    let read = Program { name: p.name.clone(), path: p.path.clone(), icon: program, light: glass.light_of(px.bgra) }
+    let read = Program { name: p.name.clone(), path: p.path.clone(), face: p.face.clone(), icon: program, light: glass.light_of(px.bgra) }
     d.programs.insert(program, move read)
     true
 }

@@ -537,7 +537,9 @@ fn draw_leaf(mut k: Kit, mut n: Shown, kind: glass.Kind, w: f32, h: f32, scale: 
             let what = glass.child_key(glass.name_key(text), face.weight.to_u64() * 4096 + (face.size * 8.0).to_u64() + (if face.wrap { w.to_u64() << 32 } else { 0 }))
             if what != n.drawn {
                 n.drawn = what
-                let sheet = k.p.text(text, win.Type { size: face.size * scale, weight: face.weight, max_w: std.num.max(w, 1.0), wrap: face.wrap })
+                // A box rounded to pixels may be one narrower than its text, and that is no reason to cut it.
+                let room = if face.wrap { w } else { w + 1.5 }
+                let sheet = k.p.text(text, win.Type { size: face.size * scale, weight: face.weight, max_w: std.num.max(room, 1.0), wrap: face.wrap })
                 let mask = k.c.picture(sheet.surface)
                 ink_with(mut k, mut n, color, mask)
                 win.release(mask)

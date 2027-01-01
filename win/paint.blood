@@ -149,13 +149,27 @@ pub fn Painter.coverage(p: Painter, alpha: [u8], w: u32, h: u32) -> Sheet needs 
 
 // ---------------------------------------------------------------- text
 
+/// `DWRITE_TRIMMING`; 1: by letters, not by words.
+@derive(Copy)
+@repr(C)
+pub struct Trimming {
+    pub by: i32 = 1
+    pub delimiter: u32 = 0
+    pub count: u32 = 0
+}
+
 /// Laid-out text, ready to measure and draw. Free it with [[release]].
 fn Painter.layout(p: Painter, text: [u16], t: Type) -> u64 needs { Com, std.Unsafe } {
     let format: u64 = 0
     // 5: normal stretch.
     let hr = Com.text_format(slot(p.dwrite, abi.DWRITE_FACTORY5_CREATE_TEXT_FORMAT), p.dwrite, p.family, p.fonts, t.weight, 0, 5, t.size, p.locale, mut format)
     if hr < 0 { return 0 }
-    if !t.wrap { let _ = set_i(format, abi.DWRITE_TEXT_FORMAT_SET_WORD_WRAPPING, 1) }
+    if !t.wrap {
+        let _ = set_i(format, abi.DWRITE_TEXT_FORMAT_SET_WORD_WRAPPING, 1)
+        let dots = make_with(p.dwrite, abi.DWRITE_FACTORY_CREATE_ELLIPSIS_TRIMMING_SIGN, format)
+        let _ = Com.text_trimming(slot(format, abi.DWRITE_TEXT_FORMAT_SET_TRIMMING), format, Trimming {}, dots)
+        release(dots)
+    }
     let layout: u64 = 0
     let _ = Com.text_layout(slot(p.dwrite, abi.DWRITE_FACTORY5_CREATE_TEXT_LAYOUT), p.dwrite, text, text.len().to_u32() - 1, format, t.max_w, 100000.0, mut layout)
     release(format)

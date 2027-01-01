@@ -185,8 +185,8 @@ pub fn Holder.due(mut h: Holder, want: u8, held: u8, button: bool) -> bool {
 }
 
 /// Something else has come to the front, where your key may be let go without us hearing it. A hold that is
-/// spent stays so: Alt Tab brings something to the front too, and Alt is still down.
-pub fn Holder.front_changed(mut h: Holder) { if h.stage != HOLD_SPENT { h.stage = 0 } }
+/// spent stays so while your key is `down`: Alt Tab brings something to the front too.
+pub fn Holder.front_changed(mut h: Holder, down: bool) { if h.stage != HOLD_SPENT || !down { h.stage = 0 } }
 
 // ---------------------------------------------------------------- Windows
 
@@ -458,7 +458,7 @@ fn drop_hold() needs { User, std.Unsafe } {
 fn front_changed() needs { User, std.Unsafe } {
     let b = block()
     let was = b.hold.stage
-    b.hold.front_changed()
+    b.hold.front_changed(mod_held(b.mods, mods_down()))
     follow_hold(b, was)
 }
 
@@ -828,7 +828,7 @@ test "C10 something else coming to the front ends the hold, and the next one cou
     for stage in [win.HOLD_TIMED, win.HOLD_SHOWN] {
         // Let go in front of a program run as administrator, which nobody tells us of.
         let h = win.Holder { stage }
-        h.front_changed()
+        h.front_changed(true)
         assert h.stage == 0
         h.key(1, 1, 1, true, false)
         assert h.stage == win.HOLD_TIMED
@@ -874,8 +874,11 @@ test "C10 anything else spends the hold until your key is let go and held again"
     h.key(1, 1, 0, true, false)
     assert h.stage == win.HOLD_SPENT
     // Alt Tab brings a window to the front with Alt still held.
-    h.front_changed()
+    h.front_changed(true)
     assert h.stage == win.HOLD_SPENT
+    // Let go in front of a program run as administrator, and back.
+    h.front_changed(false)
+    assert h.stage == 0
     // Typing without your key, Shift among it, and AltGr, which is not Alt.
     assert holding(1, [(0, 0, true), (0, 0, false), (4, 4, true), (4, 0, true), (0, 4, false)]) == 0
     assert holding(1, [(2, 2, true), (3, 1, true)]) != win.HOLD_TIMED

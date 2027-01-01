@@ -14,9 +14,16 @@ pub struct Strand {
     /// Stands for the reserved strip of screen.
     priv anchor: u64
     priv last: u64 = 0
+    /// Where the middle island is while it is a panel, and the window that has the keyboard then.
+    priv panel: Option<(u64, loom.Rect)> = .None
+    priv tall: bool = false
+    /// When the drawing window can go back to its usual height.
+    priv lower_at: u64 = 0
 }
 
 const CANVAS_H: f32 = 84.0
+/// Room for an open panel and its shadow.
+const TALL_H: f32 = 620.0
 /// The islands and the air above them.
 pub const RESERVED: f32 = 44.0
 const ISLANDS: [str; 3] = ["hand", "strip", "status"]
@@ -40,9 +47,14 @@ pub fn Strand.close(mut s: Strand, k: Kit) needs { win.Os, std.Unsafe } {
     let _ = win.User.destroy_window(s.picture)
 }
 
-pub fn Strand.show(mut s: Strand, mut k: Kit, b: Bar, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+/// `panel` is the window that takes the keyboard while an island is open as a panel, 0 if none is.
+pub fn Strand.show(mut s: Strand, mut k: Kit, b: Bar, panel: u64, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
     let first = s.last == 0
     s.last = now
+    if (panel != 0) != s.tall {
+        s.tall = panel != 0
+        if s.tall { s.reach(TALL_H) } else { s.lower_at = now + 700_000_000 }
+    }
     s.ui.show(mut k, islands(b), s.bounds.w, (CANVAS_H * s.scale).to_i32(), now)
     for i in 0..ISLANDS.len() {
         let .Some(a) = s.ui.area_named(ISLANDS[i]) else { continue }
@@ -53,8 +65,22 @@ pub fn Strand.show(mut s: Strand, mut k: Kit, b: Bar, now: u64) needs { win.Os, 
             s.touch[i] = (h, at)
         }
         if first { win.show(h) }
+        if i == 1 {
+            let was_open = s.panel.is_some()
+            s.panel = if panel == 0 { .None } else { .Some((panel, at)) }
+            if panel != 0 {
+                win.move_to(panel, s.bounds.x + at.x, s.bounds.y + at.y, at.w, at.h)
+                win.hide(h)
+            } else if was_open {
+                win.show(h)
+            }
+        }
     }
     if first { win.show(s.picture) }
+}
+
+fn Strand.reach(s: Strand, height: f32) needs { win.Os } {
+    win.move_to(s.picture, s.bounds.x, s.bounds.y, s.bounds.w, (height * s.scale).to_i32())
 }
 
 /// Back on top of whatever has just been shown.
@@ -74,12 +100,22 @@ pub fn Strand.unhide(s: Strand) needs { win.Os } {
     for (h, _) in s.touch { win.show(h) }
 }
 
-pub fn Strand.tick(mut s: Strand, mut k: Kit, now: u64) -> Option<u64> needs { win.Os, std.Unsafe } { s.ui.tick(mut k, now) }
+pub fn Strand.tick(mut s: Strand, mut k: Kit, now: u64) -> Option<u64> needs { win.Os, std.Unsafe } {
+    let next = s.ui.tick(mut k, now)
+    if s.lower_at == 0 { return next }
+    if now >= s.lower_at {
+        s.lower_at = 0
+        if !s.tall { s.reach(CANVAS_H) }
+        return next
+    }
+    .Some(std.num.min(next ?? s.lower_at, s.lower_at))
+}
 
 /// Where in the picture a message for one of our windows happened, if it is one of them.
 pub fn Strand.point(s: Strand, m: win.Msg) -> Option<(i32, i32)> {
     let x = (m.lparam & 0xFFFF).to_i16().to_i32()
     let y = ((m.lparam >> 16) & 0xFFFF).to_i16().to_i32()
+    if s.panel is .Some((h, at)) { if h == m.hwnd { return .Some((at.x + x, at.y + y)) } }
     for (h, at) in s.touch {
         if h == m.hwnd { return .Some((at.x + x, at.y + y)) }
     }
@@ -88,6 +124,7 @@ pub fn Strand.point(s: Strand, m: win.Msg) -> Option<(i32, i32)> {
 
 pub fn Strand.owns(s: Strand, hwnd: u64) -> bool {
     for (h, _) in s.touch { if h == hwnd { return true } }
+    if s.panel is .Some((h, _)) { if h == hwnd { return true } }
     hwnd == s.picture || hwnd == s.anchor
 }
 

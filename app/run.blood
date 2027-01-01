@@ -21,6 +21,17 @@ struct Running {
     lenses: Vec<(u64, u64)> = []
     /// The out-of-focus wallpaper has to be made again.
     stale_haze: bool = true
+    lang: Lang
+    /// The search, the monitor it is on and the window that takes the keyboard for it.
+    search: Option<Search> = .None
+    search_on: u64 = 0
+    typing: u64
+    start_menu: Vec<win.StartItem> = []
+    stale_menu: bool = true
+    /// Windows by how recently they had the focus.
+    recent: Vec<u64> = []
+    /// Icons of programs on the results list, still to be read.
+    wanted: Vec<(u64, str)> = []
 }
 
 /// Posted to the control window by `loomc`: `wparam` is the index in [[loom.Command.every]].
@@ -36,6 +47,7 @@ pub fn run(move kit: Kit, move settings: loom.Settings, log: bool) -> u8 needs {
     if control == 0 { return 4 }
     let r = Running {
         desk: Desk.new(move settings), kit: move kit, control, log
+        lang: Lang.from_locale(win.locale_name()), typing: win.create(.Panel, "loomwm search", 0, 0, 1, 1)
         shell_message: win.User.register_message(win.wide("SHELLHOOK"))
     }
     let _ = win.User.register_shell_hook(control)
@@ -67,7 +79,7 @@ fn Running.rest(mut r: Running) needs { win.Os, std.Unsafe } {
     for s in r.desk.stages { if s.is_up() { next = std.num.min(next, now + s.patience()) } }
     for (due, _, _) in r.newcomers { next = std.num.min(next, due) }
     for s in mut r.strands { if s.tick(mut r.kit, now) is .Some(due) { next = std.num.min(next, due) } }
-    if !r.desk.unread.is_empty() || r.stale_haze { next = now }
+    if !r.desk.unread.is_empty() || !r.wanted.is_empty() || r.stale_haze || r.stale_menu { next = now }
     let ms: u32 = if next <= now { 0 } else { ((next - now) / 1_000_000).to_u32() + 1 }
     let none: Vec<u64> = [0]
     // 0x04FF: any input; 4: also what was already waiting.
@@ -102,6 +114,14 @@ fn Running.beat(mut r: Running, now: u64) needs { win.Os, std.Unsafe, std.sys.St
     } else if r.stale_haze {
         r.stale_haze = false
         r.kit.read_haze()
+    } else if r.wanted.try_pop() is .Some((key, target)) {
+        if win.icon_of(target, 48) is .Some(px) {
+            r.kit.keep_picture(key, px.bgra, px.w, px.h)
+            if r.wanted.is_empty() { r.search_again(now, false) }
+        }
+    } else if r.stale_menu {
+        r.stale_menu = false
+        r.start_menu = win.start_items()
     }
 }
 
@@ -109,6 +129,10 @@ fn Running.beat(mut r: Running, now: u64) needs { win.Os, std.Unsafe, std.sys.St
 fn Running.refresh(mut r: Running, now: u64) needs { win.Os, std.Unsafe, std.sys.Stdio, glass.Ruler } {
     r.desk.arrange(mut r.kit, now)
     if !r.desk.far { r.desk.focus_real() }
+    if r.desk.scene.focus is .Some(id) {
+        r.recent.retain { x => x != id }
+        loom.place(mut r.recent, 0, id)
+    }
     r.draw_islands(now)
 }
 
@@ -138,7 +162,10 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { win.Os, std.Unsafe, st
         b.clock = clock.clone()
         b.date = date.clone()
         b.battery = battery
-        r.strands[i].show(mut r.kit, b, now)
+        b.lang = r.lang
+        let here = r.search_on == r.strands[i].monitor && r.search.is_some()
+        if here { b.search = r.search.clone() }
+        r.strands[i].show(mut r.kit, b, if here { r.typing } else { 0 }, now)
     }
 }
 
@@ -216,6 +243,7 @@ fn Running.hear(mut r: Running, m: win.Msg) needs { win.Os, std.Unsafe, std.sys.
         if m.message == win.WM_RELAY + win.WM_POWERBROADCAST { r.draw_islands(now) }
         return
     }
+    if m.hwnd == r.typing && r.typed(m, now) { return }
     for i in 0..r.strands.len() {
         if r.strands[i].owns(m.hwnd) {
             if r.strands[i].mouse(mut r.kit, m, now) is .Some(t) { r.tapped(t, now) }
@@ -282,6 +310,142 @@ fn Running.tapped(mut r: Running, t: Tap, now: u64) needs { win.Os, std.Unsafe, 
         .Space(n) => r.obey(.Space(n), now)
         .Menu => r.obey(.Settings, now)
         .Status => {}
+        .Found(i) => r.choose(i, now)
+    }
+}
+
+// ---------------------------------------------------------------- the search
+
+fn Running.start_search(mut r: Running, now: u64) needs { win.Os, std.Unsafe, std.sys.Stdio, glass.Ruler } {
+    if r.desk.far { r.look_from_afar(false, now) }
+    r.search_on = r.desk.world.focused_monitor() ?? 0
+    r.search = .Some(Search {})
+    r.search_again(now, true)
+    win.show(r.typing)
+    let _ = win.User.send_input(1, [win.Input { kind: 0 }], 40)
+    let _ = win.User.set_foreground(r.typing)
+}
+
+/// Closes it; `back` returns the keyboard to the window you were in.
+fn Running.end_search(mut r: Running, back: bool, now: u64) needs { win.Os, std.Unsafe, std.sys.Stdio, glass.Ruler } {
+    if r.search.is_none() { return }
+    r.search = .None
+    r.wanted.clear()
+    r.stale_menu = true
+    r.draw_islands(now)
+    win.hide(r.typing)
+    if back { r.desk.focus_real() }
+}
+
+fn Running.entries(r: Running) -> Vec<Entry> needs { win.User } {
+    let out: Vec<Entry> = []
+    let windows: Vec<u64> = r.recent.clone()
+    for s in r.desk.scene.seats { if !windows.contains(s.id) { windows.push(s.id) } }
+    for id in windows {
+        if !r.desk.manages(id) { continue }
+        let name: str = ""
+        if r.desk.program_of(id) is .Some(p) { name = p.name.clone() }
+        out.push(Entry { hit: .Window(id), title: name.clone(), detail: tidy_title(win.title_of(id), name), icon: r.desk.icon_of(id) })
+    }
+    for i in 0..r.start_menu.len() {
+        let key = glass.name_key(r.start_menu[i].target)
+        out.push(Entry { hit: .Program(i), title: r.start_menu[i].name.clone(), detail: r.lang.say("Programa", "Program"), icon: if r.kit.has_picture(key) { key } else { 0 } })
+    }
+    for c in loom.Command.every() {
+        if c == .Search { continue }
+        let chord: Option<loom.Chord> = .None
+        for s in r.desk.settings.shortcuts { if s.command == c && chord.is_none() { chord = .Some(s.chord) } }
+        out.push(Entry { hit: .Do(c), title: r.lang.command(c), detail: r.lang.say("Acción", "Action"), chord })
+    }
+    out
+}
+
+/// Looks again, keeping the pick unless the text changed.
+fn Running.search_again(mut r: Running, now: u64, fresh: bool) needs { win.Os, std.Unsafe, std.sys.Stdio, glass.Ruler } {
+    let entries = r.entries()
+    let taken = std.mem.replace(mut r.search, .None)
+    let .Some(s) = move taken else { return }
+    let pick = s.pick
+    s.look(entries)
+    if !fresh && pick < s.found.len() { s.pick = pick }
+    for f in s.found {
+        if f.hit is .Program(i) {
+            let key = glass.name_key(r.start_menu[i].target)
+            if !r.kit.has_picture(key) { r.wanted.push((key, r.start_menu[i].target.clone())) }
+        }
+    }
+    r.search = .Some(move s)
+    r.draw_islands(now)
+}
+
+/// A message for the window that types. False when it is only about the mouse.
+fn Running.typed(mut r: Running, m: win.Msg, now: u64) -> bool needs { win.Os, std.Unsafe, std.sys.Stdio, std.sys.Env, glass.Ruler } {
+    if m.message == win.WM_RELAY + win.WM_ACTIVATE {
+        if (m.wparam & 0xFFFF) == 0 { r.end_search(false, now) }
+        return true
+    }
+    if m.message == win.WM_KEYDOWN {
+        let _ = win.User.translate_message(m)
+        let ctrl = (win.User.key_state(0x11).to_i32() & 0x8000) != 0
+        match m.wparam {
+            0x1B => r.end_search(true, now)
+            0x0D => if r.search is .Some(s) { r.choose(s.pick, now) }
+            0x26 => r.move_pick(-1, now)
+            0x28 | 0x09 => r.move_pick(1, now)
+            0x08 => {
+                let taken = std.mem.replace(mut r.search, .None)
+                if move taken is .Some(s) {
+                    if ctrl { s.erase_word() } else { s.erase() }
+                    r.search = .Some(move s)
+                }
+                r.search_again(now, true)
+            }
+            _ => {}
+        }
+        return true
+    }
+    if m.message == win.WM_CHAR {
+        if m.wparam >= 32 && m.wparam != 127 {
+            let taken = std.mem.replace(mut r.search, .None)
+            if move taken is .Some(s) {
+                s.text.push(std.utf16.utf16_to_utf8_lossy([m.wparam.to_u16()]))
+                r.search = .Some(move s)
+            }
+            r.search_again(now, true)
+        }
+        return true
+    }
+    false
+}
+
+fn Running.move_pick(mut r: Running, by: i32, now: u64) needs { win.Os, std.Unsafe, std.sys.Stdio, glass.Ruler } {
+    let taken = std.mem.replace(mut r.search, .None)
+    if move taken is .Some(s) {
+        s.step(by)
+        r.search = .Some(move s)
+    }
+    r.draw_islands(now)
+}
+
+fn Running.choose(mut r: Running, i: u64, now: u64) needs { win.Os, std.Unsafe, std.sys.Stdio, std.sys.Env, glass.Ruler } {
+    let hit: Option<Hit> = .None
+    if r.search is .Some(s) { if i < s.found.len() { hit = .Some(s.found[i].hit) } }
+    let .Some(h) = hit else { return }
+    match h {
+        .Window(id) => {
+            r.end_search(false, now)
+            let _ = r.desk.world.focused_by_os(id)
+            r.refresh(now)
+        }
+        .Program(at) => {
+            let target = r.start_menu[at].target.clone()
+            r.end_search(false, now)
+            let _ = win.open_target(target)
+        }
+        .Do(c) => {
+            r.end_search(true, now)
+            r.obey(c, now)
+        }
     }
 }
 
@@ -295,6 +459,7 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { win.Os, std.U
             .Close => if r.desk.scene.focus is .Some(id) { let _ = win.User.post_message(id, win.WM_CLOSE, 0, 0) }
             .Pause => r.paused = !r.paused
             .Overview => r.look_from_afar(!r.desk.far, now)
+            .Search => if r.search.is_some() { r.end_search(true, now) } else { r.start_search(now) }
             _ => {}
         }
     }
@@ -389,5 +554,6 @@ fn Running.finish(mut r: Running) needs { win.Os, std.Unsafe } {
     for s in mut r.desk.stages { s.close(r.kit) }
     for s in mut r.strands { s.close(r.kit) }
     for (_, h) in r.lenses { let _ = win.User.destroy_window(h) }
+    let _ = win.User.destroy_window(r.typing)
     let _ = win.User.destroy_window(r.control)
 }

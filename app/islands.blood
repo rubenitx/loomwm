@@ -30,6 +30,9 @@ pub struct Bar {
     /// Percent and whether it is charging; none on a desktop computer.
     pub battery: Option<(u32, bool)> = .None
     pub theme: glass.Theme = glass.OBSIDIAN
+    pub lang: Lang = .Es
+    /// Open when the middle island has become the search.
+    pub search: Option<Search> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -38,6 +41,8 @@ pub enum Tap {
     Space(u32)
     Menu
     Status
+    /// A result of the search, by its place in the list.
+    Found(u64)
 }
 
 pub const ISLAND_H: f32 = 36.0
@@ -47,7 +52,7 @@ const WIDE_CELL: f32 = 28.0
 const SMALL_CELL: f32 = 21.0
 
 fn island(t: glass.Theme) -> glass.Look {
-    glass.Look { top: t.body, bottom: t.body_low, radius: 18.0, rim: t.rim, depth: .Island }
+    glass.Look { top: t.body, bottom: t.body_low, radius: 18.0, rim: t.rim, depth: .Island, clip: true }
 }
 
 /// How wide a group is, and where its first icon goes.
@@ -108,10 +113,19 @@ fn in_hand(mut v: glass.View<Tap>, b: Bar) {
 /// the monitor is showing and brightest where you are.
 fn strip(mut v: glass.View<Tap>, b: Bar) {
     let t = b.theme
+    if b.search is .Some(s) {
+        let look = glass.Look { top: t.body, bottom: t.body_low, radius: 26.0, rim: t.rim, depth: .High, clip: true }
+        v.stack("strip", glass.Frame { w: .Fixed(SEARCH_W), h: .Fixed(search_height(s)) }, look) { v =>
+            v.springs(motion.Spring { duration: 0.42, bounce: 0.16 })
+            search_view(mut v, s, t, b.lang, b.light)
+        }
+        return
+    }
     let total: f32 = 8.0
     for g in b.groups { total += group_size(g, g.number == b.shown).0 }
     v.stack("strip", glass.Frame { w: .Fixed(total), h: .Fixed(ISLAND_H) }, island(t)) { v =>
         v.enters(.Rise(-30.0))
+        v.springs(motion.Spring { duration: 0.40, bounce: 0.14 })
         let x: f32 = 4.0
         for g in b.groups {
             let (w, _) = group_size(g, g.number == b.shown)

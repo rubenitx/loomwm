@@ -1,0 +1,92 @@
+/// What loomwm says, in the language Windows speaks.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Lang { Es, En }
+
+/// Both versions of a text stand side by side where it is used, so neither can be forgotten.
+pub fn Lang.say(l: Lang, es: str, en: str) -> str { if l is .Es { es.clone() } else { en.clone() } }
+
+/// From a locale name like `es-ES`.
+pub fn Lang.from_locale(name: str) -> Lang { if name.starts_with("es") || name.starts_with("ca") || name.starts_with("gl") { .Es } else { .En } }
+
+/// What a command does, as the search and the settings put it.
+pub fn Lang.command(l: Lang, c: loom.Command) -> str {
+    match c {
+        .Focus(.Left) => l.say("Ir a la ventana de la izquierda", "Focus the window on the left")
+        .Focus(.Right) => l.say("Ir a la ventana de la derecha", "Focus the window on the right")
+        .Focus(.Up) => l.say("Ir arriba", "Focus up")
+        .Focus(.Down) => l.say("Ir abajo", "Focus down")
+        .Carry(.Left) => l.say("Llevar la ventana a la izquierda", "Move the window left")
+        .Carry(.Right) => l.say("Llevar la ventana a la derecha", "Move the window right")
+        .Carry(.Up) => l.say("Llevar la ventana arriba", "Move the window up")
+        .Carry(.Down) => l.say("Llevar la ventana abajo", "Move the window down")
+        .FocusFirst => l.say("Ir a la primera ventana", "Focus the first window")
+        .FocusLast => l.say("Ir a la última ventana", "Focus the last window")
+        .Space(n) => l.say("Ir al escritorio $n", "Go to workspace $n")
+        .SendTo(n) => l.say("Enviar la ventana al escritorio $n", "Send the window to workspace $n")
+        .SpaceNext => l.say("Siguiente escritorio", "Next workspace")
+        .SpacePrevious => l.say("Escritorio anterior", "Previous workspace")
+        .SpaceBack => l.say("Volver al último escritorio", "Back to the last workspace")
+        .MonitorNext => l.say("Ir a la otra pantalla", "Go to the next monitor")
+        .CarryMonitorNext => l.say("Llevar la ventana a la otra pantalla", "Move the window to the next monitor")
+        .Stack => l.say("Apilar con la ventana de al lado", "Stack with the window beside")
+        .Unstack => l.say("Sacar de la pila", "Take out of the stack")
+        .WidthNext => l.say("Siguiente ancho", "Next width")
+        .WidthPrevious => l.say("Ancho anterior", "Previous width")
+        .Wider => l.say("Más ancha", "Wider")
+        .Narrower => l.say("Más estrecha", "Narrower")
+        .Taller => l.say("Más alta", "Taller")
+        .Shorter => l.say("Más baja", "Shorter")
+        .Wide => l.say("Ocupar todo el ancho", "Full width")
+        .Fullscreen => l.say("Pantalla completa", "Full screen")
+        .Center => l.say("Centrar la ventana", "Centre the window")
+        .EvenOut => l.say("Igualar todos los tamaños", "Even out all sizes")
+        .Mosaic => l.say("Cambiar entre tira y mosaico", "Switch between strip and mosaic")
+        .Float => l.say("Hacer flotar la ventana", "Float the window")
+        .Pocket => l.say("Guardar en el bolsillo o sacar", "Put in the pocket or take out")
+        .Close => l.say("Cerrar la ventana", "Close the window")
+        .Overview => l.say("Vista general", "Overview")
+        .Search => l.say("Buscar", "Search")
+        .Settings => l.say("Ajustes", "Settings")
+        .Welcome => l.say("Bienvenida", "Welcome tour")
+        .Pause => l.say("Pausar loomwm", "Pause loomwm")
+        .Reload => l.say("Recargar los ajustes", "Reload settings")
+        .Quit => l.say("Salir de loomwm", "Quit loomwm")
+    }
+}
+
+pub fn glyph_of(c: loom.Command) -> glass.Glyph {
+    match c {
+        .Focus(.Left) | .Carry(.Left) | .FocusFirst => .ArrowLeft
+        .Focus(.Right) | .Carry(.Right) | .FocusLast => .ArrowRight
+        .Focus(.Up) | .Carry(.Up) | .SpacePrevious => .ArrowUp
+        .Focus(.Down) | .Carry(.Down) | .SpaceNext => .ArrowDown
+        .Space(_) | .SendTo(_) | .Overview => .Overview
+        .SpaceBack => .Undo
+        .MonitorNext | .CarryMonitorNext => .Monitor
+        .Mosaic | .Stack | .Unstack => .Mosaic
+        .WidthNext | .WidthPrevious | .Wider | .Narrower | .Taller | .Shorter | .EvenOut | .Center | .Wide => .Strip
+        .Fullscreen => .Fullscreen
+        .Float => .Float
+        .Pocket => .Pocket
+        .Close => .Close
+        .Search => .Search
+        .Settings | .Reload => .Gear
+        .Welcome => .Spark
+        .Pause => .Pause
+        .Quit => .Power
+    }
+}
+
+test "every command is described in both languages" {
+    for c in loom.Command.every() {
+        let es = Lang.Es.command(c)
+        let en = Lang.En.command(c)
+        assert es.len() > 3 && en.len() > 3 && es != en
+    }
+}
+
+test "the language follows the region" {
+    assert Lang.from_locale("es-ES") == .Es && Lang.from_locale("en-US") == .En && Lang.from_locale("") == .En
+}

@@ -173,6 +173,9 @@ pub fn product_name(path: str) -> Option<str> needs { Version } {
         let at = short.find(cut) ?? 0
         if at > 1 { short = short[..at].clone() }
     }
+    for tail in [" Host", ".exe"] {
+        if short.ends_with(tail) && short.len() > tail.len() { short = short[..short.len() - tail.len()].clone() }
+    }
     if short.is_empty() || short.len() > 40 { .None } else { .Some(short) }
 }
 

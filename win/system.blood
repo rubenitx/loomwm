@@ -44,6 +44,7 @@ pub shareable extern service System {
     fn date_text(locale: u64, flags: u32, date: u64, @ptr format: [u16], @ptr mut out: [u16], cap: i32, calendar: u64) -> i32 = "GetDateFormatEx"
     fn time_text(locale: u64, flags: u32, time: u64, format: u64, @ptr mut out: [u16], cap: i32) -> i32 = "GetTimeFormatEx"
     fn power(mut p: Power) -> i32 = "GetSystemPowerStatus"
+    fn locale(@ptr mut name: [u16], cap: i32) -> i32 = "GetUserDefaultLocaleName"
     fn app_bar(message: u32, mut data: AppBar) -> u64 = "SHAppBarMessage"
 }
 
@@ -92,4 +93,11 @@ pub fn reserve_top(hwnd: u64, monitor: RectL, height: i32, message: u32) needs {
 pub fn release_top(hwnd: u64) needs { System } {
     let d = AppBar { hwnd }
     let _ = System.app_bar(1, mut d)
+}
+
+/// The user's region, like `es-ES`.
+pub fn locale_name() -> str needs { System } {
+    let buf: Vec<u16> = Vec.filled(85, 0)
+    let n = System.locale(mut buf, 85)
+    from_call(n, buf)
 }

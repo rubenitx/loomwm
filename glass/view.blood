@@ -224,6 +224,27 @@ pub fn View.text_in<M>(mut v: View<M>, text: str, face: Face, color: u32, frame:
     let _ = v.add(child_key(0x7E, name_key(text)), .Stack, .Text { text: text.clone(), face, color }, frame, Look {})
 }
 
+/// A box with one text in its middle: a key, a tag, a small button.
+pub fn View.chip<M>(mut v: View<M>, key: str, text: str, face: Face, color: u32, frame: Frame, look: Look) {
+    let i = v.add(name_key(key), .Row, .Box, Frame { align: .Center, justify: .Center, ..frame }, look)
+    v.open.push(i)
+    v.label("text", text, face, color)
+    let _ = v.open.try_pop()
+}
+
+/// A row of chips that look alike, `gap` apart.
+pub fn View.chips<M>(mut v: View<M>, key: str, texts: Vec<str>, face: Face, color: u32, gap: f32, frame: Frame, look: Look) {
+    let i = v.add(name_key(key), .Row, .Box, Frame { gap, align: .Center }, Look {})
+    v.open.push(i)
+    for t in texts { v.chip(t, t, face, color, frame, look) }
+    let _ = v.open.try_pop()
+}
+
+/// Text that changes in place, letter by letter, instead of giving way to another one.
+pub fn View.label<M>(mut v: View<M>, key: str, text: str, face: Face, color: u32) {
+    let _ = v.add(name_key(key), .Stack, .Text { text: text.clone(), face, color }, Frame {}, Look {})
+}
+
 pub fn View.glyph<M>(mut v: View<M>, glyph: Glyph, size: f32, color: u32) {
     let _ = v.add(child_key(0x61, glyph.index()), .Stack, .Glyph { glyph, size, color }, Frame { w: .Fixed(size), h: .Fixed(size) }, Look {})
 }

@@ -1,0 +1,274 @@
+/// The search that grows out of the middle island: windows first, then programs and actions.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Hit {
+    Window(u64)
+    /// Index in the list of Start menu programs.
+    Program(u64)
+    Do(loom.Command)
+}
+
+pub struct Found {
+    pub hit: Hit
+    pub title: str
+    pub detail: str
+    /// Number of its picture, 0 when it is drawn with a glyph instead.
+    pub icon: u64 = 0
+    pub chord: Option<loom.Chord> = .None
+    pub score: i64 = 0
+}
+
+/// Something that can be found.
+pub struct Entry {
+    pub hit: Hit
+    pub title: str
+    pub detail: str
+    pub icon: u64 = 0
+    /// Its shortcut, shown as keys.
+    pub chord: Option<loom.Chord> = .None
+}
+
+pub struct Search {
+    pub text: str = ""
+    pub pick: u64 = 0
+    pub found: Vec<Found> = []
+}
+
+pub const MOST_FOUND: u64 = 8
+
+/// Runs the search again. Without text it offers the windows, in the order they were used.
+pub fn Search.look(mut s: Search, entries: Vec<Entry>) {
+    s.found.clear()
+    s.pick = 0
+    let query = s.text.trim()
+    if query.is_empty() {
+        for e in entries {
+            if s.found.len() == MOST_FOUND { return }
+            if e.hit is .Window(_) { s.found.push(Found { hit: e.hit, title: e.title.clone(), detail: e.detail.clone(), icon: e.icon }) }
+        }
+        return
+    }
+    let m = fuzzy.Matcher.new(.Insensitive)
+    let plain = without_accents(query)
+    for e in entries {
+        // A word in the title counts more than the same word in the detail; windows win ties.
+        let title = m.score_only(plain, without_accents(e.title)) ?? 0
+        let all = m.score_only(plain, without_accents("${e.title} ${e.detail}")) ?? 0
+        if title == 0 && all == 0 { continue }
+        let bonus: i64 = match e.hit { .Window(_) => 12, .Program(_) => 4, .Do(_) => 0 }
+        let score = std.num.max(title * 2, all) + bonus
+        let at: u64 = 0
+        for f in s.found { if f.score >= score { at += 1 } }
+        if at >= MOST_FOUND { continue }
+        loom.place(mut s.found, at, Found { hit: e.hit, title: e.title.clone(), detail: e.detail.clone(), icon: e.icon, chord: e.chord, score })
+        if s.found.len() > MOST_FOUND { s.found.truncate(MOST_FOUND) }
+    }
+    // What barely resembles the best one is noise.
+    let n: u64 = 0
+    while n < s.found.len() && s.found[n].score * 2 > s.found[0].score { n += 1 }
+    s.found.truncate(n)
+}
+
+/// So that "musica" finds "Música".
+fn without_accents(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        let u: u32 = c
+        let plain: str = match u {
+            0xE1 | 0xE0 | 0xE4 | 0xE2 | 0xC1 | 0xC0 => "a"
+            0xE9 | 0xE8 | 0xEB | 0xEA | 0xC9 | 0xC8 => "e"
+            0xED | 0xEC | 0xEF | 0xEE | 0xCD => "i"
+            0xF3 | 0xF2 | 0xF6 | 0xF4 | 0xD3 | 0xD2 => "o"
+            0xFA | 0xF9 | 0xFC | 0xFB | 0xDA => "u"
+            0xF1 | 0xD1 => "n"
+            0xE7 | 0xC7 => "c"
+            _ => ""
+        }
+        if plain.is_empty() { out.push_char(c) } else { out.push(plain) }
+    }
+    out
+}
+
+pub fn Search.step(mut s: Search, by: i32) {
+    let n = s.found.len().to_i32()
+    if n == 0 { return }
+    s.pick = ((s.pick.to_i32() + by + n) % n).to_u64()
+}
+
+/// Takes the last letter away, accents and all.
+pub fn Search.erase(mut s: Search) {
+    if s.text.is_empty() { return }
+    let at = s.text.len() - 1
+    while at > 0 && !s.text.is_char_boundary(at) { at -= 1 }
+    s.text = s.text[..at].clone()
+}
+
+/// Takes the last word away.
+pub fn Search.erase_word(mut s: Search) {
+    let t = s.text.trim().clone()
+    let at = t.len()
+    while at > 0 && t.byte(at - 1) != ' ' { at -= 1 }
+    s.text = t[..at].clone()
+}
+
+// ---------------------------------------------------------------- how it looks
+
+pub const SEARCH_W: f32 = 620.0
+const FIELD_H: f32 = 56.0
+const ROW_H: f32 = 48.0
+
+pub fn search_height(s: Search) -> f32 {
+    if s.found.is_empty() { FIELD_H + (if s.text.trim().is_empty() { 0.0 } else { 54.0 }) } else { FIELD_H + 10.0 + s.found.len().to_f32() * ROW_H }
+}
+
+/// Fills the middle island once it has opened.
+pub fn search_view(mut v: glass.View<Tap>, s: Search, t: glass.Theme, lang: Lang, light: u32) {
+    v.row("field", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(SEARCH_W), h: .Fixed(FIELD_H), pad: glass.Edges.xy(20.0, 0.0), gap: 12.0, align: .Center }, glass.Look {}) { v =>
+        v.enters(.Fade, 0.06)
+        v.glyph(.Search, 20.0, t.ink2)
+        if s.text.is_empty() {
+            v.stack("caret", glass.Frame { w: .Fixed(0.0), h: .Fixed(22.0) }, glass.Look {}) { v => caret(mut v, light) }
+            v.text(lang.say("Ventanas, programas y acciones", "Windows, programs and actions"), glass.Face { size: 17.0, weight: 450 }, t.ink3)
+        } else {
+            v.row("typed", glass.Frame { align: .Center, gap: 1.0, max_w: SEARCH_W - 80.0 }, glass.Look {}) { v =>
+                v.springs(motion.Spring { duration: 0.14, bounce: 0.0 })
+                v.label("typed", s.text, glass.Face { size: 17.0, weight: 550 }, t.ink)
+                v.stack("caret", glass.Frame { w: .Fixed(2.0), h: .Fixed(22.0) }, glass.Look {}) { v => caret(mut v, light) }
+            }
+        }
+    }
+    if s.found.is_empty() {
+        if !s.text.trim().is_empty() {
+            v.row("nothing", glass.Frame { at: .Some((0.0, FIELD_H - 4.0)), w: .Fixed(SEARCH_W), h: .Fixed(44.0), pad: glass.Edges { left: 52.0, ..glass.Edges {} }, align: .Center }, glass.Look {}) { v =>
+                v.text(lang.say("No hay nada con ese nombre", "Nothing goes by that name"), glass.Face { size: 14.0, weight: 480 }, t.ink2)
+            }
+        }
+        return
+    }
+    v.block("rule", glass.Frame { at: .Some((18.0, FIELD_H)), w: .Fixed(SEARCH_W - 36.0), h: .Fixed(1.0) }, glass.Look { top: t.line })
+    v.block("pick", glass.Frame { at: .Some((6.0, FIELD_H + 5.0 + s.pick.to_f32() * ROW_H)), w: .Fixed(SEARCH_W - 12.0), h: .Fixed(ROW_H) }, glass.Look { top: t.raised, radius: 14.0, rim: t.rim * 0.3 })
+    for i in 0..s.found.len() {
+        let f = s.found[i]
+        v.item(hit_key(f.hit), .Row, glass.Frame { at: .Some((6.0, FIELD_H + 5.0 + i.to_f32() * ROW_H)), w: .Fixed(SEARCH_W - 12.0), h: .Fixed(ROW_H), pad: glass.Edges.xy(13.0, 0.0), gap: 13.0, align: .Center }, glass.Look { radius: 14.0 }) { v =>
+            v.enters(.Rise(8.0), 0.03 + i.to_f32() * 0.014)
+            v.tap(.Found(i))
+            v.stack("icon", glass.Frame { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center }, glass.Look {}) { v =>
+                if f.icon != 0 { v.picture(f.icon, 26.0, glass.Look {}) } else if f.hit is .Do(c) { v.glyph(glyph_of(c), 20.0, t.ink2) } else { v.glyph(.Window, 20.0, t.ink2) }
+            }
+            v.text_in(f.title, glass.Face { size: 14.5, weight: 600 }, t.ink, glass.Frame { max_w: 300.0 })
+            v.text_in(f.detail, glass.Face { size: 13.0, weight: 470 }, t.ink2, glass.Frame { w: .Fill(1.0) })
+            if f.chord is .Some(c) { keycaps(mut v, chord_keys(c, lang), t) }
+        }
+    }
+}
+
+fn caret(mut v: glass.View<Tap>, light: u32) {
+    v.block("bar", glass.Frame { w: .Fixed(2.0), h: .Fixed(22.0) }, glass.Look { top: light, radius: 1.0 })
+}
+
+fn hit_key(h: Hit) -> u64 {
+    match h {
+        .Window(id) => id
+        .Program(i) => glass.child_key(1, i)
+        .Do(c) => glass.child_key(2, glass.name_key(c.name()))
+    }
+}
+
+/// A shortcut as the keys you press, from [[chord_keys]].
+pub fn keycaps<M>(mut v: glass.View<M>, names: Vec<str>, t: glass.Theme) {
+    v.chips("keys", names, glass.Face { size: 11.5, weight: 600 }, t.ink2, 4.0, glass.Frame { h: .Fixed(22.0), min_w: 22.0, pad: glass.Edges.xy(6.5, 0.0) }, glass.Look { top: t.raised, radius: 6.5, rim: t.rim * 0.4 })
+}
+
+/// The names of the keys of a shortcut, modifiers first, as they are printed on the keyboard.
+pub fn chord_keys(c: loom.Chord, lang: Lang) -> Vec<str> {
+    let out: Vec<str> = []
+    if (c.mods & loom.MOD_CTRL) != 0 { out.push("Ctrl") }
+    if (c.mods & loom.MOD_ALT) != 0 { out.push("Alt") }
+    if (c.mods & loom.MOD_WIN) != 0 { out.push("Win") }
+    if (c.mods & loom.MOD_SHIFT) != 0 { out.push(lang.say("Mayús", "Shift")) }
+    // Without modifiers, `show` leaves just the name of the key.
+    let name = loom.Chord { mods: 0, ..c }.show(0)
+    out.push(match name {
+        "left" => "←"
+        "right" => "→"
+        "up" => "↑"
+        "down" => "↓"
+        "space" => lang.say("Espacio", "Space")
+        "enter" => lang.say("Intro", "Enter")
+        "backspace" => lang.say("Retroceso", "Backspace")
+        "delete" => lang.say("Supr", "Del")
+        "escape" => "Esc"
+        "pageup" => lang.say("RePág", "PgUp")
+        "pagedown" => lang.say("AvPág", "PgDn")
+        "home" => lang.say("Inicio", "Home")
+        "end" => lang.say("Fin", "End")
+        "tab" => "Tab"
+        "minus" => "-"
+        "equal" => "="
+        "comma" => ","
+        "period" => "."
+        "slash" => "/"
+        "backslash" => "\\"
+        "semicolon" => ";"
+        "quote" => "'"
+        "backquote" => "`"
+        "bracketleft" => "["
+        "bracketright" => "]"
+        _ => std.text.ascii_upper_str(name).clone()
+    })
+    out
+}
+
+fn some_entries() -> Vec<Entry> {
+    [
+        Entry { hit: .Window(1), title: "Brave", detail: "Documentación de Blood" }
+        Entry { hit: .Window(2), title: "WezTerm", detail: "~/Projects/loomwm" }
+        Entry { hit: .Program(0), title: "Música", detail: "" }
+        Entry { hit: .Do(.Mosaic), title: "Cambiar entre tira y mosaico", detail: "" }
+        Entry { hit: .Do(.Close), title: "Cerrar la ventana", detail: "" }
+    ]
+}
+
+test "a shortcut reads as the keys on the keyboard" {
+    let c = loom.Chord.parse("mod+shift+left", loom.MOD_ALT) ?? loom.Chord { mods: 0, key: 0 }
+    assert chord_keys(c, .Es) == ["Alt", "Mayús", "←"]
+    let d = loom.Chord.parse("ctrl+alt+k", loom.MOD_ALT) ?? loom.Chord { mods: 0, key: 0 }
+    assert chord_keys(d, .En) == ["Ctrl", "Alt", "K"]
+}
+
+test "without text it offers the open windows" {
+    let s = Search {}
+    s.look(some_entries())
+    assert s.found.len() == 2 && s.found[0].hit == .Window(1)
+}
+
+test "it finds by title, by detail and without accents" {
+    let s = Search { text: "wez" }
+    s.look(some_entries())
+    assert s.found[0].hit == .Window(2)
+    s.text = "documentacion"
+    s.look(some_entries())
+    assert s.found[0].hit == .Window(1)
+    s.text = "musica"
+    s.look(some_entries())
+    assert s.found[0].hit == .Program(0)
+    s.text = "zzzz"
+    s.look(some_entries())
+    assert s.found.is_empty()
+}
+
+test "the pick goes round and the text loses whole letters and words" {
+    let s = Search { text: "abre música" }
+    s.look(some_entries())
+    s.erase()
+    assert s.text == "abre músic"
+    s.erase_word()
+    assert s.text == "abre "
+    s.text = ""
+    s.look(some_entries())
+    s.step(-1)
+    assert s.pick == 1
+    s.step(1)
+    assert s.pick == 0
+}

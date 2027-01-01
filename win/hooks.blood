@@ -472,11 +472,14 @@ fn hold_due() needs { User, std.Unsafe } {
     keep(b)
 }
 
+/// Whether some rule needs the hook of the mouse now.
+fn wants_mouse(b: Block) -> bool needs { User } { b.natural != 0 || b.eaten != 0 || mod_held(b.mods, mods_down()) }
+
 /// Installs and removes hooks and the raw mouse so there is nothing that no rule needs.
 fn sync() needs { User, Kernel, Hook, HookEntry, std.Unsafe } {
     let b = block()
     let keys = b.remaps != 0 || b.drag != 0 || b.escape != 0
-    let mouse = b.natural != 0 || b.eaten != 0 || mod_held(b.mods, mods_down())
+    let mouse = wants_mouse(b)
     if keys && b.key_hook == 0 {
         cell<u32>(KEY_SEEN).write(Hook.ticks())
         cell<u32>(KEY_RAW).write(Hook.ticks())
@@ -553,7 +556,8 @@ fn raw_input(handle: u64, time: u32) needs { User, Kernel, Hook, HookEntry, std.
             b = block()
         }
     }
-    let stale = b.key_hook == 0 && b.remaps != 0 || b.mouse_hook == 0 && b.natural != 0
+    // Your key may have been let go where it is not heard: the hook of the mouse goes at its first move.
+    let stale = b.key_hook == 0 && b.remaps != 0 || (b.mouse_hook != 0) != wants_mouse(b)
     let raw = (b.raw_mouse != 0) != (b.mouse_hook != 0 || b.tap.stage != 0)
     keep(b)
     if bit != 0 || stale || raw { sync() }

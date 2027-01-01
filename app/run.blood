@@ -1064,6 +1064,18 @@ fn Running.title_changed(mut r: Running, now: u64) needs { Outside, std.Unsafe, 
     if tidy_title(win.title_of(id), name) != r.titled { r.draw_islands(now) }
 }
 
+/// Whether what had the keyboard has closed and nothing more, instead of giving way to the window that has it
+/// now. What `leads` to other windows says so by being closed with Esc and nothing else; the rest, by being
+/// gone, as long as the new one is not of the `same` program, which would be handing it over.
+fn only_closed(leads: bool, escaped: bool, there: bool, same: bool) -> bool { if leads { escaped } else { !there && !same } }
+
+test "closing a panel is told from choosing a window with it" {
+    // The Start menu, Alt Tab, a launcher: with Esc, or with Enter or a click.
+    assert only_closed(true, true, true, false) && !only_closed(true, false, false, false)
+    // A note: gone, still there beside the window of the taskbar that was clicked, or opening its own.
+    assert only_closed(false, false, false, false) && !only_closed(false, true, true, false) && !only_closed(false, false, false, true)
+}
+
 /// Whether a key or a button is down, or has been since the last time it was asked here.
 fn was_pressed(vk: i32) -> bool needs { win.User } { (win.User.key_state(vk).to_i32() & 0x8001) != 0 }
 
@@ -1077,9 +1089,7 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
         // EVENT_FOREGROUND. By the time we hear it, the focus may have moved on again.
         0x0003 => if win.User.foreground() == id {
             let (had, whose, led) = (r.front, r.front_of, r.leads)
-            // With Esc, and neither with Enter nor with a click after it.
             let (esc, enter, click) = (was_pressed(0x1B), was_pressed(0x0D), was_pressed(0x01))
-            let escaped = esc && !enter && !click
             r.front = id
             r.front_of = win.process_of(id)
             r.leads = takes_elsewhere(id)
@@ -1100,8 +1110,7 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
             }
             // In an empty workspace, a panel or a note that belongs to none has closed, and Windows goes on to the
             // next window there is, wherever it is. What takes you to others has only closed if it was with Esc.
-            let closed = if led { escaped } else { !win.is_there(had) && whose != r.front_of }
-            if had != 0 && had != id && closed && is_unasked(r.desk.scene, id) {
+            if had != 0 && had != id && only_closed(led, esc && !enter && !click, win.is_there(had), whose == r.front_of) && is_unasked(r.desk.scene, id) {
                 r.desk.focus_real(false)
                 return
             }

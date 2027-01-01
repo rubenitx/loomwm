@@ -1014,6 +1014,9 @@ test "a program in full screen reaches every edge, by what is seen or, untitled 
     assert takes_monitor(loom.Rect.of(2, -4, 1917, 1083), loom.Rect.of(-6, -4, 1933, 1092), screen, false, false, false)
 }
 
+/// Another look is needed by then, if none is due before.
+fn Desk.look_by(mut d: Desk, at: u64) { d.again = if d.again == 0 { at } else { std.num.min(d.again, at) } }
+
 /// Looks whether the windows are where they were put, and sets right what is not: some cannot be that
 /// small, some remember a place of their own when they start, some have taken the whole monitor, which
 /// is theirs until they let go, and some have just been maximised with their own button, which for us
@@ -1026,7 +1029,7 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
     for s in d.scene.seats.clone() {
         let .Some(k) = d.known.lookup(s.id) else { continue }
         if now < k.calm_at {
-            d.again = if d.again == 0 { k.calm_at } else { std.num.min(d.again, k.calm_at) }
+            d.look_by(k.calm_at)
             continue
         }
         if win.User.is_window_visible(s.id) == 0 {
@@ -1061,7 +1064,7 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
             // It has told the shell that it is over, and the taskbar would stay on top of ours.
             if k.bare { win.tell_fullscreen(s.id, true) }
             d.known.insert(s.id, Known { bare: !k.bare, ..k })
-            d.again = now + SECOND / 4
+            d.look_by(now + SECOND / 4)
             continue
         }
         if win.User.is_zoomed(s.id) != 0 && !whole && !(s.kind is .Floating) {
@@ -1077,7 +1080,7 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
         if !put.touches(d.bounds_of(s.monitor)) { continue }
         if real != put && !win.answers(s.id) {
             // Its program is busy and has not got to what we asked: where it is says nothing of where it wants to be.
-            d.again = now + SECOND / 2
+            d.look_by(now + SECOND / 5)
             continue
         }
         if !in_sight(d.world.monitors, real) {
@@ -1133,7 +1136,7 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
             // Put back, and gone again: it may be half way to something, like a program that goes to full
             // screen step by step.
             d.known.insert(s.id, Known { found: real, ..k })
-            d.again = now + SECOND * 12 / 100
+            d.look_by(now + SECOND * 12 / 100)
             continue
         }
         if how is .Stubborn { .. } && strays < 3 && real != k.found {

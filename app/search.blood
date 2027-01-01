@@ -77,12 +77,23 @@ pub fn Search.look(mut s: Search, entries: Vec<Entry>) {
 /// How clearly a text says what was typed: 3 when every word typed starts a word of it, 2 when they are
 /// inside, 1 when they are its initials ("vsc" for Visual Studio Code) and 0 when at most its letters are.
 fn clearness(text: str, typed: str) -> u8 {
-    let have = " ${std.text.ascii_lower_str(without_accents(text))}"
+    let have = std.text.ascii_lower_str(without_accents(text))
     let want = std.text.ascii_lower_str(typed)
+    // The same with a space before every word, whatever is between them: a path, a dash, a dot.
+    let words: str = " "
+    for c in have.chars() {
+        let u: u32 = c
+        if (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u >= 0x80 { words.push_char(c) } else { words.push(" ") }
+    }
     let level: u8 = 3
     let initials: str = ""
-    for w in have.split(" ") { if !w.is_empty() { initials.push(w[..1]) } }
-    for w in want.split(" ") { level = std.num.min(level, if have.contains(" $w") { 3 } else if have.contains(w) { 2 } else { 0 }) }
+    let start = true
+    for c in words.chars() {
+        let space = c == ' '
+        if start && !space { initials.push_char(c) }
+        start = space
+    }
+    for w in want.split(" ") { level = std.num.min(level, if words.contains(" $w") { 3 } else if have.contains(w) { 2 } else { 0 }) }
     if level == 0 && initials.contains(want) { 1 } else { level }
 }
 
@@ -91,15 +102,11 @@ fn without_accents(s: str) -> str {
     let out: str = ""
     for c in s.chars() {
         let u: u32 = c
-        let plain: str = match u {
-            0xE1 | 0xE0 | 0xE4 | 0xE2 | 0xC1 | 0xC0 => "a"
-            0xE9 | 0xE8 | 0xEB | 0xEA | 0xC9 | 0xC8 => "e"
-            0xED | 0xEC | 0xEF | 0xEE | 0xCD => "i"
-            0xF3 | 0xF2 | 0xF6 | 0xF4 | 0xD3 | 0xD2 => "o"
-            0xFA | 0xF9 | 0xFC | 0xFB | 0xDA => "u"
-            0xF1 | 0xD1 => "n"
-            0xE7 | 0xC7 => "c"
-            _ => ""
+        // The capitals are thirty-two before.
+        let small = if u >= 0xC0 && u <= 0xDE { u + 0x20 } else { u }
+        let plain: str = ""
+        for (first, last, letter) in [(0xE0u32, 0xE5u32, "a"), (0xE7, 0xE7, "c"), (0xE8, 0xEB, "e"), (0xEC, 0xEF, "i"), (0xF1, 0xF1, "n"), (0xF2, 0xF6, "o"), (0xF9, 0xFC, "u")] {
+            if small >= first && small <= last { plain = letter.clone() }
         }
         if plain.is_empty() { out.push_char(c) } else { out.push(plain) }
     }
@@ -294,6 +301,13 @@ test "what is clearly there leaves scattered letters out" {
     s.text = "loomwm"
     s.look(list)
     assert s.found[0].hit == .Window(2)
+    // Titles are in any writing there is.
+    list.push(Entry { hit: .Window(5), title: "Edge", detail: "🔔 (3) 日本語 – Ünïcode" })
+    for (typed, found) in [("unicode", 5u64), ("日本", 5), ("🔔", 5)] {
+        s.text = typed.clone()
+        s.look(list)
+        assert s.found[0].hit == .Window(found)
+    }
     // Nothing says it clearly: then the letters in order are enough.
     s.text = "wztm"
     s.look(list)

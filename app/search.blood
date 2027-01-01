@@ -328,3 +328,20 @@ test "the pick goes round and the text loses whole letters and words" {
     s.step(1)
     assert s.pick == 0
 }
+
+/// Up to `most` pieces of what titles are made of.
+fn scribble(mut t: std.Tape, most: u64) -> str {
+    let bits: [str; 18] = ["a", "B", "ñ", "Ü", "日本", "🔔", "⠋", " ", "-", " - ", "\u{200B}", "|", ".", "/", "\\", "7", "—", "👩‍👩‍👧"]
+    let out: str = ""
+    for _ in 0..t.pick(most + 1) { out.push(bits[t.pick(18)]) }
+    out
+}
+
+test "property: any title can be tidied and searched" (seed: u64, mut t: std.Tape) {
+    let (name, title, typed) = (scribble(mut t, 3), scribble(mut t, 12), scribble(mut t, 6))
+    let tidy = tidy_title(title, name)
+    assert tidy.len() <= title.len()
+    let s = Search { text: typed }
+    s.look([Entry { hit: .Window(1), title: name, detail: tidy }, Entry { hit: .Program(0), title: title, detail: "" }])
+    while !s.text.is_empty() { if s.text.len() % 2 == 0 { s.erase() } else { s.erase_word() } }
+}

@@ -1123,6 +1123,7 @@ fn Running.start_over_bars(mut r: Running, now: u64) needs { Outside, std.Unsafe
     r.bar_style = .Standard
     r.bar_before = .None
     r.dress_taskbar(style)
+    r.desk.tell_shell()
     let _ = r.desk.read_screens(r.kit)
     r.refresh(now)
 }

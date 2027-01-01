@@ -20,6 +20,8 @@ struct Known {
     full: bool = false
     /// It has taken the whole monitor by itself (a video, a game), and we leave it alone.
     alone: bool = false
+    /// Inside our full screen it is in one of its own, without a title bar.
+    bare: bool = false
     /// We have minimised it, because its workspace is out of sight.
     tucked: bool = false
     /// Times in a row it has been found somewhere else than where we put it, and when it last was.
@@ -255,10 +257,27 @@ pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
     if d.level.contains(id) && d.world.is_shelved(id) && win.is_on_top(id) { win.off_top(id) }
     let .Some(o) = d.consider(id) else { return false }
     d.watch_process(id)
-    if d.world.is_shelved(id) { return d.world.unshelve(o) }
-    // A new one has nothing painted yet that should stay whole, so it takes its size at once.
-    if d.known.lookup(id) is .Some(k) { d.known.insert(id, Known { at: .None, ..k }) }
-    d.world.open(o)
+    let monitor: loom.Rect = if loom.monitor_for(d.world.monitors, o.rect) is .Some(i) { d.world.monitors[i].bounds } else { loom.Rect {} }
+    let whole = is_whole(id, o.rect, monitor)
+    let .Some(k) = d.known.lookup(id) else { return false }
+    let taken = if d.world.is_shelved(id) { d.world.unshelve(o) } else {
+        // A new one has nothing painted yet that should stay whole, so it takes its size at once.
+        d.known.insert(id, Known { at: .None, ..k })
+        d.world.open(o)
+    }
+    if whole {
+        // Born in full screen, like a game, or back in it: some programs hide for a moment to change.
+        d.known.insert(id, Known { at: .Some(o.rect), alone: true, ..k })
+        let _ = d.world.filled(id, true)
+    }
+    taken
+}
+
+/// Whether a window, seen at `real`, has taken a whole monitor by itself.
+fn is_whole(id: u64, real: loom.Rect, monitor: loom.Rect) -> bool needs { win.Os } {
+    let outer = win.RectL {}
+    let _ = win.User.get_window_rect(id, mut outer)
+    takes_monitor(real, to_rect(outer), monitor, win.User.is_zoomed(id) != 0, win.is_captioned(id), win.is_on_top(id))
 }
 
 /// A window has gone, or is out of sight for a while: minimised, hidden or on another virtual desktop.
@@ -757,6 +776,11 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
     }
 }
 
+/// The shell has started again, and knows nothing of the windows that take their whole monitor.
+pub fn Desk.tell_shell(d: Desk) needs { win.Os, std.Unsafe } {
+    for s in d.scene.seats { if d.known.lookup(s.id) is .Some(k) && k.full { win.tell_fullscreen(s.id, true) } }
+}
+
 /// When the last of the windows that are painting themselves out of sight will have had its time.
 pub fn Desk.painted_by(d: Desk) -> Option<u64> {
     let last: u64 = 0
@@ -931,7 +955,7 @@ test "a program in full screen reaches every edge, by what is seen or, untitled 
 /// small, some remember a place of their own when they start, some have taken the whole monitor, which
 /// is theirs until they let go, and some have just been maximised with their own button, which for us
 /// is taking all the width. True when the model has changed.
-pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
+pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe } {
     // Those that have painted themselves can go.
     let changed = if d.painted_by() is .Some(by) { now >= by } else { false }
     d.rescue()
@@ -956,9 +980,7 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
             }
         }
         if !s.shown { continue }
-        let outer = win.RectL {}
-        let _ = win.User.get_window_rect(s.id, mut outer)
-        let whole = takes_monitor(real, to_rect(outer), d.bounds_of(s.monitor), win.User.is_zoomed(s.id) != 0, win.is_captioned(s.id), win.is_on_top(s.id))
+        let whole = is_whole(s.id, real, d.bounds_of(s.monitor))
         if k.alone != whole && (k.alone || !(s.kind is .Fullscreen)) {
             d.known.insert(s.id, Known { alone: whole, at: if whole { .Some(real) } else { .None }, calm_at: now + SECOND / 4, ..k })
             let _ = d.world.filled(s.id, whole)
@@ -966,6 +988,12 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
             continue
         }
         if k.alone && s.kind is .Fullscreen { continue }
+        if s.kind is .Fullscreen && k.bare == win.is_captioned(s.id) {
+            // It has told the shell that it is over, and the taskbar would stay on top of ours.
+            if k.bare { win.tell_fullscreen(s.id, true) }
+            d.known.insert(s.id, Known { bare: !k.bare, ..k })
+            continue
+        }
         if win.User.is_zoomed(s.id) != 0 && s.kind is .Tiled {
             let _ = win.User.show_window_async(s.id, 4)
             d.known.insert(s.id, Known { at: .None, calm_at: now + SECOND, ..k })
@@ -985,7 +1013,15 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
             if !(s.kind is .Floating) && real != put { changed = true }
             continue
         }
-        if s.kind is .Fullscreen { continue }
+        if s.kind is .Fullscreen {
+            // Windows moves it a few pixels when the taskbar starts again. Without its title bar it is in a full
+            // screen of its own.
+            if win.is_captioned(s.id) && straying(put, real, k.least, strays) is .Astray {
+                d.known.insert(s.id, Known { at: .None, strays: strays + 1, strayed: now, ..k })
+                changed = true
+            }
+            continue
+        }
         if s.kind is .Floating {
             // A floating window goes where it likes.
             if real != put {

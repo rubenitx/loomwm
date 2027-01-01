@@ -25,7 +25,13 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
-      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+      - name: Blood
+        shell: pwsh
+        run: |
+          $v = (Select-String 'toolchain: "(.+)"' workspace.blood).Matches[0].Groups[1].Value
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$v/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP/blood.ps1"
+          & "$env:RUNNER_TEMP/blood.ps1" -Version $v
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
       - name: build
         shell: pwsh
         run: ./tools/build.ps1 -Out dist

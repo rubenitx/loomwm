@@ -34,10 +34,11 @@ fn check_world(w: loom.World, live: Vec<u64>) {
 test "property: random use never loses a window or a monitor's space" (seed: u64, mut t: std.Tape) {
     let w = one()
     let live: Vec<u64> = []
+    let aside: Vec<u64> = []
     let next: u64 = 1
     let commands = loom.Command.every()
     for _ in 0..80 {
-        match t.pick(9) {
+        match t.pick(11) {
             0 => {
                 let opening = loom.Opening {
                     id: next
@@ -78,6 +79,23 @@ test "property: random use never loses a window or a monitor's space" (seed: u64
                 if !live.is_empty() {
                     let x = t.pick(6000).to_i64().to_i32() - 2500
                     let _ = w.resized(live[t.pick(live.len())], loom.Rect.of(x, 60, 100 + t.pick(2000).to_i64().to_i32(), 500))
+                }
+            }
+            6 => {
+                if !live.is_empty() {
+                    let at = t.pick(live.len())
+                    assert w.shelve(live[at])
+                    // In the pocket it has no place to come back to, so it is as good as closed.
+                    if w.is_shelved(live[at]) { aside.push(live[at]) }
+                    let _ = live.try_remove(at)
+                }
+            }
+            7 => {
+                if !aside.is_empty() {
+                    let at = t.pick(aside.len())
+                    assert w.unshelve(loom.Opening { id: aside[at], least_w: t.pick(900).to_i64().to_i32() })
+                    live.push(aside[at])
+                    let _ = aside.try_remove(at)
                 }
             }
             _ => { let _ = w.run(commands[t.pick(commands.len())]) }

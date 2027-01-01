@@ -55,6 +55,8 @@ pub fn World.shelve(mut w: World, id: u64) -> bool {
     let line = line_of(w, number)
     let from = current_number(w)
     let .Some(t) = take_window(mut w, id) else { return false }
+    // One that was out of the pocket does not go back into it by itself.
+    if w.pocket is .Some(p) { if p.id == id { w.pocket = .None } }
     w.shelf.push(Shelved { id, space: number, share: t.share, wide: t.wide, floating: t.floating, line: move line })
     learn(mut w, Least { id, w: 0, h: 0 })
     finish(mut w, from)

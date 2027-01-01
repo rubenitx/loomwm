@@ -113,10 +113,13 @@ foreach ($c in 'overview', 'search', 'settings') { Loom $c; Start-Sleep -Millise
 Check 'they fold again and the window has the keyboard' ((Front) -match '^W\d$' -and (Running) -eq 2) (Front)
 function Open { [E2E.W]::IsWindowVisible([E2E.W]::FindWindowW('loomwm', 'loomwm search')) }
 function Click($X, $Y) { [void][E2E.W]::SetCursorPos($X, $Y); Start-Sleep -Milliseconds 250; foreach ($f in 2, 4) { [E2E.W]::mouse_event($f, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 } }
-Loom clock; Start-Sleep -Milliseconds 600; $was = Open; Click ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 49) 47; Start-Sleep -Milliseconds 1200; Shot 'settings-from-clock'
+Loom clock; Start-Sleep -Milliseconds 600; $was = Open; Click ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 101) 486; Start-Sleep -Milliseconds 1200; Shot 'settings-from-clock'
 Check 'the button of the settings under the clock opens them' ($was -and (Open) -and (Front) -eq 'loomwm search') "$was $(Open) $(Front)"; Loom settings
 Loom search; [System.Windows.Forms.SendKeys]::SendWait('loomwm settings'); Start-Sleep -Milliseconds 600; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 1200; Shot 'settings-from-search'
 Check 'and so does looking for them' ((Open) -and (Front) -eq 'loomwm search') "$(Open) $(Front)"; if (Open) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }; Start-Sleep -Milliseconds 900
+function Tall { (Rect ([E2E.W]::FindWindowW('loomwm', 'loomwm'))).Height -gt 300 }
+$was = Front; [E2E.W]::keybd_event(0x12, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 1300; $shown = Tall; Shot 'reminder'; [E2E.W]::keybd_event(0x12, 0, 2, [IntPtr]::Zero); Start-Sleep -Milliseconds 1300
+Check 'holding Alt shows its shortcuts, and letting go leaves all as it was' ($shown -and -not (Tall) -and (Front) -eq $was) "$shown $(Tall) $was / $(Front)"
 
 'anything in any order'
 $all = & "$Bin\loomc.exe" list | ForEach-Object { ($_ -split ' ')[0] } | Where-Object { $_ -notin 'quit', 'close', 'pause', 'reload', 'welcome' }

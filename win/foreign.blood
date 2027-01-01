@@ -102,6 +102,13 @@ pub fn is_app_window(hwnd: u64) -> bool needs { User, Dwm } {
     !title_of(hwnd).is_empty()
 }
 
+/// Whether it stops painting when no screen shows it: browsers, and programs made with one.
+pub fn sleeps_unseen(hwnd: u64) -> bool needs { User } {
+    let class = class_of(hwnd)
+    class == CHROMIUM || class == "MozillaWindowClass" || User.find_child(hwnd, 0, wide(CHROMIUM), 0) != 0
+}
+const CHROMIUM: str = "Chrome_WidgetWin_1"
+
 pub fn is_resizable(hwnd: u64) -> bool needs { User } {
     (User.get_window_long(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0
 }

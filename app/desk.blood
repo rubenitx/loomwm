@@ -26,6 +26,8 @@ struct Known {
     strays: u32 = 0
     /// It is still undoing a maximise: nothing to conclude from it until then.
     calm_at: u64 = 0
+    /// It is out of sight but for a line of it, until then, to paint itself.
+    paints: u64 = 0
 }
 
 /// A dialog, a menu or anything else that hangs from a window we look after, and goes where it goes.
@@ -687,7 +689,16 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
             }
             continue
         }
+        let scale: f32 = k.scale
+        for m in d.world.monitors { if m.id == s.monitor { scale = m.scale.to_f32() } }
         let target = wanted ?? parked(s.rect, bounds, d.world.monitors)
+        let paints: u64 = if wanted.is_some() || win.now_ns() >= k.paints { 0 } else { k.paints }
+        if wanted.is_none() && k.at is .Some(was) {
+            // Its monitor has changed while it was away. What hangs from it would come along, so then it stays.
+            let other = scale != k.scale || was.w != target.w || was.h != target.h
+            if other && !in_sight(d.world.monitors, was) && followers.find_index(|f| f.owner == s.id).is_none() && win.sleeps_unseen(s.id) { paints = win.now_ns() + PAINTING }
+            if paints != 0 { target = a_line_of(target, bounds, d.world.monitors) ?? target }
+        }
         if !last && k.at is .Some(now) {
             if wanted.is_some() {
                 target = loom.Rect { w: std.num.max(target.w, now.w), h: std.num.max(target.h, now.h), ..target }
@@ -700,8 +711,6 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
         if k.at == .Some(target) { continue }
         let full = s.kind is .Fullscreen && wanted.is_some()
         if full != k.full { win.tell_fullscreen(s.id, full) }
-        let scale: f32 = k.scale
-        for m in d.world.monitors { if m.id == s.monitor { scale = m.scale.to_f32() } }
         let trim = rescaled(k.trim, k.scale, scale)
         seat(s.id, target, trim)
         if k.at is .Some(was) {
@@ -711,8 +720,54 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
                 nudge(f.id, to.x - f.rect.x, to.y - f.rect.y)
             }
         }
-        d.known.insert(s.id, Known { at: .Some(target), full, trim, scale, ..k })
+        d.known.insert(s.id, Known { at: .Some(target), full, trim, scale, paints, ..k })
     }
+}
+
+/// When the last of the windows that are painting themselves out of sight will have had its time.
+pub fn Desk.painted_by(d: Desk) -> Option<u64> {
+    let last: u64 = 0
+    for s in d.scene.seats { if d.known.lookup(s.id) is .Some(k) { last = std.num.max(last, k.paints) } }
+    if last == 0 { .None } else { .Some(last) }
+}
+
+/// Browsers do not paint where no screen reaches, and throw away what they had when the scale of their
+/// monitor changes: from afar they would be black. With a line of it on the screen for this long, one
+/// paints itself whole. The others paint out of sight, and with a line in it they would paint the line.
+const PAINTING: u64 = 3 * SECOND
+
+/// Out of sight but for two rows or columns of pixels at an edge of its own monitor, and of no other.
+/// Above first: that edge is never covered, because the islands are there.
+fn a_line_of(r: loom.Rect, own: loom.Rect, monitors: Vec<loom.Monitor>) -> Option<loom.Rect> {
+    let spots: [loom.Rect; 4] = [
+        loom.Rect { x: own.x, y: own.y - r.h + 2, ..r }
+        loom.Rect { x: own.right() - 2, y: own.y, ..r }
+        loom.Rect { x: own.x - r.w + 2, y: own.y, ..r }
+        loom.Rect { x: own.x, y: own.bottom() - 2, ..r }
+    ]
+    for s in spots {
+        let alone = true
+        for m in monitors { if m.bounds != own && m.bounds.touches(s) { alone = false } }
+        if alone { return .Some(s) }
+    }
+    .None
+}
+
+test "a window that has to paint itself out of sight shows a line on its own monitor only" {
+    let screen = loom.Rect.of(0, 0, 1920, 1080)
+    let alone: Vec<loom.Monitor> = [loom.Monitor { id: 1, name: "A", bounds: screen, work: screen, primary: true }]
+    let away = loom.Rect.of(0, 1240, 940, 980)
+    assert a_line_of(away, screen, alone) == .Some(loom.Rect.of(0, -978, 940, 980))
+    // With a monitor above and one at the right, its left edge.
+    let more = alone.clone()
+    more.push(loom.Monitor { id: 2, name: "B", bounds: loom.Rect.of(0, -1440, 2560, 1440), work: screen })
+    more.push(loom.Monitor { id: 3, name: "C", bounds: loom.Rect.of(1920, 0, 1920, 1080), work: screen })
+    let at = a_line_of(away, screen, more) ?? loom.Rect {}
+    assert at == loom.Rect.of(-938, 0, 940, 980) && at.touches(screen)
+    // Surrounded, there is no such place.
+    more.push(loom.Monitor { id: 4, name: "D", bounds: loom.Rect.of(-1920, 0, 1920, 1080), work: screen })
+    more.push(loom.Monitor { id: 5, name: "E", bounds: loom.Rect.of(0, 1080, 1920, 1080), work: screen })
+    assert a_line_of(away, screen, more).is_none()
 }
 
 fn in_sight(monitors: Vec<loom.Monitor>, r: loom.Rect) -> bool {
@@ -796,7 +851,8 @@ test "covering a monitor is reaching all its edges" {
 /// is theirs until they let go, and some have just been maximised with their own button, which for us
 /// is taking all the width. True when the model has changed.
 pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
-    let changed = false
+    // Those that have painted themselves can go.
+    let changed = if d.painted_by() is .Some(by) { now >= by } else { false }
     d.rescue()
     for s in d.scene.seats.clone() {
         let .Some(k) = d.known.lookup(s.id) else { continue }

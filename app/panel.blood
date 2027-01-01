@@ -82,6 +82,8 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             .LookOver => {
                 if r.desk.stop_watching(now) is .Some(until) { r.soon(until, .LookOver) }
                 if !r.dragging && !r.desk.far && r.desk.look_over(now) { r.refresh(now) }
+                // Seen from afar nothing is put away until the camera is back.
+                if r.desk.painted_by() is .Some(by) { r.soon(if by > now { by } else { now + SECOND }, .LookOver) }
             }
             .Remember => r.keep_desk()
             .Unstrike => {

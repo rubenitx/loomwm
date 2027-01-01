@@ -44,6 +44,8 @@ struct Running {
     menu_at: u64 = 0
     /// Who does what takes long, the pictures it has been asked for and how many have not come yet.
     helper: Helper
+    /// The one that writes.
+    scribe: Helper
     asked: Vec<u64> = []
     coming: u64 = 0
     /// The welcome has been open: what was left alone is taken in when it closes.
@@ -122,7 +124,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
         desk: Desk.new(move settings, loom.Lang.from_locale(win.locale_name())), aura: Aura.open(kit), kit: move kit, control, log
         lang: loom.Lang.from_locale(win.locale_name()), typing: win.create(.Panel, "loomwm search", 0, 0, 1, 1)
         shell_message: win.User.register_message(win.wide("SHELLHOOK")), taskbar_message: win.User.register_message(win.wide("TaskbarCreated"))
-        guard: Guard.start(), memory: desk_file(), helper: Helper.start(control)
+        guard: Guard.start(), memory: desk_file(), helper: Helper.start(control), scribe: Helper.start(control)
     }
     r.kit.pace = r.desk.settings.look.motion.to_f32()
     let _ = win.User.register_shell_hook(control)
@@ -283,6 +285,8 @@ fn Running.learn(mut r: Running, move a: Answer, now: u64) needs { Outside, std.
         .Saved(done) => {
             r.store.arrived()
             if !done { r.tell_unsaved(now) }
+            // Somebody may have written it while nobody was looking.
+            r.soon(now + SECOND / 10, .Reread)
             return
         }
         .Picture { key, px } => {
@@ -1245,8 +1249,9 @@ fn Running.finish(mut r: Running) needs { win.Os, std.sys.Fs, std.Unsafe, glass.
     r.desk.heed(.None)
     let _ = win.User.deregister_shell_hook(r.control)
     for s in mut r.strands { s.farewell(mut r.kit, win.now_ns()) }
-    r.helper.stop()
-    // Here and now, because the helper may have left without getting to them.
+    r.helper.leave()
+    r.scribe.stop()
+    // Here and now, because it may have left without getting to them.
     if r.store.is_pending() { let _ = r.store.write() }
     r.keep_last_desk()
     r.desk.give_back()

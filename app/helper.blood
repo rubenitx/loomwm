@@ -1,6 +1,7 @@
 /// What can take long: what the shell of Windows is asked for (icons, the Start menu, the desktop
-/// picture), our own pictures, which come packed, and the disk. It is done on a thread of its own, so
-/// that the islands never wait for it.
+/// picture), our own pictures, which come packed, and the disk. It is done on threads of their own, one for
+/// what is read and another for what is written, so that the islands never wait for it, nor does what you have
+/// changed wait for the icon of a program on a network that is not there.
 namespace app
 
 /// `key` is the number its picture is kept under.
@@ -58,6 +59,9 @@ pub fn Helper.stop(h: Helper) needs { win.User, win.Kernel, win.Hook } {
     let _ = win.Hook.wait(h.thread, 2000)
     let _ = win.Kernel.close(h.thread)
 }
+
+/// The same without waiting: nothing it may be at is missed.
+pub fn Helper.leave(h: Helper) needs { win.User } { let _ = win.User.post_thread_message(h.tid, win.WM_QUIT, 0, 0) }
 
 pub fn Helper.ask(h: Helper, move a: Ask) needs { win.User } { let _ = h.takes(move a) }
 
@@ -118,13 +122,26 @@ fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Kernel, win.Shell, win.
 }
 
 /// An antivirus or a backup may have the file open for an instant, and then Windows does not let it be
-/// replaced. For half a second it is tried again: nobody waits for this thread.
+/// replaced. For half a second it is tried again, unless somebody writes it meanwhile: theirs is newer.
 fn insist(path: str, text: str) -> bool needs { std.sys.Fs, win.Kernel } {
+    let was: Option<str> = try std.sys.Fs.read_text(path)
     for _ in 0..10u64 {
         if put_down(path, text) { return true }
         win.Kernel.sleep(50)
+        let now: Option<str> = try std.sys.Fs.read_text(path)
+        if is_rewritten(was, now) { return false }
+        if now.is_some() { was = move now }
     }
     put_down(path, text)
+}
+
+/// Whether somebody has written a file between two looks. One that could not be read says nothing: who has it
+/// open may not let it be read either.
+fn is_rewritten(was: Option<str>, now: Option<str>) -> bool { was is .Some(a) && now is .Some(b) && a != b }
+
+test "a file that could not be read for a moment has not been written by anybody" {
+    assert !is_rewritten(.None, .Some("a")) && !is_rewritten(.Some("a"), .None) && !is_rewritten(.None, .None) && !is_rewritten(.Some("a"), .Some("a"))
+    assert is_rewritten(.Some("a"), .Some("b"))
 }
 
 fn put_down(path: str, text: str) -> bool needs { std.sys.Fs } {

@@ -299,7 +299,7 @@ fn Running.rewrite(mut r: Running, move text: Option<str>, now: u64) needs { Out
 fn Running.save_settings(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     // One that cannot be read is put aside first, once: that is done here.
     if !r.store.shut {
-        if r.helper.takes(r.store.order()) { return }
+        if r.scribe.takes(r.store.order()) { return }
         r.store.arrived()
     }
     if !r.store.write() { r.tell_unsaved(now) }

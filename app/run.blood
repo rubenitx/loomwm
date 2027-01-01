@@ -952,7 +952,7 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
         // EVENT_MINIMIZE_END, EVENT_UNCLOAKED
         0x0017 | 0x8018 => r.came(id, now)
         // EVENT_MOVED
-        0x800B => if r.desk.manages(id) { r.soon(now + SECOND * 15 / 100, .LookOver) }
+        0x800B => if r.desk.manages(id) { r.soon(now + SECOND * 4 / 100, .LookOver) }
         // EVENT_DRAG_START
         0x000A => {
             r.dragging = true

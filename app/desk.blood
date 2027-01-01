@@ -848,6 +848,26 @@ test "covering a monitor is reaching all its edges" {
     assert !covers(loom.Rect.of(1932, 56, 1576, 784), screen) && !covers(loom.Rect.of(1920, 44, 1600, 856), screen)
 }
 
+/// Whether a program has taken the whole monitor by itself: what is seen of it (`r`) reaches every edge,
+/// unless it is only maximised with its title bar. Some leave borders nobody sees around what is seen, so
+/// for a window without a title bar, or raised over everything, the window itself (`outer`) counts too.
+fn takes_monitor(r: loom.Rect, outer: loom.Rect, screen: loom.Rect, zoomed: bool, captioned: bool, on_top: bool) -> bool {
+    if (on_top || !captioned) && !zoomed && covers(outer, screen) { return true }
+    covers(r, screen) && !(zoomed && captioned)
+}
+
+test "a program in full screen reaches every edge, by what is seen or, untitled or on top, by what it is" {
+    let screen = loom.Rect.of(0, 0, 1920, 1080)
+    let seen = loom.Rect.of(7, 0, 1906, 1073)
+    assert takes_monitor(screen, screen, screen, true, false, false) && takes_monitor(screen, screen, screen, false, true, false)
+    // Maximised with its title bar: that is maximising, whatever it covers.
+    assert !takes_monitor(screen, screen, screen, true, true, false) && !takes_monitor(loom.Rect.of(0, 44, 1920, 988), loom.Rect.of(-8, 36, 1936, 1004), screen, true, false, false)
+    // Java keeps its title bar: the window is the monitor, on top of everything, and what is seen of it is not.
+    assert takes_monitor(seen, screen, screen, false, true, true) && !takes_monitor(seen, screen, screen, false, true, false)
+    // LibreOffice takes its title bar away and what is seen stops two pixels short.
+    assert takes_monitor(loom.Rect.of(2, -4, 1917, 1083), loom.Rect.of(-6, -4, 1933, 1092), screen, false, false, false)
+}
+
 /// Looks whether the windows are where they were put, and sets right what is not: some cannot be that
 /// small, some remember a place of their own when they start, some have taken the whole monitor, which
 /// is theirs until they let go, and some have just been maximised with their own button, which for us
@@ -873,7 +893,9 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
             }
         }
         if !s.shown { continue }
-        let whole = win.User.is_zoomed(s.id) == 0 && covers(real, d.bounds_of(s.monitor))
+        let outer = win.RectL {}
+        let _ = win.User.get_window_rect(s.id, mut outer)
+        let whole = takes_monitor(real, to_rect(outer), d.bounds_of(s.monitor), win.User.is_zoomed(s.id) != 0, win.is_captioned(s.id), win.is_on_top(s.id))
         if k.alone != whole && (k.alone || !(s.kind is .Fullscreen)) {
             d.known.insert(s.id, Known { alone: whole, at: if whole { .Some(real) } else { .None }, calm_at: now + SECOND / 4, ..k })
             let _ = d.world.filled(s.id, whole)

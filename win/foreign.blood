@@ -125,6 +125,9 @@ pub fn sleeps_unseen(hwnd: u64) -> bool needs { User } {
 }
 const CHROMIUM: str = "Chrome_WidgetWin_1"
 
+/// Whether it has a title bar now: a program in full screen takes its own away.
+pub fn is_captioned(hwnd: u64) -> bool needs { User } { (User.get_window_long(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION }
+
 pub fn is_resizable(hwnd: u64) -> bool needs { User } {
     (User.get_window_long(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0
 }

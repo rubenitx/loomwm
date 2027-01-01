@@ -1,0 +1,14 @@
+namespace loom
+
+/// Inserts `x` at `at`, or at the end when `at` is past it.
+pub fn place<T>(mut v: Vec<T>, at: u64, move x: T) {
+    let i = std.num.min(at, v.len())
+    if (try v.insert(i, move x)).is_err() { return }
+}
+
+test "place clamps to the end" {
+    let v: Vec<u64> = [1, 2]
+    place(mut v, 9, 3)
+    place(mut v, 0, 0)
+    assert v == [0, 1, 2, 3]
+}

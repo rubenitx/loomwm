@@ -605,7 +605,9 @@ fn Desk.dropping_at(d: Desk, id: u64, x: i32, y: i32) -> Dropping {
         let bounds = d.bounds_of(monitor)
         if !bounds.contains(x, y) { continue }
         for card in p.cards {
-            if !card.rect.contains(x, y) { continue }
+            // A strip goes on at both sides of its card, and takes a window there too.
+            let row = if card.fresh { card.rect } else { loom.Rect { x: bounds.x, w: bounds.w, ..card.rect } }
+            if !row.contains(x, y) { continue }
             if card.fresh { return .Into(card.number) }
             if !(seat.kind is .Tiled) { return if card.number == seat.space { .Nowhere } else { .Into(card.number) } }
             let (rx, ry) = p.seen_from_near(x, y, card.rect, bounds)
@@ -613,6 +615,24 @@ fn Desk.dropping_at(d: Desk, id: u64, x: i32, y: i32) -> Dropping {
         }
     }
     .Nowhere
+}
+
+test "a window is let go anywhere along a strip, also where it goes on beyond its card" {
+    let (settings, _) = loom.Settings.load("")
+    let d = Desk.new(move settings, .En)
+    d.world.set_monitors([loom.Monitor { id: 7, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }])
+    for id in 1..=3u64 { assert d.world.open(loom.Opening { id, rect: loom.Rect.of(0, 0, 800, 600) }) }
+    assert d.world.run(.FocusFirst) == .Changed
+    d.scene = d.world.scene()
+    d.plans = [(7u64, overview(d.world, d.scene, 7))]
+    let (card, new) = (d.plans[0].1.cards[0].rect, d.plans[0].1.cards[1].rect)
+    let last = d.plans[0].1.spots[2].drawn(d.plans[0].1.zoom)
+    assert last.x > card.right() - 2
+    assert d.dropping_at(1, last.right() - 4, card.center_y()) == .On(.Beside { space: 1, column: 3 })
+    assert d.dropping_at(3, 4, card.center_y()) == .On(.Beside { space: 1, column: 0 })
+    // The new one is its card and no more, and between two cards there is nothing.
+    assert d.dropping_at(1, new.center_x(), new.center_y()) == .Into(2) && d.dropping_at(1, 4, new.center_y()) == .Nowhere
+    assert d.dropping_at(1, card.center_x(), (card.bottom() + new.y) / 2) == .Nowhere
 }
 
 /// The button came up. True when a window was being carried, and then it has been put down.

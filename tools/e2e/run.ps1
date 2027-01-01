@@ -118,6 +118,9 @@ Loom clock; Start-Sleep -Milliseconds 600; $was = Open; Click ([System.Windows.F
 Check 'the button of the settings under the clock opens them' ($was -and (Open) -and (Front) -eq 'loomwm search') "$was $(Open) $(Front)"; Loom settings
 Loom search; [System.Windows.Forms.SendKeys]::SendWait('loomwm settings'); Start-Sleep -Milliseconds 600; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 1200; Shot 'settings-from-search'
 Check 'and so does looking for them' ((Open) -and (Front) -eq 'loomwm search') "$(Open) $(Front)"; if (Open) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }; Start-Sleep -Milliseconds 900
+$w = @(State | Where-Object Title -match '^W\d$' | Sort-Object X | ForEach-Object Title)
+$went = foreach ($to in $w[0], $w[-1], $w[0], $w[-1], $w[0], $w[-1]) { Loom search; [System.Windows.Forms.SendKeys]::SendWait($to); Start-Sleep -Milliseconds 400; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 900; "$to=$(Front)" }
+Check 'Enter in the search goes to the window, also when it is out of view' (-not ($went | Where-Object { $_ -notmatch '^(.+)=\1$' })) ($went -join ' ')
 function Tall { (Rect ([E2E.W]::FindWindowW('loomwm', 'loomwm'))).Height -gt 300 }
 $was = Front; [E2E.W]::keybd_event(0x12, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 1300; $shown = Tall; Shot 'reminder'; [E2E.W]::keybd_event(0x12, 0, 2, [IntPtr]::Zero); Start-Sleep -Milliseconds 1300
 Check 'holding Alt shows its shortcuts, and letting go leaves all as it was' ($shown -and -not (Tall) -and (Front) -eq $was) "$shown $(Tall) $was / $(Front)"

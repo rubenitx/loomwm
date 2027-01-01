@@ -102,6 +102,8 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
                 // Seen from afar nothing is put away until the camera is back.
                 if !r.paused && r.desk.painted_by() is .Some(by) { r.soon(if by > now { by } else { now + SECOND }, .LookOver) }
                 if r.desk.again > now { r.soon(r.desk.again, .LookOver) }
+                // Windows may leave the keyboard with nobody when who had it goes in the middle of something.
+                if !r.paused && !r.is_open() && !r.desk.far && win.User.foreground() == 0 { r.desk.focus_real(true) }
             }
             .Edge => r.aura.insist()
             .Heed => {
@@ -222,7 +224,6 @@ fn Running.end_panel(mut r: Running, back: bool, now: u64) needs { Outside, std.
     r.forget(.Beat)
     r.draw_islands(now)
     r.soon(now + r.kit.span(0.4), .Cover)
-    win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }
 
@@ -249,8 +250,8 @@ fn Running.overtaken(mut r: Running, now: u64) needs { Outside, std.Unsafe, glas
 fn Running.take_keyboard(mut r: Running) needs { win.Os } {
     r.cover_strands()
     win.show(r.typing)
-    let _ = win.User.send_input(1, [win.Input { kind: 0 }], 40)
-    let _ = win.User.set_foreground(r.typing)
+    r.hands.front(true)
+    win.hand_keyboard(r.typing)
 }
 
 /// Brings it up to date after something changed somewhere else.
@@ -513,7 +514,6 @@ fn Running.end_status(mut r: Running, back: bool, now: u64) needs { Outside, std
     r.forget(.Pulse)
     r.draw_islands(now)
     r.soon(now + r.kit.span(0.4), .Cover)
-    win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }
 

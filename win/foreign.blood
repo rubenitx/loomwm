@@ -168,6 +168,15 @@ pub fn can_move(hwnd: u64) -> bool needs { User } {
     User.set_window_pos(hwnd, 0, 0, 0, 0, 0, nothing) != 0
 }
 
+/// Gives a window the keyboard. Windows only lets the program that got the last input do it, so one that
+/// moves nothing goes first. A key for somebody else may come in between, and then it is asked again.
+pub fn hand_keyboard(hwnd: u64) needs { User } {
+    for _ in 0..4u64 {
+        let _ = User.send_input(1, [Input { kind: 0 }], 40)
+        if User.set_foreground(hwnd) != 0 { return }
+    }
+}
+
 /// The window a dialog, a menu or a tooltip hangs from, at the top of the chain; itself when it is
 /// nobody's. (`GA_ROOTOWNER` stops at owned windows that are not pop-ups.)
 pub fn root_owner(hwnd: u64) -> u64 needs { User } {

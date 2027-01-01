@@ -197,6 +197,7 @@ fn Running.rest(mut r: Running) needs { win.Os, std.Unsafe } {
 
 /// What is due between messages.
 fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.step_aside()
     r.hands.front(r.is_open() || r.desk.far)
     r.drag_beat(now)
     r.show_landing(now)
@@ -416,15 +417,25 @@ fn Running.turn_camera(mut r: Running, far: bool) -> bool needs { win.Os, std.Un
     r.desk.far = far
     r.reminding = .None
     r.desk.hover = .None
+    if !far { return true }
     for (monitor, h) in r.lenses {
-        if far { win.show(h) } else { win.hide(h) }
-        if far && r.desk.world.focused_monitor() == .Some(monitor) {
-            let _ = win.User.send_input(1, [win.Input { kind: 0 }], 40)
-            let _ = win.User.set_foreground(h)
+        win.show(h)
+        if r.desk.world.focused_monitor() == .Some(monitor) {
+            r.hands.front(true)
+            win.hand_keyboard(h)
         }
     }
-    if far { for s in r.strands { s.raise() } }
+    for s in r.strands { s.raise() }
     true
+}
+
+/// Our windows that take the keyboard hide when nothing of ours needs them, and only once it has gone where
+/// it should. The other way round Windows hands it to any other window, and then it may not let us take it
+/// from there.
+fn Running.step_aside(r: Running) needs { win.User } {
+    if !r.is_open() && win.User.is_window_visible(r.typing) != 0 { win.hide(r.typing) }
+    if r.desk.far { return }
+    for (_, h) in r.lenses { if win.User.is_window_visible(h) != 0 { win.hide(h) } }
 }
 
 /// Lets go of the window the mouse is carrying in the overview, which stays where it was.
@@ -748,7 +759,7 @@ fn Running.tapped(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe,
     match t {
         .Window(id) => if r.paused {
             r.fold(now)
-            let _ = win.User.set_foreground(id)
+            win.hand_keyboard(id)
         } else {
             let _ = r.desk.world.focused_by_os(id)
             // The overview or whatever else is open gets out of the way of the window asked for.
@@ -789,7 +800,6 @@ fn Running.end_search(mut r: Running, back: bool, now: u64) needs { Outside, std
     r.search = .None
     r.draw_islands(now)
     r.soon(now + r.kit.span(0.4), .Cover)
-    win.hide(r.typing)
     if back { r.desk.focus_real(true) }
 }
 

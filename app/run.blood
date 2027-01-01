@@ -147,6 +147,8 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     } else if !problems.is_empty() {
         r.tell("settings.toml · ${problems[0].path} ${problems[0].message}", win.now_ns())
     }
+    // With the machine busy at something else, what you press is still answered at once. 2: the highest.
+    let _ = win.Hook.set_priority(win.Hook.this_thread(), 2)
     let m = win.Msg {}
     while !r.leaving {
         r.rest()

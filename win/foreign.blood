@@ -67,10 +67,26 @@ pub fn frame_of(hwnd: u64) -> RectL needs { User, Dwm } {
 pub fn trim_of(hwnd: u64) -> Trim needs { User, Dwm } {
     let outer = RectL {}
     if User.get_window_rect(hwnd, mut outer) == 0 { return Trim {} }
-    let seen = frame_of(hwnd)
+    borders(outer, frame_of(hwnd), User.is_zoomed(hwnd) != 0)
+}
+
+/// What a window of `outer` has around what is `seen` of it.
+fn borders(outer: RectL, seen: RectL, zoomed: bool) -> Trim {
     let t = Trim { left: seen.left - outer.left, top: seen.top - outer.top, right: outer.right - seen.right, bottom: outer.bottom - seen.bottom }
     // A window in the middle of an animation answers nonsense; no real border is this wide.
-    if t.left < 0 || t.top < 0 || t.right < 0 || t.bottom < 0 || t.left > 40 || t.right > 40 || t.bottom > 40 { Trim {} } else { t }
+    if t.left < 0 || t.top < 0 || t.right < 0 || t.bottom < 0 || t.left > 40 || t.right > 40 || t.bottom > 40 { return Trim {} }
+    if !zoomed { return t }
+    // Maximised, its edges are out of the monitor, the top one too, and the line around it with them.
+    let inner: fn(i32) -> i32 = { n => std.num.max(n - 1, 0) }
+    Trim { left: inner(t.left), top: 0, right: inner(t.right), bottom: inner(t.bottom) }
+}
+
+test "a maximised window is measured by the borders it has as a normal one" {
+    let on_screen = RectL { left: 0, top: 0, right: 1920, bottom: 1080 }
+    assert borders(RectL { left: -8, top: -8, right: 1928, bottom: 1088 }, on_screen, true) == Trim { left: 7, top: 0, right: 7, bottom: 7 }
+    // One without borders has none either way.
+    assert borders(on_screen, on_screen, true) == Trim {} && borders(on_screen, on_screen, false) == Trim {}
+    assert borders(RectL { left: 93, top: 100, right: 707, bottom: 507 }, RectL { left: 100, top: 100, right: 700, bottom: 500 }, false) == Trim { left: 7, top: 0, right: 7, bottom: 7 }
 }
 
 /// Hidden by the system (another virtual desktop, a suspended Store app) though it says visible.

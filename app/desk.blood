@@ -880,7 +880,7 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
             changed = true
             continue
         }
-        if s.kind is .Fullscreen { continue }
+        if k.alone && s.kind is .Fullscreen { continue }
         if win.User.is_zoomed(s.id) != 0 && s.kind is .Tiled {
             let _ = win.User.show_window_async(s.id, 4)
             d.known.insert(s.id, Known { at: .None, calm_at: now + SECOND, ..k })
@@ -900,6 +900,7 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
             if !(s.kind is .Floating) && real != put { changed = true }
             continue
         }
+        if s.kind is .Fullscreen { continue }
         if s.kind is .Floating {
             // A floating window goes where it likes.
             if real != put {

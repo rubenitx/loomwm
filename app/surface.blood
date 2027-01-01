@@ -1,0 +1,649 @@
+/// A window of ours showing a view. Each new view is compared with what is on screen: what is
+/// still there glides to its new place, what is new comes in and what is gone leaves, all inside
+/// the compositor.
+namespace app
+
+@derive(Copy)
+struct Shown {
+    key: u64
+    parent: u64
+    /// The sibling it was put above.
+    above: u64
+    layer: win.Layer
+    /// Where its children live: itself, or an inner layer when it clips.
+    body: win.Layer
+    shade: win.Layer = win.Layer {}
+    glow: win.Layer = win.Layer {}
+    fill: win.Layer = win.Layer {}
+    rim: win.Layer = win.Layer {}
+    clip: win.Clip = win.Clip {}
+    /// The colour brushes that can change while shown.
+    paint: u64 = 0
+    ink: u64 = 0
+    place: glass.Track
+    size: glass.Track
+    fade: glass.Track
+    grow: glass.Track
+    look: glass.Look = glass.Look {}
+    ink_color: u32 = 0
+    /// What a leaf draws, to know when to draw it again.
+    drawn: u64 = 0
+    enter: glass.Entry = .Cut
+    radius: f32 = 0.0
+}
+
+/// Work to do once a movement is over.
+enum After {
+    /// Let go of something that has left.
+    Free(Shown)
+    FreeLayer { layer: win.Layer, from: win.Layer }
+    /// Trade the scaled corners of a morph for the exact ones.
+    Settle { key: u64 }
+}
+
+pub struct Surface<M> {
+    pub hwnd: u64
+    pub scale: f32
+    priv root: win.Layer
+    priv target: u64
+    priv shown: Vec<Shown>
+    priv at: Map<u64, u64>
+    priv after: Vec<(u64, After)>
+    pub view: glass.View<M>
+    priv hover: u64 = 0
+    priv down: u64 = 0
+}
+
+const FADE_IN: motion.Spring = motion.Spring { duration: 0.28, bounce: 0.0 }
+const FADE_OUT: motion.Spring = motion.Spring { duration: 0.18, bounce: 0.0 }
+const HOVER_IN: f32 = 0.11
+const HOVER_OUT: f32 = 0.24
+const PRESS: motion.Spring = motion.Spring { duration: 0.22, bounce: 0.25 }
+
+pub fn Surface.open<M>(k: Kit, hwnd: u64, scale: f32) -> Surface<M> needs { win.Os, std.Unsafe } {
+    let root = k.c.layer()
+    Surface {
+        hwnd, scale, root, target: k.attach(hwnd, root)
+        shown: [], at: Map.new(), after: [], view: glass.View.new()
+    }
+}
+
+/// A view that lives inside another layer instead of in a window of its own.
+pub fn Surface.within<M>(k: Kit, host: win.Layer, scale: f32) -> Surface<M> needs { win.Os, std.Unsafe } {
+    let root = k.c.layer()
+    host.add_top(root)
+    Surface { hwnd: 0, scale, root, target: 0, shown: [], at: Map.new(), after: [], view: glass.View.new() }
+}
+
+pub fn Surface.close<M>(mut s: Surface<M>, k: Kit) needs { win.Os, std.Unsafe } {
+    for n in s.shown { free(n) }
+    for (_, a) in s.after { finish_now(a) }
+    s.shown.clear()
+    s.after.clear()
+    s.at = Map.new()
+    win.release(s.target)
+    s.root.free()
+    k.flush()
+}
+
+fn free(n: Shown) needs { win.Com, std.Unsafe } {
+    for l in [n.shade, n.glow, n.fill, n.rim] { l.free() }
+    if n.body.visual != n.layer.visual { n.body.free() }
+    n.clip.free()
+    win.release(n.paint)
+    win.release(n.ink)
+    n.layer.free()
+}
+
+fn finish_now(a: After) needs { win.Com, std.Unsafe } {
+    match a {
+        .Free(n) => free(n)
+        .FreeLayer { layer, .. } => layer.free()
+        .Settle { .. } => {}
+    }
+}
+
+/// Shows `v` in a window of `w` x `h` pixels.
+pub fn Surface.show<M>(mut s: Surface<M>, mut k: Kit, move v: glass.View<M>, w: i32, h: i32, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    let scale = s.scale
+    s.view = (move v).laid(w.to_f32() / scale, h.to_f32() / scale, scale)
+    let n = s.view.nodes.len()
+    let seen: Vec<bool> = Vec.filled(s.shown.len(), false)
+    // The layer each parent's next child goes above.
+    let top: Vec<u64> = Vec.filled(n, 0)
+    let top_key: Vec<u64> = Vec.filled(n, 0)
+    for i in 0..n {
+        let key = s.view.nodes[i].key
+        let pi = s.view.nodes[i].parent
+        let a = s.view.nodes[i].area
+        let x = (a.x * scale).round()
+        let y = (a.y * scale).round()
+        let pw = ((a.x + a.w) * scale).round() - x
+        let ph = ((a.y + a.h) * scale).round() - y
+        let host: win.Layer = if pi == i {
+            s.root
+        } else {
+            let .Some(at) = s.at.lookup(s.view.nodes[pi].key) else { continue }
+            s.shown[at].body
+        }
+        let found = s.at.lookup(key)
+        if found is .Some(at) {
+            if at < seen.len() { seen[at] = true }
+            let old = s.shown[at]
+            if old.above != top_key[pi] {
+                host.take_out(old.layer)
+                insert(host, old.layer, top[pi], s.below(pi, i))
+                s.shown[at].above = top_key[pi]
+            }
+            s.update(mut k, i, at, x, y, pw, ph, now)
+        } else {
+            let made = s.create(mut k, i, x, y, pw, ph, now)
+            made.above = top_key[pi]
+            insert(host, made.layer, top[pi], s.below(pi, i))
+            s.at.insert(key, s.shown.len())
+            s.shown.push(made)
+        }
+        // The root is its own parent, but not its own child.
+        if pi == i { continue }
+        let .Some(at) = s.at.lookup(key) else { continue }
+        top[pi] = s.shown[at].layer.visual
+        top_key[pi] = key
+    }
+    s.sweep(k, seen, now)
+    // Inside another layer, whoever owns it decides when everything starts.
+    if s.target != 0 { k.flush() }
+}
+
+/// The topmost decoration of a parent, which its first child goes above.
+fn Surface.below<M>(s: Surface<M>, pi: u64, i: u64) -> u64 {
+    if pi == i { return 0 }
+    let .Some(at) = s.at.lookup(s.view.nodes[pi].key) else { return 0 }
+    let p = s.shown[at]
+    if p.body.visual != p.layer.visual { return 0 }
+    for l in [p.rim, p.fill, p.glow, p.shade] {
+        if l.visual != 0 { return l.visual }
+    }
+    0
+}
+
+fn insert(host: win.Layer, l: win.Layer, above: u64, floor: u64) needs { win.Com, std.Unsafe } {
+    let under = if above != 0 { above } else { floor }
+    if under == 0 {
+        let _ = win.set(host.kids, win.abi.VISUAL_COLLECTION_INSERT_AT_BOTTOM, l.visual)
+    } else {
+        let _ = win.Com.pp(win.slot(host.kids, win.abi.VISUAL_COLLECTION_INSERT_ABOVE), host.kids, l.visual, under)
+    }
+}
+
+/// Sends off what the new view no longer has.
+fn Surface.sweep<M>(mut s: Surface<M>, k: Kit, seen: Vec<bool>, now: u64) needs { win.Os, std.Unsafe } {
+    let kept: Vec<Shown> = Vec.with_capacity<Shown>(s.shown.len())
+    let gone: Vec<Shown> = []
+    for i in 0..s.shown.len() {
+        if i >= seen.len() || seen[i] { kept.push(s.shown[i]) } else { gone.push(s.shown[i]) }
+    }
+    if gone.is_empty() { return }
+    s.shown = move kept
+    s.at = Map.new()
+    for i in 0..s.shown.len() { s.at.insert(s.shown[i].key, i) }
+    let due = now + 260_000_000
+    for g in gone {
+        let n = g
+        // Something inside a box that is leaving goes with the box.
+        if n.parent == 0 || s.at.contains(n.parent) {
+            fade(k, mut n, 0.0, FADE_OUT, now, 0.0)
+            match n.enter {
+                .Rise(d) => glide(k, mut n, n.place.goal().0, n.place.goal().1 + d * 0.5 * s.scale, motion.Spring { duration: 0.24, bounce: 0.0 }, now)
+                .Slide(d) => glide(k, mut n, n.place.goal().0 + d * 0.5 * s.scale, n.place.goal().1, motion.Spring { duration: 0.24, bounce: 0.0 }, now)
+                .Pop(from) => grow(k, mut n, from, motion.Spring { duration: 0.24, bounce: 0.0 }, now, 0.0)
+                _ => {}
+            }
+        }
+        s.after.push((due, .Free(n)))
+    }
+}
+
+/// Finishes what is due. Returns when to come back, if anything is still pending.
+pub fn Surface.tick<M>(mut s: Surface<M>, mut k: Kit, now: u64) -> Option<u64> needs { win.Os, std.Unsafe } {
+    let next: Option<u64> = .None
+    let later: Vec<(u64, After)> = []
+    let did = false
+    let list = std.mem.replace(mut s.after, [])
+    for (due, a) in list {
+        if due > now {
+            next = .Some(std.num.min(next ?? due, due))
+            later.push((due, a))
+            continue
+        }
+        did = true
+        match a {
+            .Free(n) => {
+                detach(s, n)
+                free(n)
+            }
+            .FreeLayer { layer, from } => {
+                from.take_out(layer)
+                layer.free()
+            }
+            .Settle { key } => if s.at.lookup(key) is .Some(at) { s.exact_corners(mut k, at) }
+        }
+    }
+    for l in move later { s.after.push(move l) }
+    if did { k.flush() }
+    next
+}
+
+fn detach<M>(s: Surface<M>, n: Shown) needs { win.Com, std.Unsafe } {
+    let host = if n.parent == 0 { s.root } else if s.at.lookup(n.parent) is .Some(at) { s.shown[at].body } else { return }
+    host.take_out(n.layer)
+}
+
+// ---------------------------------------------------------------- one node
+
+fn Surface.create<M>(mut s: Surface<M>, mut k: Kit, i: u64, x: f32, y: f32, w: f32, h: f32, now: u64) -> Shown needs { win.Os, std.Unsafe } {
+    let node = s.view.nodes[i]
+    let layer = k.c.layer()
+    let n = Shown {
+        key: node.key, parent: if node.parent == i { 0 } else { s.view.nodes[node.parent].key }, above: 0
+        layer, body: layer, enter: node.enter
+        place: glass.Track.still(x, y), size: glass.Track.still(w, h)
+        fade: glass.Track.still(node.look.fade, 0.0), grow: glass.Track.still(node.look.scale, 0.0)
+    }
+    layer.resize(w, h)
+    layer.pivot(w / 2.0, h / 2.0)
+    layer.place(x, y)
+    decorate(mut k, mut n, node.look, w, h, s.scale)
+    draw_leaf(mut k, mut n, node.kind, w, h, s.scale)
+    let sp = node.spring
+    let d = node.delay
+    match node.enter {
+        .Cut => layer.fade_to(node.look.fade)
+        .Fade => come(k, mut n, 0.0, node.look.fade, now, d)
+        .Rise(up) => {
+            come(k, mut n, 0.0, node.look.fade, now, d)
+            layer.place(x, y + up * s.scale)
+            let way = n.place.come(x, y + up * s.scale, x, y, sp, 0.25, now, d)
+            win.play(layer.object, k.c.names.offset, k.c.triple(cues(way), 0.0, n.place.span, d))
+        }
+        .Slide(left) => {
+            come(k, mut n, 0.0, node.look.fade, now, d)
+            layer.place(x + left * s.scale, y)
+            let way = n.place.come(x + left * s.scale, y, x, y, sp, 0.25, now, d)
+            win.play(layer.object, k.c.names.offset, k.c.triple(cues(way), 0.0, n.place.span, d))
+        }
+        .Pop(from) => {
+            come(k, mut n, 0.0, node.look.fade, now, d)
+            layer.scale(from)
+            let way = n.grow.come(from, 0.0, node.look.scale, 0.0, sp, 0.001, now, d)
+            win.play(layer.object, k.c.names.scale, k.c.triple(scale_cues(way), 1.0, n.grow.span, d))
+        }
+    }
+    if node.look.scale != 1.0 && !(node.enter is .Pop(_)) { layer.scale(node.look.scale) }
+    n
+}
+
+fn Surface.update<M>(mut s: Surface<M>, mut k: Kit, i: u64, at: u64, x: f32, y: f32, w: f32, h: f32, now: u64) needs { win.Os, std.Unsafe } {
+    let n = s.shown[at]
+    let look = s.view.nodes[i].look
+    let spring = s.view.nodes[i].spring
+    n.enter = s.view.nodes[i].enter
+    let hot = s.hover == n.key
+    if hot && s.view.nodes[i].hot is .Some(l) { look = l }
+    glide(k, mut n, x, y, spring, now)
+    let (ow, oh) = n.size.goal()
+    if ow != w || oh != h {
+        let way = n.size.go(w, h, spring, 0.25, now)
+        win.play(n.layer.object, k.c.names.size, k.c.pair(cues(way), n.size.span))
+        n.layer.pivot(w / 2.0, h / 2.0)
+        if n.clip.raw != 0 {
+            win.play(n.clip.object, k.c.names.right, k.c.scalar(cues(way), n.size.span))
+            win.play(n.clip.object, k.c.names.bottom, k.c.scalar(second(way), n.size.span))
+        }
+    }
+    if look != n.look || ow != w || oh != h { s.restyle(mut k, mut n, look, w, h, spring, now) }
+    draw_leaf(mut k, mut n, s.view.nodes[i].kind, w, h, s.scale)
+    s.shown[at] = n
+}
+
+fn cues(way: Vec<glass.Stop>) -> Vec<win.Cue> { way.map { p => win.Cue { at: p.at, x: p.x, y: p.y } } }
+fn second(way: Vec<glass.Stop>) -> Vec<win.Cue> { way.map { p => win.Cue { at: p.at, x: p.y, y: p.y } } }
+fn scale_cues(way: Vec<glass.Stop>) -> Vec<win.Cue> { way.map { p => win.Cue { at: p.at, x: p.x, y: p.x } } }
+
+fn glide(k: Kit, mut n: Shown, x: f32, y: f32, s: motion.Spring, now: u64) needs { win.Com, std.Unsafe } {
+    let way = n.place.go(x, y, s, 0.25, now)
+    if !way.is_empty() { win.play(n.layer.object, k.c.names.offset, k.c.triple(cues(way), 0.0, n.place.span)) }
+}
+
+fn fade(k: Kit, mut n: Shown, to: f32, s: motion.Spring, now: u64, delay: f32) needs { win.Com, std.Unsafe } {
+    let way = n.fade.go(to, 0.0, s, 0.004, now, delay)
+    if !way.is_empty() { win.play(n.layer.object, k.c.names.opacity, k.c.scalar(cues(way), n.fade.span, delay)) }
+}
+
+fn come(k: Kit, mut n: Shown, from: f32, to: f32, now: u64, delay: f32) needs { win.Com, std.Unsafe } {
+    n.layer.fade_to(from)
+    let way = n.fade.come(from, 0.0, to, 0.0, FADE_IN, 0.004, now, delay)
+    win.play(n.layer.object, k.c.names.opacity, k.c.scalar(cues(way), n.fade.span, delay))
+}
+
+fn grow(k: Kit, mut n: Shown, to: f32, s: motion.Spring, now: u64, delay: f32) needs { win.Com, std.Unsafe } {
+    let way = n.grow.go(to, 0.0, s, 0.001, now, delay)
+    if !way.is_empty() { win.play(n.layer.object, k.c.names.scale, k.c.triple(scale_cues(way), 1.0, n.grow.span, delay)) }
+}
+
+// ---------------------------------------------------------------- looks
+
+fn corner(look: glass.Look, w: f32, h: f32, scale: f32) -> f32 {
+    std.num.min(look.radius * scale, std.num.min(w, h) / 2.0)
+}
+
+/// Dresses a new node: shadow, light, body and rim, from the bottom up.
+fn decorate(mut k: Kit, mut n: Shown, look: glass.Look, w: f32, h: f32, scale: f32) needs { win.Os, std.Unsafe } {
+    n.look = look
+    let r = corner(look, w, h, scale)
+    n.radius = r
+    let short = std.num.min(w, h).to_f64()
+    if look.depth != .None { n.shade = shade_layer(mut k, n.layer, look, r.to_f64(), short, scale) }
+    if look.glow != 0 { n.glow = glow_layer(mut k, n.layer, look, r.to_f64(), short, scale) }
+    if look.top != 0 {
+        let fill = k.c.layer()
+        fill.fill_parent(0.0)
+        n.layer.add_top(fill)
+        n.fill = fill
+        n.paint = paint(mut k, fill, look, r, short, 0)
+    }
+    if look.rim > 0.0 {
+        let rim = k.c.layer()
+        rim.fill_parent(0.0)
+        rim.fade_to(look.rim)
+        rim.paint_with(k.c.masked(k.c.color(0xFFFFFFFF), k.rim(r.to_f64(), short, scale.to_f64()).nine))
+        n.layer.add_top(rim)
+        n.rim = rim
+    }
+    if look.clip {
+        let body = k.c.layer()
+        body.fill_parent(0.0)
+        n.clip = k.c.clip(body, w, h, r)
+        n.layer.add_top(body)
+        n.body = body
+    }
+}
+
+fn shade_layer(mut k: Kit, on: win.Layer, look: glass.Look, r: f64, short: f64, scale: f32) -> win.Layer needs { win.Os, std.Unsafe } {
+    let art = k.shadow(look.depth, r, short, scale.to_f64())
+    let l = k.c.layer()
+    l.fill_parent(art.reach)
+    l.paint_with(k.c.masked(k.c.color(0xFF000000), art.nine))
+    on.add_bottom(l)
+    l
+}
+
+fn glow_layer(mut k: Kit, on: win.Layer, look: glass.Look, r: f64, short: f64, scale: f32) -> win.Layer needs { win.Os, std.Unsafe } {
+    let art = k.glow(r, short, 7.0 * scale.to_f64())
+    let l = k.c.layer()
+    l.fill_parent(art.reach)
+    l.paint_with(k.c.masked(k.c.color(look.glow), art.nine))
+    on.add_bottom(l)
+    l
+}
+
+/// Paints a body and returns the colour brush that can animate later (0 for a gradient).
+/// `mask` overrides the exact corners during a morph.
+fn paint(mut k: Kit, fill: win.Layer, look: glass.Look, r: f32, short: f64, mask: u64) -> u64 needs { win.Os, std.Unsafe } {
+    let cut = if mask != 0 { mask } else if r < 0.5 { 0 } else { k.shape(r.to_f64(), short).nine }
+    let flat = look.bottom == 0 || look.bottom == look.top
+    let raw = if flat { k.c.color(look.top) } else { 0 }
+    let ink = if flat { win.query(raw, win.abi.COMPOSITION_BRUSH) } else { k.c.gradient(look.top, look.bottom) }
+    let brush = if cut == 0 { ink } else { k.c.masked(ink, cut) }
+    fill.paint_with(brush)
+    if cut != 0 { win.release(ink) }
+    win.release(brush)
+    raw
+}
+
+/// Takes a node on screen from its look to another one, and from one corner to another.
+fn Surface.restyle<M>(mut s: Surface<M>, mut k: Kit, mut n: Shown, look: glass.Look, w: f32, h: f32, spring: motion.Spring, now: u64) needs { win.Os, std.Unsafe } {
+    let old = n.look
+    let r0 = n.radius
+    let r = corner(look, w, h, s.scale)
+    let short = std.num.min(w, h).to_f64()
+    let rounder = r != r0 && r0 >= 1.0 && r >= 1.0
+    let secs = n.size.span
+    n.look = look
+    n.radius = r
+    if old.fade != look.fade { fade(k, mut n, look.fade, if look.fade > old.fade { FADE_IN } else { FADE_OUT }, now, 0.0) }
+    if old.scale != look.scale { grow(k, mut n, look.scale, spring, now, 0.0) }
+    // The shadow follows the size by itself; it only changes hands when the depth or the corner do.
+    if old.depth != look.depth || (look.depth != .None && r != r0) {
+        let due = now + 320_000_000
+        if n.shade.visual != 0 {
+            fade_layer(k, n.shade, 0.0, 0.22)
+            s.after.push((due, .FreeLayer { layer: n.shade, from: n.layer }))
+            n.shade = win.Layer {}
+        }
+        if look.depth != .None {
+            n.shade = shade_layer(mut k, n.layer, look, r.to_f64(), short, s.scale)
+            n.shade.fade_to(0.0)
+            fade_layer(k, n.shade, 1.0, 0.26)
+        }
+    }
+    if old.glow != look.glow || (look.glow != 0 && r != r0) {
+        if n.glow.visual != 0 {
+            fade_layer(k, n.glow, 0.0, 0.24)
+            s.after.push((now + 300_000_000, .FreeLayer { layer: n.glow, from: n.layer }))
+            n.glow = win.Layer {}
+        }
+        if look.glow != 0 {
+            n.glow = glow_layer(mut k, n.layer, look, r.to_f64(), short, s.scale)
+            n.glow.fade_to(0.0)
+            fade_layer(k, n.glow, 1.0, 0.24)
+        }
+    }
+    if look.top != 0 && n.fill.visual == 0 {
+        let fill = k.c.layer()
+        fill.fill_parent(0.0)
+        fill.fade_to(0.0)
+        fade_layer(k, fill, 1.0, 0.16)
+        if n.rim.visual != 0 {
+            let _ = win.Com.pp(win.slot(n.layer.kids, win.abi.VISUAL_COLLECTION_INSERT_BELOW), n.layer.kids, fill.visual, n.rim.visual)
+        } else {
+            n.layer.add_bottom(fill)
+        }
+        n.fill = fill
+        n.paint = paint(mut k, fill, look, r, short, 0)
+    } else if n.fill.visual != 0 {
+        if rounder {
+            // Corners cannot be redrawn every frame, so they are drawn once at their final size
+            // and scaled up to it in step with the box.
+            let mask = morphing(mut k, r0 / r, r, secs, n.size)
+            win.release(n.paint)
+            n.paint = paint(mut k, n.fill, look, r, short, mask)
+            win.release(mask)
+            s.after.push((now + (secs.to_f64() * 1_000_000_000.0).to_u64() + 20_000_000, .Settle { key: n.key }))
+        } else if r != r0 || (look.bottom != old.bottom) || n.paint == 0 {
+            win.release(n.paint)
+            n.paint = paint(mut k, n.fill, look, r, short, 0)
+        } else if look.top != old.top {
+            let object = win.query(n.paint, win.abi.COMPOSITION_OBJECT)
+            win.play(object, k.c.names.color, k.c.tint(look.top, if (look.top >> 24) > (old.top >> 24) { HOVER_IN } else { HOVER_OUT }))
+            win.release(object)
+        }
+    }
+    if n.rim.visual != 0 {
+        if old.rim != look.rim { fade_layer(k, n.rim, look.rim, 0.2) }
+        if r != r0 { n.rim.paint_with(k.c.masked(k.c.color(0xFFFFFFFF), k.rim(r.to_f64(), short, s.scale.to_f64()).nine)) }
+    }
+    if n.clip.raw != 0 && r != r0 { n.clip.round(r) }
+}
+
+fn fade_layer(k: Kit, l: win.Layer, to: f32, seconds: f32) needs { win.Com, std.Unsafe } {
+    win.play(l.object, k.c.names.opacity, k.c.scalar([win.Cue { at: 1.0, x: to, y: 0.0 }], seconds))
+}
+
+/// A corner mask of radius `r` that starts `from` times smaller and grows with the box.
+fn morphing(mut k: Kit, from: f32, r: f32, seconds: f32, size: glass.Track) -> u64 needs { win.Os, std.Unsafe } {
+    let circle = k.shape(r.to_f64(), r.to_f64() * 2.0)
+    let nine = win.query(circle.nine, win.abi.COMPOSITION_NINE_GRID_BRUSH)
+    let source = win.make(nine, NINE_GET_SOURCE)
+    win.release(nine)
+    let own = k.c.nine(source, circle.inset)
+    win.release(source)
+    let grid = win.query(own, win.abi.COMPOSITION_NINE_GRID_BRUSH)
+    let _ = win.set_f(grid, win.abi.COMPOSITION_NINE_GRID_BRUSH_SET_INSET_SCALES, from)
+    win.release(grid)
+    let object = win.query(own, win.abi.COMPOSITION_OBJECT)
+    let t = glass.Track.still(from, 0.0)
+    let way = t.come(from, 0.0, 1.0, 0.0, motion.Spring { duration: std.num.max(seconds * 0.55, 0.05), bounce: 0.0 }, 0.002, 0)
+    for name in k.c.names.inset_scales() { win.play(object, name, k.c.scalar(cues(way), std.num.max(t.span, size.span * 0.0))) }
+    win.release(object)
+    own
+}
+
+/// `ICompositionNineGridBrush.get_Source`.
+const NINE_GET_SOURCE: u64 = 20
+
+fn Surface.exact_corners<M>(mut s: Surface<M>, mut k: Kit, at: u64) needs { win.Os, std.Unsafe } {
+    let n = s.shown[at]
+    if n.fill.visual == 0 { return }
+    let (w, h) = n.size.goal()
+    win.release(n.paint)
+    n.paint = paint(mut k, n.fill, n.look, n.radius, std.num.min(w, h).to_f64(), 0)
+    s.shown[at] = n
+}
+
+// ---------------------------------------------------------------- leaves
+
+fn draw_leaf(mut k: Kit, mut n: Shown, kind: glass.Kind, w: f32, h: f32, scale: f32) needs { win.Os, std.Unsafe } {
+    match kind {
+        .Box => {}
+        .Text { text, face, color } => {
+            let what = glass.child_key(glass.name_key(text), face.weight.to_u64() * 4096 + (face.size * 8.0).to_u64() + (if face.wrap { w.to_u64() << 32 } else { 0 }))
+            if what != n.drawn {
+                n.drawn = what
+                let sheet = k.p.text(text, win.Type { size: face.size * scale, weight: face.weight, max_w: std.num.max(w, 1.0), wrap: face.wrap })
+                let mask = k.c.picture(sheet.surface)
+                ink_with(mut k, mut n, color, mask)
+                win.release(mask)
+                sheet.free()
+            } else {
+                recolor(k, mut n, color)
+            }
+        }
+        .Glyph { glyph, size, color } => {
+            let px = (size * scale).round().to_u32()
+            let what = glass.child_key(glyph.index(), px.to_u64())
+            if what != n.drawn {
+                n.drawn = what
+                let mask = k.glyph(glyph, px)
+                ink_with(mut k, mut n, color, mask)
+            } else {
+                recolor(k, mut n, color)
+            }
+        }
+        .Picture { id, .. } => if n.drawn != id || n.drawn == 0 {
+            let brush = k.picture(id)
+            if brush != 0 {
+                n.drawn = id
+                n.layer.paint_with(brush)
+            }
+        }
+        .Window { .. } => {}
+    }
+}
+
+fn ink_with(mut k: Kit, mut n: Shown, color: u32, mask: u64) needs { win.Os, std.Unsafe } {
+    win.release(n.ink)
+    n.ink = k.c.color(color)
+    n.ink_color = color
+    let ink = win.query(n.ink, win.abi.COMPOSITION_BRUSH)
+    let brush = k.c.masked(ink, mask)
+    n.layer.paint_with(brush)
+    win.release(brush)
+    win.release(ink)
+}
+
+fn recolor(k: Kit, mut n: Shown, color: u32) needs { win.Com, std.Unsafe } {
+    if color == n.ink_color || n.ink == 0 { return }
+    n.ink_color = color
+    let object = win.query(n.ink, win.abi.COMPOSITION_OBJECT)
+    win.play(object, k.c.names.color, k.c.tint(color, 0.16))
+    win.release(object)
+}
+
+// ---------------------------------------------------------------- the pointer
+
+/// The pointer is at a point of the window (pixels). Lights up what is under it; true if that changed.
+pub fn Surface.pointer<M>(mut s: Surface<M>, mut k: Kit, x: i32, y: i32, now: u64) -> bool needs { win.Os, std.Unsafe } {
+    let found = s.view.under(x.to_f32() / s.scale, y.to_f32() / s.scale)
+    let key: u64 = if found is .Some(i) { s.view.nodes[i].key } else { 0 }
+    s.hover_on(mut k, key, now)
+}
+
+pub fn Surface.pointer_gone<M>(mut s: Surface<M>, mut k: Kit, now: u64) needs { win.Os, std.Unsafe } {
+    let _ = s.hover_on(mut k, 0, now)
+}
+
+fn Surface.hover_on<M>(mut s: Surface<M>, mut k: Kit, key: u64, now: u64) -> bool needs { win.Os, std.Unsafe } {
+    if key == s.hover { return false }
+    let before = s.hover
+    s.hover = key
+    s.relook(mut k, before, now)
+    s.relook(mut k, key, now)
+    k.flush()
+    true
+}
+
+fn Surface.relook<M>(mut s: Surface<M>, mut k: Kit, key: u64, now: u64) needs { win.Os, std.Unsafe } {
+    if key == 0 { return }
+    let .Some(i) = s.view.find(key) else { return }
+    let .Some(at) = s.at.lookup(key) else { return }
+    let look = s.view.nodes[i].look
+    if s.hover == key && s.view.nodes[i].hot is .Some(l) { look = l }
+    let n = s.shown[at]
+    if look != n.look {
+        let (w, h) = n.size.goal()
+        s.restyle(mut k, mut n, look, w, h, s.view.nodes[i].spring, now)
+        s.shown[at] = n
+    }
+}
+
+/// The button went down: what is under it gives a little.
+pub fn Surface.press<M>(mut s: Surface<M>, k: Kit, now: u64) needs { win.Os, std.Unsafe } {
+    s.down = s.hover
+    if s.at.lookup(s.down) is .Some(at) {
+        let n = s.shown[at]
+        grow(k, mut n, n.look.scale * 0.965, PRESS, now, 0.0)
+        s.shown[at] = n
+        k.flush()
+    }
+}
+
+/// The button came up: springs back and answers what was clicked, as an index of `view.nodes`.
+pub fn Surface.lift<M>(mut s: Surface<M>, k: Kit, now: u64) -> Option<u64> needs { win.Os, std.Unsafe } {
+    let key = s.down
+    s.down = 0
+    if key == 0 { return .None }
+    if s.at.lookup(key) is .Some(at) {
+        let n = s.shown[at]
+        grow(k, mut n, n.look.scale, PRESS, now, 0.0)
+        s.shown[at] = n
+        k.flush()
+    }
+    if key != s.hover { return .None }
+    let .Some(i) = s.view.find(key) else { return .None }
+    if s.view.nodes[i].press.is_some() { .Some(i) } else { .None }
+}
+
+/// Whether the pointer is over something clickable, to show the hand.
+pub fn Surface.over_button<M>(s: Surface<M>) -> bool {
+    if s.view.find(s.hover) is .Some(i) { s.view.nodes[i].press.is_some() } else { false }
+}
+
+/// Where the first box called `name` is, in logical units of the window.
+pub fn Surface.area_named<M>(s: Surface<M>, name: str) -> Option<glass.Area> {
+    let part = glass.name_key(name)
+    for i in 1..s.view.nodes.len() {
+        let n = s.view.nodes[i]
+        if n.key == glass.child_key(s.view.nodes[n.parent].key, part) { return .Some(s.view.place_of(i)) }
+    }
+    .None
+}

@@ -1,0 +1,194 @@
+/// The overview: the camera steps back until every workspace of the monitor is in sight.
+namespace app
+
+/// A workspace as a card. `rect` is where it is drawn, in screen pixels.
+pub struct Card {
+    pub number: u32
+    pub name: str
+    pub rect: loom.Rect
+    pub here: bool
+    /// The one that does not exist yet.
+    pub fresh: bool = false
+}
+
+/// Where a window is drawn: its corner on screen and its real size, to be scaled by `Plan.zoom`.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub id: u64
+    pub rect: loom.Rect
+    /// Where it is when the camera is close: on its own workspace, above or below this one.
+    pub near: loom.Rect
+}
+
+pub struct Plan {
+    pub zoom: f32
+    pub cards: Vec<Card>
+    pub spots: Vec<Spot>
+}
+
+pub const FAR: f32 = 0.42
+const CARD_GAP: f32 = 44.0
+
+fn scaled(n: i32, z: f32) -> i32 { (n.to_f32() * z).round().to_i32() }
+
+/// Lays out one monitor seen from afar.
+pub fn overview(w: loom.World, scene: loom.Scene, monitor: u64) -> Plan {
+    let out = Plan { zoom: FAR, cards: [], spots: [] }
+    let bounds = loom.Rect {}
+    let scale: f32 = 1.0
+    for m in w.monitors {
+        if m.id == monitor {
+            bounds = m.bounds
+            scale = m.scale.to_f32()
+        }
+    }
+    let shown = w.shown_on(monitor) ?? 0
+    let numbers: Vec<u32> = []
+    let last: u32 = 0
+    for s in w.spaces {
+        if s.host != monitor { continue }
+        numbers.push(s.number)
+        if !s.is_empty() { last = s.number }
+    }
+    let here: u64 = 0
+    for i in 0..numbers.len() { if numbers[i] == shown { here = i } }
+    let cw = scaled(bounds.w, FAR)
+    let ch = scaled(bounds.h, FAR)
+    let step = ch + scaled(44, scale)
+    let left = bounds.x + (bounds.w - cw) / 2
+    let top = bounds.y + (bounds.h - ch) / 2 + scaled(10, scale)
+    for i in 0..numbers.len() {
+        let n = numbers[i]
+        let row = i.to_i32() - here.to_i32()
+        let card = loom.Rect.of(left, top + row * step, cw, ch)
+        let name: str = ""
+        for s in w.spaces { if s.number == n { name = s.name.clone() ?? "" } }
+        out.cards.push(Card { number: n, name, rect: card, here: n == shown })
+        for pass in 0..2u64 {
+            for seat in scene.seats {
+                if seat.space != n || seat.monitor != monitor || (seat.kind != .Tiled) != (pass == 1) { continue }
+                let x = card.x + scaled(seat.rect.x - bounds.x, FAR)
+                let y = card.y + scaled(seat.rect.y - bounds.y, FAR)
+                out.spots.push(Spot {
+                    id: seat.id
+                    rect: loom.Rect { x, y, ..seat.rect }
+                    near: loom.Rect { y: seat.rect.y + row * bounds.h, ..seat.rect }
+                })
+            }
+        }
+    }
+    // One more, empty, to drop something in or to start afresh.
+    if !numbers.is_empty() && last == numbers[numbers.len() - 1] && last < loom.LAST_SPACE {
+        let row = numbers.len().to_i32() - here.to_i32()
+        out.cards.push(Card { number: next_free(w, last), name: "", rect: loom.Rect.of(left, top + row * step, cw, ch), here: false, fresh: true })
+    }
+    out
+}
+
+fn next_free(w: loom.World, after: u32) -> u32 {
+    for n in after + 1..=loom.LAST_SPACE {
+        let taken = false
+        for s in w.spaces { if s.number == n { taken = true } }
+        if !taken { return n }
+    }
+    0
+}
+
+/// The drawn rect of a window.
+pub fn Spot.drawn(s: Spot, zoom: f32) -> loom.Rect { loom.Rect { w: scaled(s.rect.w, zoom), h: scaled(s.rect.h, zoom), ..s.rect } }
+
+/// The window under a point, the one in front first.
+pub fn Plan.window_at(p: Plan, x: i32, y: i32) -> Option<u64> {
+    let n = p.spots.len()
+    for i in 0..n {
+        let s = p.spots[n - 1 - i]
+        if s.drawn(p.zoom).contains(x, y) { return .Some(s.id) }
+    }
+    .None
+}
+
+pub fn Plan.card_at(p: Plan, x: i32, y: i32) -> Option<u32> {
+    for c in p.cards { if c.rect.contains(x, y) { return .Some(c.number) } }
+    .None
+}
+
+/// What is written over the picture: the name of each workspace, the light around the window you
+/// are on and what it is.
+pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>, app_name: str, title: str, light: u32) -> glass.View<u32> {
+    let t = glass.OBSIDIAN
+    let v = glass.View.new<u32>()
+    v.springs_all(motion.Spring { duration: 0.34, bounce: 0.0 })
+    v.stack("marks", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {}) { v =>
+        v.enters(.Cut)
+        for c in p.cards {
+            let x = (c.rect.x - bounds.x).to_f32() / scale
+            let y = (c.rect.y - bounds.y).to_f32() / scale
+            v.item(c.number.to_u64(), .Row, glass.Frame { at: .Some((x + 2.0, y - 28.0)), gap: 8.0, align: .Center }, glass.Look { fade: if c.here { 1.0 } else { 0.62 } }) { v =>
+                v.enters(.Rise(10.0), 0.05)
+                if c.fresh {
+                    v.glyph(.Plus, 14.0, t.ink2)
+                    v.text("Nuevo escritorio", glass.Face { size: 13.0, weight: 550 }, t.ink2)
+                } else {
+                    v.text("${c.number}", glass.Face { size: 14.0, weight: 650 }, t.ink)
+                    if !c.name.is_empty() { v.text(c.name, glass.Face { size: 14.0, weight: 500 }, t.ink2) }
+                }
+            }
+            if c.fresh {
+                let (w, h) = (c.rect.w.to_f32() / scale, c.rect.h.to_f32() / scale)
+                v.block("fresh", glass.Frame { at: .Some((x, y)), w: .Fixed(w), h: .Fixed(h) }, glass.Look { top: 0x12FFFFFF, radius: 16.0, rim: 0.25 })
+            }
+        }
+        let .Some(id) = focus else { return }
+        for s in p.spots {
+            if s.id != id { continue }
+            let r = s.drawn(p.zoom)
+            let x = (r.x - bounds.x).to_f32() / scale
+            let y = (r.y - bounds.y).to_f32() / scale
+            let w = r.w.to_f32() / scale
+            let h = r.h.to_f32() / scale
+            v.block("light", glass.Frame { at: .Some((x - 4.0, y - 4.0)), w: .Fixed(w + 8.0), h: .Fixed(h + 8.0) }, glass.Look { radius: 9.0, glow: light })
+            v.row("what", glass.Frame { at: .Some((x, y + h + 12.0)), w: .Fixed(w), justify: .Center }, glass.Look {}) { v =>
+                v.enters(.Rise(6.0), 0.08)
+                v.row("pill", glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(14.0, 0.0), gap: 8.0, align: .Center, max_w: 420.0 }, glass.Look { top: t.body, bottom: t.body_low, radius: 15.0, rim: t.rim, depth: .Island }) { v =>
+                    v.text(app_name, glass.Face { size: 13.0, weight: 650 }, t.ink)
+                    if !title.is_empty() { v.text(title, glass.Face { size: 13.0, weight: 480 }, t.ink2) }
+                }
+            }
+        }
+    }
+    v
+}
+
+fn two_spaces() -> loom.World {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([loom.Monitor { id: 7, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }])
+    for id in 1..=3u64 { assert w.open(loom.Opening { id, rect: loom.Rect.of(0, 0, 800, 600) }) }
+    assert w.run(.SendTo(2)) == .Changed
+    w
+}
+
+test "every window is drawn inside or beside its own card" {
+    let w = two_spaces()
+    let p = overview(w, w.scene(), 7)
+    assert p.cards.len() == 3 && p.cards[2].fresh && p.cards[2].number == 3
+    assert p.spots.len() == 3
+    // The workspace you are on is in the middle of the monitor.
+    for c in p.cards {
+        if c.here { assert c.number == 2 && (c.rect.center_x() - 960).abs() <= 1 }
+    }
+    let s = p.spots[2]
+    assert s.id == 3 && p.cards[1].rect.contains(s.rect.x + 4, s.rect.y + 4)
+    assert s.near == w.scene().seats[2].rect
+    // The one above starts a screen higher.
+    assert p.spots[0].near.y == 56 - 1080
+}
+
+test "the pointer finds windows, then cards" {
+    let w = two_spaces()
+    let p = overview(w, w.scene(), 7)
+    let r = p.spots[2].drawn(p.zoom)
+    assert p.window_at(r.center_x(), r.center_y()) == .Some(3)
+    assert p.window_at(3, 3).is_none() && p.card_at(3, 3).is_none()
+    let c = p.cards[2].rect
+    assert p.card_at(c.center_x(), c.center_y()) == .Some(3)
+}

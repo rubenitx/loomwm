@@ -1,0 +1,456 @@
+/// The desk: the windows we look after and the one function that makes the screen match the model.
+namespace app
+
+/// A window we look after.
+@derive(Copy)
+struct Known {
+    id: u64
+    /// Its program, as a key of `Desk.programs`.
+    program: u64
+    trim: win.Trim
+    /// Where we last put it, as it is seen. Nothing while it is parked out of sight.
+    at: Option<loom.Rect>
+    /// Where it was before us, to give it back.
+    before: loom.Rect
+}
+
+/// What we remember of a program once, not once per window.
+pub struct Program {
+    pub name: str
+    pub path: str
+    /// 0 until its icon has been read.
+    pub icon: u64 = 0
+    pub light: u32 = glass.PLAIN_LIGHT
+}
+
+pub struct Desk {
+    pub world: loom.World
+    pub settings: loom.Settings
+    priv known: Map<u64, Known>
+    pub programs: Map<u64, Program>
+    pub stages: Vec<Stage> = []
+    /// What the screen shows now.
+    pub scene: loom.Scene
+    /// Workspace each monitor showed in `scene`, to know which way to slide.
+    priv showed: Vec<(u64, u32)> = []
+    /// Programs whose icon is still to be read.
+    pub unread: Vec<u64> = []
+    /// Whether the overview is open.
+    pub far: bool = false
+    priv was_far: bool = false
+    /// The window under the mouse in the overview.
+    pub hover: Option<u64> = .None
+    /// Where everything is drawn in the overview, one plan per monitor.
+    pub plans: Vec<(u64, Plan)> = []
+}
+
+pub fn Desk.new(move settings: loom.Settings) -> Desk {
+    let layout = settings.layout.clone()
+    Desk {
+        world: loom.World.new(move layout), settings: move settings
+        known: Map.new(), programs: Map.new(), scene: loom.Scene { seats: [], focus: .None }
+    }
+}
+
+fn to_rect(r: win.RectL) -> loom.Rect { loom.Rect.from_edges(r.left, r.top, r.right, r.bottom) }
+
+// ---------------------------------------------------------------- monitors
+
+/// Reads the monitors again. True when something changed.
+pub fn Desk.read_screens(mut d: Desk, k: Kit) -> bool needs { win.Os, std.Unsafe } {
+    let list: Vec<loom.Monitor> = []
+    for s in win.screens() {
+        list.push(loom.Monitor {
+            id: s.id, name: s.name.clone(), bounds: to_rect(s.bounds), work: to_rect(s.work), scale: s.scale.to_f64(), primary: s.primary
+        })
+    }
+    if list.is_empty() || list == d.world.monitors { return false }
+    d.world.set_monitors(move list)
+    for s in mut d.stages { s.close(k) }
+    d.stages.clear()
+    for m in d.world.monitors {
+        if Stage.open(k, m.id, m.bounds, m.scale.to_f32()) is .Some(s) { d.stages.push(move s) }
+    }
+    true
+}
+
+// ---------------------------------------------------------------- windows coming and going
+
+pub fn Desk.manages(d: Desk, id: u64) -> bool { d.known.contains(id) }
+
+/// Looks at a window for the first time: whether we should look after it, and how.
+fn Desk.consider(mut d: Desk, id: u64) -> Option<loom.Opening> needs { win.Os } {
+    if d.known.contains(id) || !win.is_app_window(id) || win.User.is_iconic(id) != 0 { return .None }
+    let path = win.program_of(id)
+    let class = win.class_of(id)
+    if class == win.CLASS_NAME { return .None }
+    let exe = path[file_start(path)..].clone()
+    let verdict = loom.judge(d.settings.rules, exe, win.title_of(id), class)
+    if verdict.ignore { return .None }
+    let program = d.meet(path, exe)
+    let rect = to_rect(win.frame_of(id))
+    d.known.insert(id, Known { id, program, trim: win.trim_of(id), at: .Some(rect), before: rect })
+    .Some(loom.Opening { id, rect, floating: verdict.floating || !win.is_resizable(id), space: verdict.space, share: verdict.share })
+}
+
+fn file_start(path: str) -> u64 {
+    let b: [u8] = path
+    let at: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '\\' || b[i] == '/' { at = i + 1 }
+    }
+    at
+}
+
+fn Desk.meet(mut d: Desk, path: str, exe: str) -> u64 needs { win.Os } {
+    let key = glass.name_key(path)
+    if !d.programs.contains(key) {
+        d.programs.insert(key, Program { name: win.product_name(path) ?? plain_name(exe), path: path.clone() })
+        d.unread.push(key)
+    }
+    key
+}
+
+/// "code.exe" reads better as "Code".
+fn plain_name(exe: str) -> str {
+    let stem: str = if std.text.ascii_lower_str(exe).ends_with(".exe") { exe[..exe.len() - 4].clone() } else { exe.clone() }
+    if stem.is_empty() { return "" }
+    let first = stem.byte(0)
+    if !(first >= 'a' && first <= 'z') { return stem }
+    let out: str = ""
+    out.push_byte(first - 32)
+    out.push(stem[1..])
+    out
+}
+
+/// Takes over the windows already open.
+pub fn Desk.adopt_all(mut d: Desk) needs { win.Os } {
+    let list: Vec<loom.Opening> = []
+    for id in win.top_windows() {
+        if d.consider(id) is .Some(o) { list.push(move o) }
+    }
+    d.world.adopt(move list)
+    let _ = d.world.focused_by_os(win.User.foreground())
+}
+
+/// A window may have appeared. True when we took it in.
+pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
+    let .Some(o) = d.consider(id) else { return false }
+    d.world.open(o)
+}
+
+/// A window has gone, or was put away by the user.
+pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os } {
+    if !d.known.contains(id) { return false }
+    let _ = d.known.remove(id)
+    d.world.close(id)
+}
+
+pub fn Desk.program_of(d: Desk, id: u64) -> Option<view Program> {
+    let .Some(k) = d.known.lookup(id) else { return .None }
+    d.programs.get_view(k.program)
+}
+
+pub fn Desk.icon_of(d: Desk, id: u64) -> u64 { if d.program_of(id) is .Some(p) { p.icon } else { 0 } }
+
+// ---------------------------------------------------------------- making it so
+
+/// Brings the screen to the model, moving what moved. `now` starts the journey.
+pub fn Desk.arrange(mut d: Desk, mut k: Kit, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    let next = d.world.scene()
+    let plays = d.settings.look.motion > 0.0
+    if d.far || d.was_far {
+        d.arrange_far(mut k, move next, now)
+        return
+    }
+    let spring = motion.Spring { duration: TRAVEL.duration * d.settings.look.motion.to_f32(), bounce: TRAVEL.bounce }
+    for m in 0..d.world.monitors.len() {
+        let monitor = d.world.monitors[m].id
+        let bounds = d.world.monitors[m].bounds
+        let moves = d.moves_on(monitor, bounds, next, now)
+        let busy = false
+        for x in moves { if x.from != x.to { busy = true } }
+        if !busy || !plays { continue }
+        for i in 0..d.stages.len() {
+            if d.stages[i].monitor == monitor {
+                let others = d.bystanders(bounds)
+                if d.stages[i].play(mut k, moves, others, spring, now) { d.stages[i].curtain(k) }
+            }
+        }
+    }
+    d.showed.clear()
+    for m in 0..d.world.monitors.len() { d.showed.push((d.world.monitors[m].id, d.world.shown[m])) }
+    d.scene = move next
+    d.place_real(!plays)
+}
+
+/// The same, with the camera far away or on its way back.
+fn Desk.arrange_far(mut d: Desk, mut k: Kit, move next: loom.Scene, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    let spring = motion.Spring { duration: 0.36 * std.num.max(d.settings.look.motion.to_f32(), 0.05), bounce: 0.0 }
+    d.plans.clear()
+    for m in 0..d.world.monitors.len() {
+        let monitor = d.world.monitors[m].id
+        let bounds = d.world.monitors[m].bounds
+        let p = overview(d.world, next, monitor)
+        let moves: Vec<Move> = []
+        for s in p.spots {
+            let known = seat_in(d.scene, s.id).is_some()
+            moves.push(Move {
+                id: s.id, from: if known { .Some(s.near) } else { .None }
+                to: .Some(if d.far { s.rect } else { s.near })
+                zoom: if d.far { p.zoom } else { 1.0 }, focused: next.focus == .Some(s.id)
+            })
+        }
+        for i in 0..d.stages.len() {
+            if d.stages[i].monitor != monitor { continue }
+            let others = if d.stages[i].is_up() { [] } else { d.bystanders(bounds) }
+            if !d.stages[i].play(mut k, moves, others, spring, now) { continue }
+            if d.far {
+                let marks = d.marks_for(p, next, monitor, bounds, d.world.monitors[m].scale.to_f32())
+                d.stages[i].step_back(mut k, p, move marks, spring, now)
+            } else {
+                d.stages[i].step_in(mut k, d.world.shown[m], spring, now)
+            }
+            d.stages[i].curtain(k)
+        }
+        d.plans.push((monitor, move p))
+    }
+    d.was_far = d.far
+    d.showed.clear()
+    for m in 0..d.world.monitors.len() { d.showed.push((d.world.monitors[m].id, d.world.shown[m])) }
+    d.scene = move next
+    d.place_real(false)
+}
+
+fn Desk.marks_for(d: Desk, p: Plan, scene: loom.Scene, monitor: u64, bounds: loom.Rect, scale: f32) -> glass.View<u32> needs { win.Os } {
+    let on: Option<u64> = if d.hover is .Some(h) { .Some(h) } else if d.world.focused_monitor() == .Some(monitor) { scene.focus } else { .None }
+    let name: str = ""
+    let title: str = ""
+    let light = glass.PLAIN_LIGHT
+    if on is .Some(id) {
+        if d.program_of(id) is .Some(x) {
+            name = x.name.clone()
+            light = x.light
+        }
+        title = tidy_title(win.title_of(id), name)
+    }
+    overview_marks(p, bounds, scale, on, name, title, light)
+}
+
+/// Only the writing changed: the mouse is over something else.
+pub fn Desk.remark(mut d: Desk, mut k: Kit, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    for m in 0..d.world.monitors.len() {
+        let monitor = d.world.monitors[m].id
+        for j in 0..d.plans.len() {
+            if d.plans[j].0 != monitor { continue }
+            let marks = d.marks_for(d.plans[j].1, d.scene, monitor, d.world.monitors[m].bounds, d.world.monitors[m].scale.to_f32())
+            for i in 0..d.stages.len() { if d.stages[i].monitor == monitor { d.stages[i].write(mut k, marks.clone(), now) } }
+            k.flush()
+        }
+    }
+}
+
+/// What is under a point of the screen in the overview: a window, or else a workspace.
+pub fn Desk.far_at(d: Desk, x: i32, y: i32) -> (Option<u64>, Option<u32>) {
+    for (monitor, p) in d.plans {
+        if !d.bounds_of(monitor).contains(x, y) { continue }
+        return (p.window_at(x, y), p.card_at(x, y))
+    }
+    (.None, .None)
+}
+
+fn seat_in(s: loom.Scene, id: u64) -> Option<loom.Seat> {
+    for x in s.seats { if x.id == id { return .Some(x) } }
+    .None
+}
+
+fn shifted(r: loom.Rect, dx: i32, dy: i32) -> loom.Rect { loom.Rect { x: r.x + dx, y: r.y + dy, ..r } }
+
+/// What every window does on one monitor, back to front.
+fn Desk.moves_on(d: Desk, monitor: u64, bounds: loom.Rect, next: loom.Scene, now: u64) -> Vec<Move> {
+    let was: u32 = 0
+    for (m, n) in d.showed { if m == monitor { was = n } }
+    let is = d.world.shown_on(monitor) ?? 0
+    // Higher workspaces are further down.
+    let slide: i32 = if was == 0 || was == is { 0 } else if is > was { bounds.h } else { -bounds.h }
+    let out: Vec<Move> = []
+    for pass in 0..2u64 {
+        for s in next.seats {
+            let floats = s.kind != .Tiled
+            if floats != (pass == 1) { continue }
+            let old = seat_in(d.scene, s.id)
+            let here = s.shown && s.monitor == monitor
+            let was_here = if old is .Some(o) { o.shown && o.monitor == monitor } else { false }
+            if !here && !was_here { continue }
+            let from: Option<loom.Rect> = if was_here {
+                if old is .Some(o) { .Some(d.seen_at(o, now)) } else { .None }
+            } else if old is .Some(o) {
+                if o.monitor != monitor && o.shown { .Some(from_side(s.rect, o.rect, bounds)) } else if slide != 0 { .Some(shifted(s.rect, 0, slide)) } else { .None }
+            } else {
+                .None
+            }
+            let to: Option<loom.Rect> = if here {
+                .Some(s.rect)
+            } else if old is .Some(o) {
+                if s.shown { .Some(from_side(o.rect, s.rect, bounds)) } else if slide != 0 { .Some(shifted(o.rect, 0, -slide)) } else { .None }
+            } else {
+                .None
+            }
+            // Out of view before and after, and not crossing: nobody would see it.
+            let a = from ?? to ?? loom.Rect {}
+            let b = to ?? from ?? loom.Rect {}
+            let sweep = loom.Rect.from_edges(std.num.min(a.x, b.x), std.num.min(a.y, b.y), std.num.max(a.right(), b.right()), std.num.max(a.bottom(), b.bottom()))
+            if !sweep.touches(bounds) && !d.on_stage(monitor, s.id) { continue }
+            out.push(Move { id: s.id, from, to, focused: next.focus == .Some(s.id) })
+        }
+        // Windows that closed are gone already: there is no image left to show leaving.
+    }
+    out
+}
+
+fn Desk.on_stage(d: Desk, monitor: u64, id: u64) -> bool {
+    for s in d.stages { if s.monitor == monitor && s.has(id) { return true } }
+    false
+}
+
+fn Desk.seen_at(d: Desk, seat: loom.Seat, now: u64) -> loom.Rect {
+    for s in d.stages {
+        if s.monitor == seat.monitor {
+            if s.seen(seat.id, now) is .Some(r) { return r }
+        }
+    }
+    seat.rect
+}
+
+/// Just outside `bounds`, on the side where `other` is.
+fn from_side(r: loom.Rect, other: loom.Rect, bounds: loom.Rect) -> loom.Rect {
+    if other.center_x() < bounds.x {
+        loom.Rect { x: bounds.x - r.w, ..r }
+    } else if other.center_x() >= bounds.right() {
+        loom.Rect { x: bounds.right(), ..r }
+    } else if other.center_y() < bounds.y {
+        loom.Rect { y: bounds.y - r.h, ..r }
+    } else {
+        loom.Rect { y: bounds.bottom(), ..r }
+    }
+}
+
+/// Visible windows that are not ours to move, back to front.
+fn Desk.bystanders(d: Desk, bounds: loom.Rect) -> Vec<(u64, loom.Rect)> needs { win.Os } {
+    let out: Vec<(u64, loom.Rect)> = []
+    for id in win.top_windows() {
+        if d.known.contains(id) || win.User.is_window_visible(id) == 0 || win.User.is_iconic(id) != 0 || win.is_cloaked(id) { continue }
+        let ex = win.User.get_window_long(id, win.GWL_EXSTYLE)
+        if (ex & win.EX_TOPMOST.to_i64()) != 0 { continue }
+        let class = win.class_of(id)
+        if class == win.CLASS_NAME || class == "Progman" || class == "WorkerW" { continue }
+        let r = to_rect(win.frame_of(id))
+        if r.w < 8 || r.h < 8 || !r.touches(bounds) { continue }
+        loom.place(mut out, 0, (id, r))
+    }
+    out
+}
+
+/// Puts the real windows where the model says: once, and without waiting for any of them.
+/// A window that shrinks keeps its size until the journey ends (`last`), so its image stays whole.
+pub fn Desk.place_real(mut d: Desk, last: bool) needs { win.Os } {
+    for s in d.scene.seats {
+        let .Some(k) = d.known.lookup(s.id) else { continue }
+        let bounds = d.bounds_of(s.monitor)
+        let wanted: Option<loom.Rect> = if s.shown && s.rect.touches(bounds) && !d.spills(s.rect, s.monitor) { .Some(s.rect) } else { .None }
+        let target = wanted ?? parked(s.rect, bounds, d.world.monitors)
+        if !last && wanted.is_some() {
+            if k.at is .Some(now) { target = loom.Rect { w: std.num.max(target.w, now.w), h: std.num.max(target.h, now.h), ..target } }
+        }
+        if k.at == .Some(target) { continue }
+        seat(s.id, target, k.trim, s.kind is .Fullscreen)
+        d.known.insert(s.id, Known { at: .Some(target), ..k })
+    }
+}
+
+fn Desk.bounds_of(d: Desk, monitor: u64) -> loom.Rect {
+    for m in d.world.monitors { if m.id == monitor { return m.bounds } }
+    loom.Rect {}
+}
+
+/// Whether part of it would show on a monitor that is not its own.
+fn Desk.spills(d: Desk, r: loom.Rect, monitor: u64) -> bool {
+    for m in d.world.monitors { if m.id != monitor && m.bounds.touches(r) { return true } }
+    false
+}
+
+/// A place next to its own monitor where no screen reaches, so it keeps its scale.
+fn parked(r: loom.Rect, own: loom.Rect, monitors: Vec<loom.Monitor>) -> loom.Rect {
+    let clear: i32 = 160
+    let spots: [loom.Rect; 4] = [
+        loom.Rect { x: own.x, y: own.bottom() + clear, ..r }
+        loom.Rect { x: own.x, y: own.y - clear - r.h, ..r }
+        loom.Rect { x: own.right() + clear, y: own.y, ..r }
+        loom.Rect { x: own.x - clear - r.w, y: own.y, ..r }
+    ]
+    for s in spots {
+        let free = true
+        for m in monitors { if m.bounds.touches(s) { free = false } }
+        if free { return s }
+    }
+    loom.Rect { x: own.x, y: 30000, ..r }
+}
+
+/// Asks a window to take a place. It answers in its own time.
+fn seat(id: u64, r: loom.Rect, t: win.Trim, full: bool) needs { win.User } {
+    // A maximised window ignores its size until it is a normal one again.
+    if win.User.is_zoomed(id) != 0 { let _ = win.User.show_window_async(id, 4) }
+    let flags = win.SWP_NOACTIVATE | win.SWP_NOZORDER | win.SWP_NOOWNERZORDER | win.SWP_ASYNCWINDOWPOS
+    let b = if full { win.Trim { ..t } } else { t }
+    let _ = win.User.set_window_pos(id, 0, r.x - b.left, r.y - b.top, r.w + b.left + b.right, r.h + b.top + b.bottom, flags)
+}
+
+/// Gives every window back to where it was, or at least to where it can be seen.
+pub fn Desk.give_back(mut d: Desk) needs { win.Os } {
+    for s in d.scene.seats {
+        let .Some(k) = d.known.lookup(s.id) else { continue }
+        let m = d.bounds_of(s.monitor)
+        let at = if s.shown && s.rect.touches(m) { s.rect.kept_in(m) } else { k.before.kept_in(m) }
+        seat(s.id, at, k.trim, false)
+    }
+}
+
+// ---------------------------------------------------------------- focus
+
+/// Gives the keyboard to the window the model says, or to the desktop when there is none.
+pub fn Desk.focus_real(d: Desk) needs { win.Os } {
+    let goal = d.scene.focus ?? win.User.find_window(win.wide("Progman"), 0)
+    if goal == 0 || win.User.foreground() == goal { return }
+    // Windows only lets the program that got the last input change the focus.
+    let _ = win.User.send_input(1, [win.Input { kind: 0 }], 40)
+    let _ = win.User.set_foreground(goal)
+}
+
+// ---------------------------------------------------------------- programs and the mouse
+
+/// Reads a program's icon and the light in it. True when it has one.
+pub fn Desk.read_icon(mut d: Desk, mut k: Kit, program: u64) -> bool needs { win.Os, std.Unsafe } {
+    let .Some(p) = d.programs.get_view(program) else { return false }
+    let .Some(px) = win.icon_of(p.path, 48) else { return false }
+    k.keep_picture(program, px.bgra, px.w, px.h)
+    let read = Program { name: p.name.clone(), path: p.path.clone(), icon: program, light: glass.light_of(px.bgra) }
+    d.programs.insert(program, move read)
+    true
+}
+
+/// The user let go of a window they were moving or resizing by hand.
+pub fn Desk.dropped(mut d: Desk, id: u64) -> bool needs { win.Os } {
+    let .Some(k) = d.known.lookup(id) else { return false }
+    let at = to_rect(win.frame_of(id))
+    let was = k.at ?? at
+    // It is wherever the user left it, so it has to be placed again even if the model stays.
+    d.known.insert(id, Known { at: .Some(at), ..k })
+    if at.w == was.w && at.h == was.h {
+        let p = win.Point {}
+        let _ = win.User.cursor_pos(mut p)
+        let landing = d.world.drop_at(id, p.x, p.y)
+        if landing != .Nowhere { let _ = d.world.land(id, landing) }
+    }
+    let _ = d.world.resized(id, at)
+    true
+}

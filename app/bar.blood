@@ -1,0 +1,126 @@
+/// The islands of one monitor as windows: one that draws them and three small ones, exactly where
+/// each island is, that catch the mouse. The rest of the top of the screen stays clickable.
+namespace app
+
+pub struct Strand {
+    pub monitor: u64
+    pub bounds: loom.Rect
+    pub scale: f32
+    /// Draws; clicks go through it.
+    priv picture: u64
+    /// Catches the mouse: window, and where it is inside the picture.
+    priv touch: Vec<(u64, loom.Rect)>
+    priv ui: Surface<Tap>
+    /// Stands for the reserved strip of screen.
+    priv anchor: u64
+    priv last: u64 = 0
+}
+
+const CANVAS_H: f32 = 84.0
+/// The islands and the air above them.
+pub const RESERVED: f32 = 44.0
+const ISLANDS: [str; 3] = ["hand", "strip", "status"]
+
+pub fn Strand.open(k: Kit, m: loom.Monitor) -> Strand needs { win.Os, std.Unsafe } {
+    let scale = m.scale.to_f32()
+    let b = m.bounds
+    let picture = win.create(.Picture, "loomwm", b.x, b.y, b.w, (CANVAS_H * scale).to_i32())
+    let touch: Vec<(u64, loom.Rect)> = []
+    for _ in 0..3u64 { touch.push((win.create(.Touch, "loomwm touch", b.x, b.y, 1, 1), loom.Rect {})) }
+    let anchor = win.create(.Touch, "loomwm bar", b.x, b.y, 1, 1)
+    win.reserve_top(anchor, win.RectL { left: b.x, top: b.y, right: b.right(), bottom: b.bottom() }, (RESERVED * scale).to_i32(), win.WM_RELAY)
+    Strand { monitor: m.id, bounds: b, scale, picture, touch, ui: Surface.open(k, picture, scale), anchor }
+}
+
+pub fn Strand.close(mut s: Strand, k: Kit) needs { win.Os, std.Unsafe } {
+    win.release_top(s.anchor)
+    s.ui.close(k)
+    for (h, _) in s.touch { let _ = win.User.destroy_window(h) }
+    let _ = win.User.destroy_window(s.anchor)
+    let _ = win.User.destroy_window(s.picture)
+}
+
+pub fn Strand.show(mut s: Strand, mut k: Kit, b: Bar, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    let first = s.last == 0
+    s.last = now
+    s.ui.show(mut k, islands(b), s.bounds.w, (CANVAS_H * s.scale).to_i32(), now)
+    for i in 0..ISLANDS.len() {
+        let .Some(a) = s.ui.area_named(ISLANDS[i]) else { continue }
+        let at = loom.Rect.of((a.x * s.scale).to_i32(), 0, (a.w * s.scale).round().to_i32(), ((a.y + a.h) * s.scale).round().to_i32())
+        let (h, was) = s.touch[i]
+        if at != was {
+            win.move_to(h, s.bounds.x + at.x, s.bounds.y + at.y, at.w, at.h)
+            s.touch[i] = (h, at)
+        }
+        if first { win.show(h) }
+    }
+    if first { win.show(s.picture) }
+}
+
+/// Back on top of whatever has just been shown.
+pub fn Strand.raise(s: Strand) needs { win.Os } {
+    let keep = win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER
+    let _ = win.User.set_window_pos(s.picture, win.HWND_TOPMOST, 0, 0, 0, 0, keep)
+    for (h, _) in s.touch { let _ = win.User.set_window_pos(h, win.HWND_TOPMOST, 0, 0, 0, 0, keep) }
+}
+
+pub fn Strand.hide(s: Strand) needs { win.Os } {
+    win.hide(s.picture)
+    for (h, _) in s.touch { win.hide(h) }
+}
+
+pub fn Strand.unhide(s: Strand) needs { win.Os } {
+    win.show(s.picture)
+    for (h, _) in s.touch { win.show(h) }
+}
+
+pub fn Strand.tick(mut s: Strand, mut k: Kit, now: u64) -> Option<u64> needs { win.Os, std.Unsafe } { s.ui.tick(mut k, now) }
+
+/// Where in the picture a message for one of our windows happened, if it is one of them.
+pub fn Strand.point(s: Strand, m: win.Msg) -> Option<(i32, i32)> {
+    let x = (m.lparam & 0xFFFF).to_i16().to_i32()
+    let y = ((m.lparam >> 16) & 0xFFFF).to_i16().to_i32()
+    for (h, at) in s.touch {
+        if h == m.hwnd { return .Some((at.x + x, at.y + y)) }
+    }
+    .None
+}
+
+pub fn Strand.owns(s: Strand, hwnd: u64) -> bool {
+    for (h, _) in s.touch { if h == hwnd { return true } }
+    hwnd == s.picture || hwnd == s.anchor
+}
+
+/// Follows the mouse. Answers what was clicked.
+pub fn Strand.mouse(mut s: Strand, mut k: Kit, m: win.Msg, now: u64) -> Option<Tap> needs { win.Os, std.Unsafe } {
+    match m.message {
+        // WM_MOUSEMOVE
+        0x0200 => {
+            if s.point(m) is .Some((x, y)) {
+                let t = win.TrackMouse { hwnd: m.hwnd }
+                let _ = win.User.track_mouse_leave(mut t)
+                if s.ui.pointer(mut k, x, y, now) {
+                    let hand: u64 = if s.ui.over_button() { 32649 } else { 32512 }
+                    let _ = win.User.set_window_long(m.hwnd, win.GWL_USERDATA, win.User.load_cursor(0, hand).to_i64())
+                }
+            }
+            .None
+        }
+        // WM_MOUSELEAVE
+        0x02A3 => {
+            s.ui.pointer_gone(mut k, now)
+            .None
+        }
+        // WM_LBUTTONDOWN
+        0x0201 => {
+            s.ui.press(k, now)
+            .None
+        }
+        // WM_LBUTTONUP
+        0x0202 => {
+            let .Some(i) = s.ui.lift(k, now) else { return .None }
+            s.ui.view.nodes[i].press
+        }
+        _ => .None
+    }
+}

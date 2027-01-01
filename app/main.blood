@@ -1,0 +1,13 @@
+namespace app
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, std.sys.SystemStdio, std.sys.SystemEnv, win.Os } {
+        let log = false
+        for a in std.os.args() { if a == "--log" { log = true } }
+        let (settings, _) = loom.Settings.load("")
+        if !win.register_class() { return 2 }
+        let .Some(kit) = Kit.open() else { return 3 }
+        let p = kit.p
+        provide { TypeRuler(p) } { run(move kit, move settings, log) }
+    }
+}

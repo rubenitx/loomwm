@@ -1,0 +1,196 @@
+/// The three islands at the top of a monitor: the window in hand, where everything is, and the time.
+namespace app
+
+/// A window in the strip, as the island shows it.
+@derive(Copy, Eq, Show)
+pub struct Cell {
+    pub window: u64
+    /// Number of its icon in the kit.
+    pub icon: u64
+    /// Whether it is on the monitor right now or further along the strip.
+    pub seen: bool = true
+    pub focused: bool = false
+}
+
+pub struct Group {
+    pub number: u32
+    pub name: str = ""
+    pub cells: Vec<Cell>
+}
+
+pub struct Bar {
+    pub app_name: str = ""
+    pub title: str = ""
+    pub groups: Vec<Group>
+    /// Number of the workspace this monitor shows.
+    pub shown: u32 = 1
+    pub light: u32 = glass.PLAIN_LIGHT
+    pub clock: str = ""
+    pub date: str = ""
+    /// Percent and whether it is charging; none on a desktop computer.
+    pub battery: Option<(u32, bool)> = .None
+    pub theme: glass.Theme = glass.OBSIDIAN
+}
+
+@derive(Copy, Eq, Show)
+pub enum Tap {
+    Window(u64)
+    Space(u32)
+    Menu
+    Status
+}
+
+pub const ISLAND_H: f32 = 36.0
+pub const ISLAND_TOP: f32 = 8.0
+const EDGE: f32 = 12.0
+const WIDE_CELL: f32 = 28.0
+const SMALL_CELL: f32 = 21.0
+
+fn island(t: glass.Theme) -> glass.Look {
+    glass.Look { top: t.body, bottom: t.body_low, radius: 18.0, rim: t.rim, depth: .Island }
+}
+
+/// How wide a group is, and where its first icon goes.
+fn group_size(g: Group, open: bool) -> (f32, f32) {
+    let label: f32 = if open && !g.name.is_empty() { 24.0 + g.name.len().to_f32() * 7.0 } else { 25.0 }
+    let cells = g.cells.len().to_f32() * (if open { WIDE_CELL } else { SMALL_CELL })
+    (label + cells + (if g.cells.is_empty() { 0.0 } else if open { 7.0 } else { 4.0 }), label)
+}
+
+pub fn islands(b: Bar) -> glass.View<Tap> {
+    let t = b.theme
+    let v = glass.View.new<Tap>()
+    v.springs_all(motion.Spring { duration: 0.36, bounce: 0.12 })
+    v.stack("bar", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {}) { v =>
+        v.enters(.Cut)
+        v.row("left", glass.Frame { w: .Fill(1.0), pad: glass.Edges { left: EDGE, top: ISLAND_TOP, ..glass.Edges {} } }, glass.Look {}) { v =>
+            v.enters(.Cut)
+            in_hand(mut v, b)
+        }
+        v.row("middle", glass.Frame { w: .Fill(1.0), pad: glass.Edges { top: ISLAND_TOP, ..glass.Edges {} }, justify: .Center }, glass.Look {}) { v =>
+            v.enters(.Cut)
+            strip(mut v, b)
+        }
+        v.row("right", glass.Frame { w: .Fill(1.0), pad: glass.Edges { top: ISLAND_TOP, right: EDGE, ..glass.Edges {} }, justify: .End }, glass.Look {}) { v =>
+            v.enters(.Cut)
+            v.row("status", glass.Frame { h: .Fixed(ISLAND_H), pad: glass.Edges.xy(15.0, 0.0), gap: 10.0, align: .Center }, island(t)) { v =>
+                v.enters(.Rise(-30.0), 0.10)
+                v.tap(.Status)
+                if b.battery is .Some((percent, charging)) { battery(mut v, t, percent, charging) }
+                v.text(b.date, glass.Face { size: 13.0, weight: 500 }, t.ink2)
+                v.text(b.clock, glass.Face { size: 13.0, weight: 650 }, t.ink)
+            }
+        }
+    }
+    v
+}
+
+/// The window in hand: our mark, which opens the menu, and what you are working on.
+fn in_hand(mut v: glass.View<Tap>, b: Bar) {
+    let t = b.theme
+    v.row("hand", glass.Frame { h: .Fixed(ISLAND_H), pad: glass.Edges { left: 5.0, right: 15.0, ..glass.Edges {} }, gap: 7.0, align: .Center, max_w: 460.0 }, island(t)) { v =>
+        v.enters(.Rise(-30.0), 0.05)
+        v.stack("mark", glass.Frame { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center }, glass.Look { radius: 13.0 }) { v =>
+            v.tap(.Menu)
+            v.hot(glass.Look { radius: 13.0, top: t.raised })
+            v.glyph(.Mark, 20.0, t.ink)
+        }
+        if b.app_name.is_empty() {
+            v.text("loomwm", glass.Face { size: 13.0, weight: 600 }, t.ink2)
+        } else {
+            v.text(b.app_name, glass.Face { size: 13.0, weight: 650 }, t.ink)
+            if !b.title.is_empty() { v.text(b.title, glass.Face { size: 13.0, weight: 480 }, t.ink2) }
+        }
+    }
+}
+
+/// Where everything is: one group per workspace, and under the icons the thread, lit along what
+/// the monitor is showing and brightest where you are.
+fn strip(mut v: glass.View<Tap>, b: Bar) {
+    let t = b.theme
+    let total: f32 = 8.0
+    for g in b.groups { total += group_size(g, g.number == b.shown).0 }
+    v.stack("strip", glass.Frame { w: .Fixed(total), h: .Fixed(ISLAND_H) }, island(t)) { v =>
+        v.enters(.Rise(-30.0))
+        let x: f32 = 4.0
+        for g in b.groups {
+            let (w, _) = group_size(g, g.number == b.shown)
+            if g.number == b.shown {
+                v.block("here", glass.Frame { at: .Some((x, 4.0)), w: .Fixed(w), h: .Fixed(28.0) }, glass.Look { top: t.raised, radius: 14.0, rim: t.rim * 0.35 })
+            }
+            x += w
+        }
+        x = 4.0
+        for g in b.groups {
+            let open = g.number == b.shown
+            let (w, first) = group_size(g, open)
+            v.item(g.number.to_u64(), .Stack, glass.Frame { at: .Some((x, 4.0)), w: .Fixed(w), h: .Fixed(28.0) }, glass.Look { radius: 14.0 }) { v =>
+                v.enters(.Pop(0.7))
+                v.tap(.Space(g.number))
+                if !open { v.hot(glass.Look { radius: 14.0, top: t.hint }) }
+                v.row("label", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(first), h: .Fixed(28.0), align: .Center, pad: glass.Edges { left: 11.0, ..glass.Edges {} }, gap: 6.0 }, glass.Look {}) { v =>
+                    v.text("${g.number}", glass.Face { size: 12.5, weight: 650 }, if open { t.ink } else { t.ink2 })
+                    if open && !g.name.is_empty() { v.text(g.name, glass.Face { size: 12.5, weight: 550 }, t.ink2) }
+                }
+            }
+            x += w
+        }
+        x = 4.0
+        for g in b.groups {
+            let open = g.number == b.shown
+            let (w, first) = group_size(g, open)
+            let cell = if open { WIDE_CELL } else { SMALL_CELL }
+            for i in 0..g.cells.len() {
+                let c = g.cells[i]
+                let left = x + first + i.to_f32() * cell
+                v.item(c.window, .Stack, glass.Frame { at: .Some((left, 4.0)), w: .Fixed(cell), h: .Fixed(28.0), align: .Center, justify: .Center }, glass.Look { radius: 8.0 }) { v =>
+                    v.enters(.Pop(0.5))
+                    v.tap(.Window(c.window))
+                    v.hot(glass.Look { radius: 8.0, scale: 1.1 })
+                    let side: f32 = if open { 19.0 } else { 15.0 }
+                    let fade: f32 = if open && c.seen { 1.0 } else if open { 0.5 } else { 0.8 }
+                    v.picture(c.icon, side, glass.Look { fade })
+                }
+            }
+            if open { thread(mut v, b, g, x + first) }
+            x += w
+        }
+    }
+}
+
+const THREAD_Y: f32 = 29.0
+
+fn thread(mut v: glass.View<Tap>, b: Bar, g: Group, x: f32) {
+    let t = b.theme
+    let n = g.cells.len()
+    if n == 0 { return }
+    let line = glass.Frame { h: .Fixed(2.0), ..glass.Frame {} }
+    v.block("thread", glass.Frame { at: .Some((x + 4.0, THREAD_Y)), w: .Fixed(n.to_f32() * WIDE_CELL - 8.0), ..line }, glass.Look { top: t.line, radius: 1.0 })
+    let from: u64 = n
+    let to: u64 = 0
+    for i in 0..n {
+        if g.cells[i].seen {
+            from = std.num.min(from, i)
+            to = i + 1
+        }
+    }
+    if to > from {
+        let w = (to - from).to_f32() * WIDE_CELL - 8.0
+        v.block("seen", glass.Frame { at: .Some((x + from.to_f32() * WIDE_CELL + 4.0, THREAD_Y)), w: .Fixed(w), ..line }, glass.Look { top: t.ink3, radius: 1.0 })
+    }
+    for i in 0..n {
+        if g.cells[i].focused {
+            v.block("light", glass.Frame { at: .Some((x + i.to_f32() * WIDE_CELL + 4.0, THREAD_Y)), w: .Fixed(WIDE_CELL - 8.0), ..line }, glass.Look { top: b.light, radius: 1.0, glow: b.light })
+        }
+    }
+}
+
+fn battery(mut v: glass.View<Tap>, t: glass.Theme, percent: u32, charging: bool) {
+    let color: u32 = if charging { 0xFF7BE08A } else if percent <= 15 { 0xFFFF7A66 } else { t.ink }
+    v.row("battery", glass.Frame { gap: 2.0, align: .Center }, glass.Look {}) { v =>
+        v.stack("cell", glass.Frame { w: .Fixed(23.0), h: .Fixed(11.0) }, glass.Look { top: t.raised_hot, radius: 3.5 }) { v =>
+            v.block("charge", glass.Frame { at: .Some((1.5, 1.5)), w: .Fixed(std.num.max(percent.to_f32() / 5.0, 2.0)), h: .Fixed(8.0) }, glass.Look { top: color, radius: 2.2 })
+        }
+        v.block("tip", glass.Frame { w: .Fixed(1.5), h: .Fixed(4.0) }, glass.Look { top: t.raised_hot, radius: 0.7 })
+    }
+}

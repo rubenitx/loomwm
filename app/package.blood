@@ -1,0 +1,14 @@
+/// loomwm itself: the window manager and its islands.
+Package {
+    name: "app"
+    version: "0.2.0"
+    entry: "app.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
+    ffi: Ffi { symbols: ["@indirect"] }
+    deps: [
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "loom" }
+        Dep { name: "glass" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+}

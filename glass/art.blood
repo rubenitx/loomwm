@@ -106,29 +106,35 @@ pub fn shadow(radius: f64, short: f64, casts: [Cast]) -> Art {
     let n = exponent(radius, extent)
     let inset = std.f64.ceil(extent).to_u32() + reach
     let side = inset * 2 + 2
-    let w = side.to_u64()
-    let half = side.to_f64() / 2.0
-    let body = half - reach.to_f64()
-    let solid: Vec<f64> = Vec.with_capacity<f64>(w * w)
-    for row in 0..side {
-        for col in 0..side {
-            solid.push(cover(col.to_f64() + 0.5 - half, row.to_f64() + 0.5 - half, body, extent, n))
+    // The same from left to right and, until it falls, from top to bottom: a quarter of it says it all.
+    let q = (side / 2).to_u64()
+    let half = q.to_f64()
+    let solid: Vec<f64> = Vec.with_capacity<f64>(q * q)
+    for row in 0..q {
+        for col in 0..q {
+            solid.push(cover(col.to_f64() + 0.5 - half, row.to_f64() + 0.5 - half, half - reach.to_f64(), extent, n))
         }
     }
-    let sum: Vec<f64> = Vec.filled(w * w, 0.0)
+    let sum: Vec<f64> = Vec.filled(q * q * 2, 0.0)
     for c in casts {
-        let soft = blurred(solid, w, c.blur)
+        let soft = blurred(solid, q, c.blur)
         let down = c.down.round().to_u64()
-        for row in down..w {
-            for col in 0..w {
-                sum[row * w + col] += soft[(row - down) * w + col] * c.dark
-            }
+        for row in down..q * 2 {
+            let from = folded(row - down, q) * q
+            for col in 0..q { sum[row * q + col] += soft[from + col] * c.dark }
         }
     }
-    let alpha: Vec<u8> = Vec.with_capacity<u8>(w * w)
-    for i in 0..w * w { alpha.push(to_byte(sum[i] * (1.0 - solid[i]))) }
+    let alpha: Vec<u8> = Vec.with_capacity<u8>(q * q * 4)
+    for row in 0..q * 2 {
+        let shape = folded(row, q) * q
+        for col in 0..q { alpha.push(to_byte(sum[row * q + col] * (1.0 - solid[shape + col]))) }
+        for col in 0..q { alpha.push(alpha[row * q * 2 + q - 1 - col]) }
+    }
     Art { side, inset: inset - 1, reach, alpha }
 }
+
+/// Where row or column `i` of a square is in its first quarter, of side `q`.
+fn folded(i: u64, q: u64) -> u64 { if i < q { i } else { q * 2 - 1 - i } }
 
 /// Light spilling from a bar or a dot: strongest at the edge, gone at `reach`.
 pub fn glow(radius: f64, short: f64, blur: f64, strength: f64) -> Art {
@@ -136,14 +142,14 @@ pub fn glow(radius: f64, short: f64, blur: f64, strength: f64) -> Art {
     a
 }
 
-/// A square of side `w` out of focus by `sigma`; outside the square is empty. Three averages in a row
-/// look like the bell of a lens and, unlike it, cost the same however soft the shadow is.
-fn blurred(src: Vec<f64>, w: u64, sigma: f64) -> Vec<f64> {
+/// A quarter, of side `q`, of a square out of focus by `sigma`; outside the square is empty. Three averages
+/// in a row look like the bell of a lens and, unlike it, cost the same however soft the shadow is.
+fn blurred(src: Vec<f64>, q: u64, sigma: f64) -> Vec<f64> {
     let out = src.clone()
     for r in averages(sigma) {
         if r == 0 { continue }
-        out = averaged(out, w, r, 1, w)
-        out = averaged(out, w, r, w, 1)
+        out = averaged(out, q, r, 1, q)
+        out = averaged(out, q, r, q, 1)
     }
     out
 }
@@ -159,17 +165,17 @@ fn averages(sigma: f64) -> [u64; 3] {
     [if n > 0 { r } else { r + 1 }, if n > 1 { r } else { r + 1 }, if n > 2 { r } else { r + 1 }]
 }
 
-/// The average of each pixel with its `r` neighbours at both sides along lines whose pixels are `step`
-/// apart; `next` leads to the following line.
-fn averaged(src: Vec<f64>, w: u64, r: u64, step: u64, next: u64) -> Vec<f64> {
+/// The average of each pixel with its `r` neighbours at both sides, in lines whose pixels are `step` apart
+/// and go on folded; `next` leads to the following line.
+fn averaged(src: Vec<f64>, q: u64, r: u64, step: u64, next: u64) -> Vec<f64> {
     let out: Vec<f64> = Vec.filled(src.len(), 0.0)
     let all = (2 * r + 1).to_f64()
-    for line in 0..w {
+    for line in 0..q {
         let base = line * next
         let sum: f64 = 0.0
-        for i in 0..std.num.min(r, w) { sum += src[base + i * step] }
-        for i in 0..w {
-            if i + r < w { sum += src[base + (i + r) * step] }
+        for i in 0..std.num.min(r, q * 2) { sum += src[base + folded(i, q) * step] }
+        for i in 0..q {
+            if i + r < q * 2 { sum += src[base + folded(i + r, q) * step] }
             out[base + i * step] = sum / all
             if i >= r { sum -= src[base + (i - r) * step] }
         }
@@ -231,14 +237,16 @@ fn exactly_blurred(src: Vec<f64>, w: u64, sigma: f64) -> Vec<f64> {
 }
 
 test "three averages are as soft as a lens, to the eye" {
-    let w: u64 = 40
+    let (w, q): (u64, u64) = (40, 20)
     let square: Vec<f64> = []
     for row in 0..w { for col in 0..w { square.push(if row >= 14 && row < 26 && col >= 14 && col < 26 { 1.0 } else { 0.0 }) } }
+    let quarter: Vec<f64> = []
+    for row in 0..q { for col in 0..q { quarter.push(square[row * w + col]) } }
     for sigma in [1.2f64, 2.5, 4.0, 7.5] {
-        let (fast, exact) = (blurred(square, w, sigma), exactly_blurred(square, w, sigma))
+        let (fast, exact) = (blurred(quarter, q, sigma), exactly_blurred(square, w, sigma))
         // Of the darkest shadow there is, 0.42, that is four steps in 255.
-        for i in 0..w * w { assert (fast[i] - exact[i]).abs() < 0.04 }
+        for row in 0..w { for col in 0..w { assert (fast[folded(row, q) * q + folded(col, q)] - exact[row * w + col]).abs() < 0.04 } }
     }
     // Nothing is out of focus by nothing.
-    assert blurred(square, w, 0.0) == square
+    assert blurred(quarter, q, 0.0) == quarter
 }

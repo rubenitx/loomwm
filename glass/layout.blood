@@ -16,6 +16,38 @@ pub layer Ruler.Plain: Ruler {
     }
 }
 
+/// What [[Ruler.Known]] has measured: the size of each text, by what it says and how it is set.
+struct Sizes { known: Map<u64, (f32, f32)> }
+
+/// A memory for [[Ruler.Known]], as an address.
+pub fn remembering() -> u64 { std.hot.box_new(Sizes { known: Map.new() }) }
+
+/// What was measured under `what`, or what `ask` says of it now.
+fn recalled(memory: u64, what: u64, ask: () -> (f32, f32)) -> (f32, f32) {
+    let found: Option<(f32, f32)> = std.hot.with_box<Sizes, Option<(f32, f32)>>(memory) { s => s.known.lookup(what) }
+    if found is .Some(size) { return size }
+    let size = ask()
+    std.hot.with_box_mut<Sizes, ()>(memory) { s =>
+        // Titles come and go for days.
+        if s.known.len() >= 4096 { s.known = Map.new() }
+        s.known.insert(what, size)
+    }
+    size
+}
+
+/// Measures each text once. While something moves, or the pointer goes over a list, the same words are laid
+/// out again and again, and asking the system for them every time took longer than all the rest.
+pub layer Ruler.Known(memory: u64): Ruler needs { Ruler } {
+    fn text(text: str, face: Face, max_w: f32, scale: f32) -> (f32, f32) {
+        let set = (face.size * 64.0).to_u64() * 4096 + face.weight.to_u64()
+        let what = child_key(child_key(name_key(text), set), (scale * 1000.0).to_u64())
+        // In one line it is as long as it is, in any room it fits in.
+        let whole = recalled(memory, what) { Ruler.text(text, Face { wrap: false, ..face }, 100000.0, scale) }
+        if whole.0 <= max_w { return whole }
+        recalled(memory, child_key(what, (std.num.max(max_w, 0.0) * 64.0).to_u64() * 2 + (if face.wrap { 1 } else { 0 }))) { Ruler.text(text, face, max_w, scale) }
+    }
+}
+
 /// Lays out the whole view in a window of `w` x `h` and returns it.
 pub fn View.laid<M>(move v: View<M>, w: f32, h: f32, scale: f32 = 1.0) -> View<M> needs { Ruler } {
     if v.nodes.is_empty() { return move v }

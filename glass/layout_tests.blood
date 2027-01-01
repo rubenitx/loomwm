@@ -144,3 +144,35 @@ test "the ring goes round one box, which also lights up as under the pointer" {
     v.ring(0, 2, 0xFF00FF00)
     assert v.nodes[order[2]].look.top == 3 && v.nodes[order[2]].look.ring == 0xFF00FF00
 }
+
+/// Counts what it is asked, at an address.
+layer Counting(asked: u64): glass.Ruler {
+    fn text(text: str, face: glass.Face, max_w: f32, scale: f32) -> (f32, f32) {
+        std.hot.with_box_mut<u64, ()>(asked) { n => n += 1 }
+        provide { glass.Ruler.Plain } { glass.Ruler.text(text, face, max_w, scale) }
+    }
+}
+
+test "what has been measured is not measured again, and comes out the same" {
+    let asked = std.hot.box_new<u64>(0)
+    let times: fn(u64) -> u64 = { at => std.hot.with_box<u64, u64>(at) { n => n } }
+    let small = glass.Face { size: 13.0 }
+    let plain: fn(str, glass.Face, f32) -> (f32, f32) = { text, face, room =>
+        let size: (f32, f32) = (0.0, 0.0)
+        provide { glass.Ruler.Plain } { size = glass.Ruler.text(text, face, room, 1.25) }
+        size
+    }
+    provide { Counting(asked), glass.Ruler.Known(glass.remembering()) } {
+        for room in [400.0f32, 90.0, 400.0, 200.0, 90.0] { assert glass.Ruler.text("Microsoft Edge", small, room, 1.25) == plain("Microsoft Edge", small, room) }
+        // Whole, whatever the room it fits in, and once more where it does not.
+        assert times(asked) == 2
+        let lines = glass.Face { size: 13.0, wrap: true }
+        for _ in 0..3u64 { assert glass.Ruler.text("one line after another", lines, 60.0, 1.25) == plain("one line after another", lines, 60.0) }
+        assert times(asked) == 4
+        // Another size, weight or scale is another text.
+        let _ = glass.Ruler.text("Microsoft Edge", glass.Face { size: 14.0 }, 400.0, 1.25)
+        let _ = glass.Ruler.text("Microsoft Edge", glass.Face { size: 13.0, weight: 650 }, 400.0, 1.25)
+        let _ = glass.Ruler.text("Microsoft Edge", small, 400.0, 1.0)
+        assert times(asked) == 7
+    }
+}

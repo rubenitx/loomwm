@@ -16,6 +16,6 @@ pub fn main() -> u8 {
         if !win.register_class() { return 2 }
         let .Some(kit) = Kit.open() else { return 3 }
         let p = kit.p
-        provide { TypeRuler(p) } { run(move kit, Store.open(), log) }
+        provide { TypeRuler(p), glass.Ruler.Known(glass.remembering()) } { run(move kit, Store.open(), log) }
     }
 }

@@ -1055,6 +1055,7 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
             // It has told the shell that it is over, and the taskbar would stay on top of ours.
             if k.bare { win.tell_fullscreen(s.id, true) }
             d.known.insert(s.id, Known { bare: !k.bare, ..k })
+            d.again = now + SECOND / 4
             continue
         }
         if win.User.is_zoomed(s.id) != 0 && !whole && !(s.kind is .Floating) {
@@ -1068,6 +1069,19 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
         }
         let .Some(put) = k.at else { continue }
         if !put.touches(d.bounds_of(s.monitor)) { continue }
+        if real != put && !win.answers(s.id) {
+            // Its program is busy and has not got to what we asked: where it is says nothing of where it wants to be.
+            d.again = now + SECOND / 2
+            continue
+        }
+        if !in_sight(d.world.monitors, real) {
+            // Out of sight is where we put windows, never where one is taken by hand or goes by itself.
+            if strays < 3 {
+                d.known.insert(s.id, Known { at: .None, strays: strays + 1, strayed: now, ..k })
+                changed = true
+            }
+            continue
+        }
         let trim = win.trim_of(s.id)
         if trim != k.trim {
             // Its borders are not what we counted on, so it is a few pixels off.

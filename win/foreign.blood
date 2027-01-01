@@ -146,6 +146,13 @@ pub fn is_resizable(hwnd: u64) -> bool needs { User } {
     (User.get_window_long(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0
 }
 
+/// Whether its program is listening now, or is busy at something.
+pub fn answers(hwnd: u64) -> bool needs { User } {
+    let result: u64 = 0
+    // WM_NULL, and the flags of [[least_size_of]].
+    User.is_hung(hwnd) == 0 && User.ask(hwnd, 0, 0, 0, 3, 20, mut result) != 0
+}
+
 /// The smallest its program lets a window be, as it is seen. Zeros when it does not say, or does
 /// not answer at once.
 pub fn least_size_of(hwnd: u64, t: Trim) -> Point needs { User } {

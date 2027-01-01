@@ -1418,6 +1418,49 @@ pub fn Desk.focus_real(d: Desk, insist: bool) needs { win.Os } {
     win.hand_keyboard(goal)
 }
 
+/// What floats stays over the rest of its workspace, and a window in full screen over everything in it. Windows
+/// puts on top whatever gets the keyboard, so a window of the strip that has got over a floating one goes right
+/// under it: each of those, the rearmost first, with the one it goes under. Its dialogs stay where they are, and
+/// so does what its user has pinned on top of everything: under any other, Windows would take its pin away.
+pub fn Desk.sinking(d: Desk) -> Vec<(u64, u64)> needs { win.Os } {
+    let out: Vec<(u64, u64)> = []
+    let stack: Vec<u64> = []
+    for m in d.world.monitors {
+        let (up, down): (Vec<u64>, Vec<u64>) = ([], [])
+        let full: Vec<u64> = []
+        for s in d.scene.seats {
+            if s.monitor != m.id || !s.shown || win.is_on_top(s.id) { continue }
+            match s.kind { .Floating => up.push(s.id), .Tiled => down.push(s.id), .Fullscreen => full.push(s.id) }
+        }
+        if up.is_empty() { continue }
+        if !full.is_empty() {
+            for x in up { down.push(x) }
+            up = move full
+        }
+        if stack.is_empty() { stack = win.top_windows() }
+        let (sink, under) = out_of_order(stack, up, down)
+        for id in sink { out.push((id, under)) }
+    }
+    out
+}
+
+/// Which of `down` are over some of `up` in a `stack` from front to back, the rearmost first, and the one of `up`
+/// that they have to go right under.
+fn out_of_order(stack: Vec<u64>, up: Vec<u64>, down: Vec<u64>) -> (Vec<u64>, u64) {
+    let lowest: u64 = 0
+    for i in 0..stack.len() { if up.contains(stack[i]) { lowest = i } }
+    let sink: Vec<u64> = []
+    for i in 0..lowest { if down.contains(stack[lowest - 1 - i]) { sink.push(stack[lowest - 1 - i]) } }
+    (sink, if stack.is_empty() { 0 } else { stack[lowest] })
+}
+
+test "what floats stays over the strip, and the strip keeps its own order under it" {
+    // 7 and 8 float. 1 has just got the keyboard, and 2 was over them already; 9 is nobody's.
+    assert out_of_order([1, 9, 2, 7, 3, 8, 4], [7, 8], [1, 2, 3, 4]) == ([3, 2, 1], 8)
+    assert out_of_order([7, 8, 1, 2], [7, 8], [1, 2]) == ([], 8)
+    assert out_of_order([1, 2], [7], [1, 2]) == ([], 1)
+}
+
 // ---------------------------------------------------------------- programs and the mouse
 
 /// The icon of a program has been read: it is shown from now on, and the light in it is the program's.

@@ -227,6 +227,11 @@ pub fn is_there(hwnd: u64) -> bool needs { User, Dwm } {
     User.is_window(hwnd) != 0 && User.is_window_visible(hwnd) != 0 && User.is_iconic(hwnd) == 0 && !is_cloaked(hwnd)
 }
 
+/// Puts a window right under another one, in its own time and without touching the keyboard.
+pub fn put_under(hwnd: u64, over: u64) needs { User } {
+    let _ = User.set_window_pos(hwnd, over.to_i64(), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS)
+}
+
 /// Every top-level window, front to back.
 pub fn top_windows() -> Vec<u64> needs { User } {
     let out: Vec<u64> = []

@@ -105,9 +105,13 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
                 if !r.paused && r.desk.painted_by() is .Some(by) { r.soon(if by > now { by } else { now + SECOND }, .LookOver) }
                 if r.desk.again > now { r.soon(r.desk.again, .LookOver) }
                 if r.nobody_has_it() { r.soon(now + SECOND * 3 / 10, .Nobody) }
+                r.keep_order()
             }
             .Nobody => if r.nobody_has_it() { r.desk.focus_real(true) }
-            .Edge => r.aura.insist()
+            .Edge => {
+                r.aura.insist()
+                r.keep_order()
+            }
             .Heed => {
                 r.desk.heed(r.desk.scene.focus)
                 r.soon(now, .LookOver)

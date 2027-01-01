@@ -339,6 +339,7 @@ fn Running.settle(mut r: Running, insist: bool, now: u64) needs { Outside, std.U
     r.guard.note(r.places())
     r.soon(now + 2 * SECOND, .Remember)
     if !r.desk.far && !r.is_open() { r.desk.focus_real(insist) }
+    r.keep_order()
     if r.desk.scene.focus is .Some(id) {
         r.recent.retain { x => x != id }
         loom.place(mut r.recent, 0, id)
@@ -421,6 +422,14 @@ fn Running.mark_focus(mut r: Running) needs { win.Os, std.Unsafe } {
     }
     if moving { r.aura.dim() }
     r.aura.mark(mut r.kit, id, light, at, scale, if moving && how is .Aura { .Thread } else { how })
+    r.keep_order()
+}
+
+/// What floats stays over the strip, and the light under its window. Paused, every window stays where it is.
+fn Running.keep_order(r: Running) needs { win.Os } {
+    let sinking: Vec<(u64, u64)> = if r.paused { [] } else { r.desk.sinking() }
+    r.aura.follow(sinking)
+    for (id, under) in sinking { win.put_under(id, under) }
 }
 
 /// Opens or closes the overview.
@@ -1093,6 +1102,7 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
             r.front = id
             r.front_of = win.process_of(id)
             r.leads = takes_elsewhere(id)
+            if r.desk.manages(id) { r.keep_order() }
             // The overview has lost the keyboard to the Start menu, another program... It gets out of
             // the way, and leaves the keyboard where it is.
             if r.desk.far && win.class_of(id) != win.CLASS_NAME && r.turn_camera(false) {

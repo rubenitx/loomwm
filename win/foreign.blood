@@ -135,8 +135,9 @@ pub fn least_size_of(hwnd: u64, t: Trim) -> Point needs { User } {
     if User.is_hung(hwnd) != 0 { return Point {} }
     let limits = Limits {}
     let result: u64 = 0
-    // 0x24: WM_GETMINMAXINFO; 2: SMTO_ABORTIFHUNG.
-    if User.ask_limits(hwnd, 0x24, 0, mut limits, 2, 60, mut result) == 0 { return Point {} }
+    // 0x24: WM_GETMINMAXINFO; 3: SMTO_ABORTIFHUNG | SMTO_BLOCK. Without the second one, the time starts again
+    // with every message that is answered meanwhile, and a frozen program held us for five seconds.
+    if User.ask_limits(hwnd, 0x24, 0, mut limits, 3, 60, mut result) == 0 { return Point {} }
     Point { x: std.num.max(limits.least.x - t.left - t.right, 0), y: std.num.max(limits.least.y - t.top - t.bottom, 0) }
 }
 

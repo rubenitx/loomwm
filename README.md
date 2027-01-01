@@ -40,6 +40,8 @@ To take it away, settings included: `.\install.ps1 -Remove`.
 | <kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>M</kbd> | Turn the strip into a mosaic, and back |
 | <kbd>Alt</kbd> <kbd>/</kbd> | Settings |
 
+Keys are named as on an American keyboard; loomwm shows yours (on a Spanish one, <kbd>/</kbd> is <kbd>Ç</kbd>).
+
 With <kbd>Alt</kbd> held, the mouse moves windows (left button), resizes them (right button) and walks along the strip (wheel).
 Every shortcut can be changed in the settings, where you also see what each one does before using it. Letters always go with
 <kbd>Shift</kbd>, so menus, terminals and editors keep theirs.

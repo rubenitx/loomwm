@@ -101,7 +101,7 @@ fn struck_keys(mut v: glass.View<Tap>, p: Panel, tour: Tour, y: f32, light: u32)
             big_key(mut v, if bit == loom.MOD_SHIFT { p.lang.say("Mayús", "Shift") } else { name.clone() }, (tour.held & bit) != 0, p.theme, light)
         }
         for c in chords {
-            let names = chord_keys(c, p.lang)
+            let names = chord_keys(c, p.lang, p.signs)
             big_key(mut v, names[names.len() - 1], tour.struck == c.vk(), p.theme, light)
         }
     }
@@ -117,7 +117,7 @@ fn chosen(mut v: glass.View<Tap>, p: Panel, y: f32, light: u32) {
     let (l, t) = (p.lang, p.theme)
     v.row("options", glass.Frame { at: .Some((SIDE, y)), w: .Fixed(p.w - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
         v.column("left", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v =>
-            option(mut v, l.say("Tu tecla", "Your key"), l.say("La de todos los atajos", "For every shortcut"), t) { v => mod_choices(mut v, p) }
+            if p.asks_mod() { option(mut v, l.say("Tu tecla", "Your key"), l.say("La de todos los atajos", "For every shortcut"), t) { v => mod_choices(mut v, p) } }
             option(mut v, l.say("Material", "Material"), l.say("De las islas", "Of the islands"), t) { v => material_choices(mut v, p) }
         }
         v.column("right", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v =>

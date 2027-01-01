@@ -56,7 +56,11 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             .Commit => {
                 if !r.store.write() { r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now) }
                 let (s, _) = loom.Settings.load(r.store.text)
+                let mod_was = r.desk.settings.mod_key
                 r.adopt(move s, now)
+                // The open settings learn which shortcuts are taken now.
+                r.renew_panel(now)
+                if r.desk.settings.mod_key != mod_was && !r.taken.is_empty() { r.tell(taken_words(r.taken.len(), r.lang), now) }
             }
             .Reread => r.read_settings(now)
             .Hush => {
@@ -148,14 +152,15 @@ fn Running.adopt(mut r: Running, move s: loom.Settings, now: u64) needs { Outsid
 
 fn Running.start_panel(mut r: Running, page: Page, tour: Option<Tour>, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.fold(now)
-    if r.store.text.trim().is_empty() { r.store.text = first_file(r.lang) }
+    let signs = Signs.read()
+    if r.store.text.trim().is_empty() { r.store.text = first_file(r.lang, signs) }
     r.kit.read_wall()
     r.kit.read_logo()
     r.open_on = r.desk.world.focused_monitor() ?? 0
     let p = Panel {
         page, tour, model: Model.new(r.desk.world.monitors, r.desk.settings.layout, r.desk.faces())
         settings: r.desk.settings.clone(), lang: r.lang, theme: r.theme()
-        programs: r.desk.lines(), autostart: win.starts_with_windows(), taken: r.taken.clone(), can_clear: win.taskbar_can_clear()
+        altgr: win.has_altgr(), signs: move signs, programs: r.desk.lines(), autostart: win.starts_with_windows(), taken: r.taken.clone(), can_clear: win.taskbar_can_clear()
     }
     for m in r.desk.world.monitors {
         if m.id == r.open_on { p.fit((m.bounds.w.to_f64() / m.scale).to_f32(), (m.bounds.h.to_f64() / m.scale).to_f32()) }
@@ -557,6 +562,15 @@ fn lost_words(c: loom.Command, l: loom.Lang) -> str {
     l.say("«$name» se queda sin ese atajo", "“$name” no longer has that shortcut")
 }
 
+/// How many shortcuts another program has, and where to see which.
+fn taken_words(n: u64, l: loom.Lang) -> str {
+    if n == 1 {
+        l.say("Otro programa tiene 1 atajo: está marcado en Atajos", "Another program has 1 shortcut: it is marked in Shortcuts")
+    } else {
+        l.say("Otros programas tienen $n atajos: están marcados en Atajos", "Other programs have $n shortcuts: they are marked in Shortcuts")
+    }
+}
+
 /// A key pressed while a shortcut is being chosen for `c`.
 fn Running.recorded(mut r: Running, c: loom.Command, vk: u8, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     // A modifier by itself is only the beginning.
@@ -599,4 +613,11 @@ test "C6 recording a combination another command had says which one loses it" {
     assert loses(s.shortcuts, left, .Focus(.Left)).is_none() && loses(s.shortcuts, free, .Close).is_none()
     assert lost_words(.Float, .Es) == "«Hacer flotar la ventana» se queda sin ese atajo"
     assert lost_words(.Float, .En) == "“Float the window” no longer has that shortcut"
+}
+
+test "C11 after a change the chip says how many shortcuts others have, and where to see them" {
+    assert taken_words(1, .Es) == "Otro programa tiene 1 atajo: está marcado en Atajos"
+    assert taken_words(3, .Es) == "Otros programas tienen 3 atajos: están marcados en Atajos"
+    assert taken_words(1, .En) == "Another program has 1 shortcut: it is marked in Shortcuts"
+    assert taken_words(3, .En) == "Other programs have 3 shortcuts: they are marked in Shortcuts"
 }

@@ -58,7 +58,11 @@ pub fn Store.keep_first(mut s: Store) -> bool needs { std.sys.Fs } {
 }
 
 /// A first file with every option explained, each with the value it has anyway.
-pub fn first_file(l: loom.Lang) -> str { l.say(EXPLAINED_ES, EXPLAINED_EN) }
+pub fn first_file(l: loom.Lang, signs: Signs = Signs {}) -> str {
+    // The one shortcut it names, as the key is printed on this keyboard.
+    let text = l.say(EXPLAINED_ES, EXPLAINED_EN)
+    if signs.sign(0xBF) is .Some(sign) { text.replace("mod + /", "mod + $sign") } else { text }
+}
 
 const EXPLAINED_ES: str = r##"# Ajustes de loomwm. Todo es opcional: lo que falte vale lo de siempre.
 # Al guardar se aplica al momento. Con dibujos está en los ajustes: mod + /
@@ -246,5 +250,16 @@ test "C2 leaving the welcome leaves the explained file behind, and only when the
         assert (try std.sys.Fs.write("settings.toml", b"theirs".to_vec())) is .Ok(_)
         assert s.keep_first()
         assert (std.sys.Fs.read_text("settings.toml") ?? "") == "theirs"
+    }
+}
+
+test "C10 the explained file names the settings shortcut as the keyboard prints it" {
+    let signs = Signs.of([(0xBF, 0xC7)], [])
+    for l in [loom.Lang.Es, .En] {
+        assert first_file(l, signs).contains("mod + Ç") && !first_file(l, signs).contains("mod + /")
+        assert first_file(l).contains("mod + /")
+        let (a, problems) = loom.Settings.load(first_file(l, signs))
+        let (b, _) = loom.Settings.load(first_file(l))
+        assert problems.is_empty() && a.shortcuts == b.shortcuts && a.look == b.look
     }
 }

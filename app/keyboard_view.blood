@@ -13,7 +13,8 @@ const ROWS: [[(str, u8, f32); 15]; 5] = [
 const KEY_GAP: f32 = 6.0
 
 /// The name printed on a key, for the note and for the key that stands for it.
-pub fn printed(vk: u8, l: loom.Lang) -> str {
+pub fn printed(vk: u8, l: loom.Lang, signs: Signs = Signs {}) -> str {
+    if signs.sign(vk) is .Some(sign) { return sign }
     for r in 0..ROWS.len() {
         for c in 0..15u64 {
             let (name, code, _) = ROWS[r][c]
@@ -66,7 +67,8 @@ fn keyboard_page(mut v: glass.View<Tap>, p: Panel) {
                 v.enters(.Rise(14.0), r.to_f32() * 0.025)
                 for c in 0..15u64 {
                     let (_, vk, units) = ROWS[r][c]
-                    if vk != 0 { one_key(mut v, p, vk, units, unit, t, light) }
+                    // The key that sits there on this keyboard, whatever an American one has.
+                    if vk != 0 { one_key(mut v, p, p.signs.there(vk), units, unit, t, light) }
                 }
             }
         }
@@ -105,10 +107,10 @@ fn one_key(mut v: glass.View<Tap>, p: Panel, vk: u8, units: f32, unit: f32, t: g
         v.tap(if to != 0 && p.picking == 0 { .Remap { from: vk, to: 0 } } else { .PickKey(vk) })
         v.hot(glass.Look { top: if lit { glass.with_alpha(light, 0.34) } else { t.raised_hot }, radius: 11.0, rim: if lit { 0.8 } else { t.rim * 0.5 }, glow: if picking { light } else { 0 } })
         if to != 0 {
-            v.text(printed(to, p.lang), glass.Face { size: 13.0, weight: 650 }, light)
-            v.text(printed(vk, p.lang), glass.Face { size: 10.0, weight: 500 }, t.ink3)
+            v.text(printed(to, p.lang, p.signs), glass.Face { size: 13.0, weight: 650 }, light)
+            v.text(printed(vk, p.lang, p.signs), glass.Face { size: 10.0, weight: 500 }, t.ink3)
         } else {
-            let name = printed(vk, p.lang)
+            let name = printed(vk, p.lang, p.signs)
             v.text(name, glass.Face { size: if name.len() > 1 { 12.5 } else { 14.0 }, weight: 560 }, if picking { light } else { t.ink2 })
         }
     }
@@ -159,4 +161,14 @@ fn keyboard_panel(text: str) -> Panel {
     let p = some_panel(text, 1040.0, 720.0)
     p.page = .Keyboard
     p
+}
+
+test "C10 the drawn keyboard is the one in use, signs and places" {
+    provide { glass.Ruler.Plain } {
+        let p = keyboard_panel("")
+        p.signs = Signs.of([(0xBF, 0xC7), (0xC0, 0xD1)], [(0xDC, 0xBF), (0xBA, 0xC0), (0xBF, 0xBD)])
+        let v = laid_panel(p)
+        assert where_said(v, "Ç").is_some() && where_said(v, "Ñ").is_some()
+        assert presses(v, { t => t is .PickKey(0xC0) }) == 1 && presses(v, { t => t is .PickKey(0xBF) }) == 1
+    }
 }

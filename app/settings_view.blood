@@ -34,6 +34,9 @@ pub struct Panel {
     /// Commands whose shortcut another program has.
     pub taken: Vec<loom.Command> = []
     pub scroll: f32 = 0.0
+    /// Whether the keyboard layout writes with AltGr.
+    pub altgr: bool = false
+    pub signs: Signs = Signs {}
     pub version: str = "0.2.0"
 }
 
@@ -301,10 +304,21 @@ fn material_choices(mut v: glass.View<Tap>, p: Panel) {
     choices(mut v, "look.appearance", [(l.say("Como Windows", "Like Windows"), "\"auto\""), (l.say("Obsidiana", "Obsidian"), "\"dark\""), (l.say("Porcelana", "Porcelain"), "\"light\"")], now, p.theme)
 }
 
+/// The keys offered as yours. Never Win, which Windows keeps most shortcuts of; and Ctrl Alt only
+/// where AltGr, which is the same to Windows, writes nothing. The file takes any of them.
+fn mod_answers(p: Panel) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("Alt", "\"alt\"")]
+    if !p.altgr { out.push(("Ctrl Alt", "\"ctrl+alt\"")) }
+    out
+}
+
+/// With one answer there is nothing to ask.
+fn Panel.asks_mod(p: Panel) -> bool { mod_answers(p).len() > 1 }
+
 fn mod_choices(mut v: glass.View<Tap>, p: Panel) {
     let mods = p.settings.mod_key
     let now = if mods == loom.MOD_ALT { "\"alt\"" } else if mods == loom.MOD_WIN { "\"win\"" } else { "\"ctrl+alt\"" }
-    choices(mut v, "keys.mod", [("Alt", "\"alt\""), ("Ctrl Alt", "\"ctrl+alt\""), ("Win", "\"win\"")], now, p.theme)
+    choices(mut v, "keys.mod", mod_answers(p), now, p.theme)
 }
 
 fn island_page(mut v: glass.View<Tap>, p: Panel) {
@@ -386,9 +400,11 @@ fn shortcut_groups(l: loom.Lang) -> Vec<(str, Vec<loom.Command>)> {
 fn shortcuts_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
     v.row("mod", glass.Frame { at: .Some((SIDE, HERO_Y + p.hero() + 18.0)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(40.0), gap: 16.0, align: .Center }, glass.Look {}) { v =>
-        v.text(l.say("Tu tecla", "Your key"), TITLE, t.ink)
-        v.text_in(l.say("Mantenla pulsada con las demás. Pasa el ratón por un atajo y la maqueta lo hace.", "Hold it with the others. Point at a shortcut and the model does it."), glass.Face { size: 13.0, weight: 460 }, t.ink2, glass.Frame { w: .Fill(1.0) })
-        mod_choices(mut v, p)
+        let asks = p.asks_mod()
+        if asks { v.text(l.say("Tu tecla", "Your key"), TITLE, t.ink) }
+        let hint = if asks { l.say("Mantenla pulsada con las demás. Pasa el ratón por un atajo y la maqueta lo hace.", "Hold it with the others. Point at a shortcut and the model does it.") } else { l.say("Pasa el ratón por un atajo y la maqueta lo hace.", "Point at a shortcut and the model does it.") }
+        v.text_in(hint, BODY, t.ink2, glass.Frame { w: .Fill(1.0) })
+        if asks { mod_choices(mut v, p) }
     }
     let top = p.shortcuts_top()
     v.column("list", glass.Frame { at: .Some((SIDE, top)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - top - 12.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
@@ -428,7 +444,7 @@ fn shortcut_line(mut v: glass.View<Tap>, p: Panel, c: loom.Command) {
             v.text(l.say("Pulsa las teclas…", "Press the keys…"), glass.Face { size: 13.0, weight: 600 }, accent(p))
         } else if chord_of(p.settings, c) is .Some(chord) {
             if p.taken.contains(c) { v.text(l.say("La tiene otro programa", "Another program has it"), glass.Face { size: 12.5, weight: 560 }, 0xFFFF7A66) }
-            keycaps(mut v, chord_keys(chord, l), t)
+            keycaps(mut v, chord_keys(chord, l, p.signs), t)
         } else {
             v.text(l.say("Sin atajo", "No shortcut"), glass.Face { size: 12.5, weight: 480 }, t.ink3)
         }
@@ -596,5 +612,28 @@ test "C6 the list of shortcuts scrolls down to its last line" {
             for i in 0..v.nodes.len() { if v.nodes[i].press is .Some(.Record(_)) { let a = v.place_of(i); lowest = std.num.max(lowest, a.y + a.h) } }
             assert lowest <= h - 12.0 && lowest > h - 80.0
         }
+    }
+}
+
+/// What "your key" offers, on the shortcuts page and in the welcome.
+fn offered(altgr: bool, step: Option<Step>) -> Vec<str> needs { glass.Ruler } {
+    let p = shortcuts_panel(720.0)
+    p.altgr = altgr
+    if step is .Some(s) { p.tour = .Some(Tour { step: s }) }
+    let out: Vec<str> = []
+    for x in laid_panel(p).nodes { if x.press is .Some(.Put { path, raw }) { if path == "keys.mod" { out.push(raw.clone()) } } }
+    out
+}
+
+test "C11 Win is never offered, Ctrl Alt only without AltGr, and one answer is no question" {
+    provide { glass.Ruler.Plain } {
+        for step in [Option<Step>.None, .Some(.Choose)] {
+            assert offered(false, step) == ["\"alt\"", "\"ctrl+alt\""]
+            assert offered(true, step).is_empty()
+        }
+        let p = shortcuts_panel(720.0)
+        assert where_said(laid_panel(p), "Tu tecla").is_some()
+        p.altgr = true
+        assert where_said(laid_panel(p), "Tu tecla").is_none()
     }
 }

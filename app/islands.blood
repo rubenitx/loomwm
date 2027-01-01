@@ -192,7 +192,7 @@ fn middle_width(b: Bar, scale: f32) -> f32 needs { glass.Ruler } {
 }
 
 /// `scale` is the monitor's, because a name takes the room its letters really need there.
-pub fn islands(b: Bar, scale: f32 = 1.0) -> glass.View<Tap> needs { glass.Ruler } {
+pub fn islands(b: Bar, scale: f32 = 1.0, signs: Signs = Signs {}) -> glass.View<Tap> needs { glass.Ruler } {
     let t = b.theme
     // What is left at each side of the middle island. The others step aside when it is not enough.
     let side = (b.wide - middle_width(b, scale)) / 2.0 - EDGE * 2.0
@@ -206,7 +206,7 @@ pub fn islands(b: Bar, scale: f32 = 1.0) -> glass.View<Tap> needs { glass.Ruler 
         }
         v.row("middle", glass.Frame { w: .Fill(1.0), pad: glass.Edges { top: ISLAND_TOP, ..glass.Edges {} }, justify: .Center }, glass.Look {}) { v =>
             v.enters(.Cut)
-            strip(mut v, b, scale)
+            strip(mut v, b, scale, signs)
         }
         v.row("right", glass.Frame { w: .Fill(1.0), pad: glass.Edges { top: ISLAND_TOP, right: EDGE, ..glass.Edges {} }, justify: .End }, glass.Look {}) { v =>
             v.enters(.Cut)
@@ -267,7 +267,7 @@ fn in_hand(mut v: glass.View<Tap>, b: Bar, room: f32) {
 
 /// Where everything is: one group per workspace, and under the icons the thread, lit along what
 /// the monitor is showing and brightest where you are.
-fn strip(mut v: glass.View<Tap>, b: Bar, scale: f32) needs { glass.Ruler } {
+fn strip(mut v: glass.View<Tap>, b: Bar, scale: f32, signs: Signs) needs { glass.Ruler } {
     let t = b.theme
     if b.panel is .Some(p) {
         let look = glass.Look { top: t.body, bottom: t.body_low, radius: 30.0, rim: t.rim, depth: .High, clip: true }
@@ -283,7 +283,7 @@ fn strip(mut v: glass.View<Tap>, b: Bar, scale: f32) needs { glass.Ruler } {
             v.springs(motion.Spring { duration: 0.42, bounce: 0.16 })
             v.stack("search", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(SEARCH_W), h: .Fixed(search_height(s)), centred: true }, glass.Look {}) { v =>
                 v.enters(.Cut)
-                search_view(mut v, s, t, b.lang, b.light)
+                search_view(mut v, s, t, b.lang, b.light, signs)
             }
         }
         return

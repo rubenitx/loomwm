@@ -266,7 +266,7 @@ test "C6 every command that moves something shows it, and the others do not say 
     for n in [1u64, 2] {
         let m = Model.new(screens(n), loom.Layout {}, [], true)
         for c in loom.Command.every() {
-            let silent = c is .Close | .Pause | .Reload | .Quit | .Settings | .Welcome || (n == 1 && c is .MonitorNext | .CarryMonitorNext)
+            let silent = c is .Close | .Pause | .Reload | .Quit | .Settings | .Welcome | .Clock || (n == 1 && c is .MonitorNext | .CarryMonitorNext)
             assert m.shows(c) == !silent
             if silent { continue }
             m.ready(c)

@@ -39,6 +39,7 @@ To take it away, settings included: `.\install.ps1 -Remove`.
 | <kbd>Alt</kbd> <kbd>1</kbd> … <kbd>9</kbd> | Go to a workspace; with <kbd>Shift</kbd>, send the window there |
 | <kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>M</kbd> | Turn the strip into a mosaic, and back |
 | <kbd>Alt</kbd> <kbd>/</kbd> | Settings |
+| <kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>/</kbd> | The panel under the clock: calendar, sound, pause |
 
 Keys are named as on an American keyboard; loomwm shows yours (on a Spanish one, <kbd>/</kbd> is <kbd>Ç</kbd>).
 

@@ -105,8 +105,8 @@ const DEFAULT_SHORTCUTS: [(str, str); 51] = [
     ("mod+shift+7", "move-to-workspace-7"), ("mod+shift+8", "move-to-workspace-8"), ("mod+shift+9", "move-to-workspace-9")
 ]
 
-const OTHER_SHORTCUTS: [(str, str); 4] = [
-    ("mod+slash", "settings"), ("mod+shift+p", "pause"), ("mod+shift+r", "reload"), ("mod+shift+e", "quit")
+const OTHER_SHORTCUTS: [(str, str); 5] = [
+    ("mod+slash", "settings"), ("mod+shift+slash", "clock"), ("mod+shift+p", "pause"), ("mod+shift+r", "reload"), ("mod+shift+e", "quit")
 ]
 
 const SECTIONS: [str; 8] = ["keys", "shortcuts", "layout", "look", "island", "input", "taskbar", "workspace"]

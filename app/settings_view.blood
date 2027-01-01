@@ -521,7 +521,7 @@ fn shortcut_groups(l: loom.Lang) -> Vec<(str, Vec<loom.Command>)> {
         (l.say("Llevarte la ventana", "Taking the window along"), [.Carry(.Left), .Carry(.Right), .Carry(.Up), .Carry(.Down), .CarryMonitorNext, .Pocket])
         (l.say("Escritorios", "Workspaces"), move spaces)
         (l.say("Tamaño y forma", "Size and shape"), [.WidthNext, .WidthPrevious, .Wider, .Narrower, .Taller, .Shorter, .Wide, .Fullscreen, .Center, .EvenOut, .Stack, .Unstack, .Mosaic, .Float, .Close])
-        ("loomwm", [.Settings, .Welcome, .Pause, .Reload, .Quit])
+        ("loomwm", [.Settings, .Clock, .Welcome, .Pause, .Reload, .Quit])
     ]
 }
 
@@ -728,7 +728,7 @@ test "C6 the shortcuts page has every command once, in groups with a title" {
         for x in v.nodes {
             if x.press is .Some(.Record(c)) {
                 lines += 1
-                assert x.hot.is_some() == !(c is .Close | .Pause | .Reload | .Quit | .Settings | .Welcome | .MonitorNext | .CarryMonitorNext)
+                assert x.hot.is_some() == !(c is .Close | .Pause | .Reload | .Quit | .Settings | .Welcome | .Clock | .MonitorNext | .CarryMonitorNext)
             }
         }
         assert lines == loom.Command.every().len()

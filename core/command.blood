@@ -47,10 +47,12 @@ pub enum Command {
     Pause
     Reload
     Quit
+    /// The panel under the clock: calendar, sound, pause.
+    Clock
 }
 
 /// The name used in the settings file, the command line and the shortcuts page.
-const NAMES: [(str, Command); 38] = [
+const NAMES: [(str, Command); 39] = [
     ("focus-left", .Focus(.Left)), ("focus-right", .Focus(.Right)), ("focus-up", .Focus(.Up)), ("focus-down", .Focus(.Down))
     ("move-left", .Carry(.Left)), ("move-right", .Carry(.Right)), ("move-up", .Carry(.Up)), ("move-down", .Carry(.Down))
     ("focus-first", .FocusFirst), ("focus-last", .FocusLast)
@@ -61,7 +63,7 @@ const NAMES: [(str, Command); 38] = [
     ("taller", .Taller), ("shorter", .Shorter), ("wide", .Wide), ("fullscreen", .Fullscreen)
     ("center", .Center), ("even-out", .EvenOut), ("mosaic", .Mosaic), ("float", .Float), ("pocket", .Pocket)
     ("close", .Close), ("overview", .Overview), ("search", .Search), ("settings", .Settings)
-    ("welcome", .Welcome), ("pause", .Pause), ("reload", .Reload), ("quit", .Quit)
+    ("welcome", .Welcome), ("pause", .Pause), ("reload", .Reload), ("quit", .Quit), ("clock", .Clock)
 ]
 
 pub const LAST_SPACE: u32 = 9
@@ -107,7 +109,7 @@ pub fn Command.every() -> Vec<Command> {
 
 test "every command survives its name" {
     let all = Command.every()
-    assert all.len() == 56
+    assert all.len() == 57
     for c in all { assert Command.parse(c.name()) == .Some(c) }
 }
 

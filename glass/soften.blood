@@ -1,0 +1,51 @@
+namespace glass
+
+/// A BGRA picture out of focus: three box blurs of `radius`, which the eye takes for a real lens,
+/// then multiplied by `light`.
+pub fn soften(bgra: [u8], w: u32, h: u32, radius: u32, light: f64) -> Vec<u8> {
+    let out = bgra.to_vec()
+    for _ in 0..3u64 {
+        out = smear(out, w.to_u64(), h.to_u64(), 1, w.to_u64(), radius.to_u64())
+        out = smear(out, h.to_u64(), w.to_u64(), w.to_u64(), 1, radius.to_u64())
+    }
+    let i: u64 = 0
+    while i + 3 < out.len() {
+        for c in 0..3u64 { out[i + c] = (out[i + c].to_f64() * light + 0.5).to_u8() }
+        out[i + 3] = 255
+        i += 4
+    }
+    out
+}
+
+/// Averages along lines of `n` pixels that are `step` apart; `next` leads to the following line.
+fn smear(src: Vec<u8>, n: u64, lines: u64, step: u64, next: u64, radius: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(src.len(), 0)
+    if n == 0 { return out }
+    for line in 0..lines {
+        for c in 0..4u64 {
+            let base = line * next
+            let sum: u64 = 0
+            // The edges repeat, so the picture does not darken towards them.
+            for i in 0..radius * 2 + 1 { sum += src[(base + std.num.min(i.saturating_sub(radius), n - 1) * step) * 4 + c].to_u64() }
+            for i in 0..n {
+                out[(base + i * step) * 4 + c] = (sum / (radius * 2 + 1)).to_u8()
+                sum += src[(base + std.num.min(i + radius + 1, n - 1) * step) * 4 + c].to_u64()
+                sum -= src[(base + i.saturating_sub(radius) * step) * 4 + c].to_u64()
+            }
+        }
+    }
+    out
+}
+
+test "an even picture stays even and an edge becomes a slope" {
+    let even: Vec<u8> = Vec.filled(40 * 10 * 4, 100)
+    for v in soften(even, 40, 10, 3, 1.0) { assert v == 100 || v == 255 }
+    let half: Vec<u8> = []
+    for _ in 0..10u64 {
+        for x in 0..40u64 { for _ in 0..4u64 { half.push(if x < 20 { 0 } else { 200 }) } }
+    }
+    let soft = soften(half, 40, 10, 3, 1.0)
+    let at: fn(Vec<u8>, u64) -> u8 = { v, x => v[(5 * 40 + x) * 4] }
+    assert at(soft, 2) == 0 && at(soft, 38) == 200
+    assert at(soft, 17) > 0 && at(soft, 17) < at(soft, 20) && at(soft, 20) < at(soft, 23)
+}

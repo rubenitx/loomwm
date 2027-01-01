@@ -1,0 +1,39 @@
+/// The colours of the islands. Two materials, obsidian and porcelain, and one light.
+namespace glass
+
+@derive(Copy, Eq, Show)
+pub struct Theme {
+    pub dark: bool
+    /// Text: what you read, what goes with it and what is only there if you look for it.
+    pub ink: u32
+    pub ink2: u32
+    pub ink3: u32
+    /// The body of an island, top and bottom.
+    pub body: u32
+    pub body_low: u32
+    pub rim: f32
+    /// Something resting on an island, and the same under the pointer.
+    pub raised: u32
+    pub raised_hot: u32
+    /// Barely there under the pointer.
+    pub hint: u32
+    pub line: u32
+    /// A well things sit in: fields, tracks.
+    pub well: u32
+}
+
+pub const OBSIDIAN: Theme = Theme {
+    dark: true
+    ink: 0xFFF6F5F2, ink2: 0xA3F6F5F2, ink3: 0x66F6F5F2
+    body: 0xFF161618, body_low: 0xFF070708, rim: 0.26
+    raised: 0x1CFFFFFF, raised_hot: 0x2BFFFFFF, hint: 0x12FFFFFF
+    line: 0x14FFFFFF, well: 0x0DFFFFFF
+}
+
+pub const PORCELAIN: Theme = Theme {
+    dark: false
+    ink: 0xFF1A1917, ink2: 0xA61A1917, ink3: 0x701A1917
+    body: 0xFFFFFEFC, body_low: 0xFFF1EFEB, rim: 0.9
+    raised: 0x12000000, raised_hot: 0x1E000000, hint: 0x0A000000
+    line: 0x14000000, well: 0x0A000000
+}

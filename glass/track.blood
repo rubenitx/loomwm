@@ -1,0 +1,121 @@
+/// A pair of numbers on its way somewhere. The compositor does the moving; this is our exact copy
+/// of it, so a change of mind half way starts from where things are and as fast as they go.
+namespace glass
+
+@derive(Copy)
+pub struct Track {
+    priv x: motion.Segment
+    priv y: motion.Segment
+    /// When it left, in nanoseconds.
+    priv since: u64
+    /// Seconds it takes to settle.
+    pub span: f32
+}
+
+/// A point of the way: `at` is the fraction of the time gone.
+@derive(Copy, Eq, Show)
+pub struct Stop {
+    pub at: f32
+    pub x: f32
+    pub y: f32
+}
+
+fn resting(x: f32) -> motion.Segment { motion.segment(motion.Spring { duration: 0.1, bounce: 0.0 }, x, 0.0, x) }
+
+pub fn Track.still(x: f32, y: f32) -> Track { Track { x: resting(x), y: resting(y), since: 0, span: 0.0 } }
+
+pub fn Track.goal(t: Track) -> (f32, f32) { (t.x.target, t.y.target) }
+
+fn Track.elapsed(t: Track, now: u64) -> f32 {
+    if now <= t.since { 0.0 } else { ((now - t.since).to_f64() / 1_000_000_000.0).to_f32() }
+}
+
+/// Where it is at `now`.
+pub fn Track.place(t: Track, now: u64) -> (f32, f32) {
+    let s = t.elapsed(now)
+    if s >= t.span { return t.goal() }
+    (motion.pose(t.x, s).x, motion.pose(t.y, s).x)
+}
+
+pub fn Track.moving(t: Track, now: u64) -> bool { t.elapsed(now) < t.span }
+
+/// Sends it to a new place. `fine` is how close counts as there. Returns the way for the
+/// compositor, empty when it was already going there.
+pub fn Track.go(mut t: Track, x: f32, y: f32, s: motion.Spring, fine: f32, now: u64, delay: f32 = 0.0) -> Vec<Stop> {
+    if t.goal() == (x, y) { return [] }
+    let e = t.elapsed(now)
+    let (px, py) = if e >= t.span {
+        (motion.Pose { x: t.x.target, v: 0.0 }, motion.Pose { x: t.y.target, v: 0.0 })
+    } else {
+        (motion.pose(t.x, e), motion.pose(t.y, e))
+    }
+    t.leave(px, py, x, y, s, fine, now, delay)
+}
+
+/// Starts from a given place instead of where it was.
+pub fn Track.come(mut t: Track, from_x: f32, from_y: f32, x: f32, y: f32, s: motion.Spring, fine: f32, now: u64, delay: f32 = 0.0) -> Vec<Stop> {
+    t.leave(motion.Pose { x: from_x, v: 0.0 }, motion.Pose { x: from_y, v: 0.0 }, x, y, s, fine, now, delay)
+}
+
+pub fn Track.jump(mut t: Track, x: f32, y: f32) { t = Track.still(x, y) }
+
+const STEP: f32 = 0.0095
+const MOST_STOPS: u64 = 96
+
+fn Track.leave(mut t: Track, px: motion.Pose, py: motion.Pose, x: f32, y: f32, s: motion.Spring, fine: f32, now: u64, delay: f32) -> Vec<Stop> {
+    t.x = motion.segment(s, px.x, px.v, x)
+    t.y = motion.segment(s, py.x, py.v, y)
+    t.since = now + (std.num.max(delay, 0.0).to_f64() * 1_000_000_000.0).to_u64()
+    let span = std.num.max(motion.settle_within(t.x, fine, fine * 30.0), motion.settle_within(t.y, fine, fine * 30.0))
+    t.span = std.num.clamp(span, 0.016, 3.0)
+    let n = std.num.clamp(std.f32.ceil(t.span / STEP).to_u64(), 2, MOST_STOPS)
+    let out: Vec<Stop> = Vec.with_capacity<Stop>(n)
+    // No stop at 0: the compositor leaves from what is really on screen.
+    for i in 1..n {
+        let at = i.to_f32() / n.to_f32()
+        out.push(Stop { at, x: motion.pose(t.x, at * t.span).x, y: motion.pose(t.y, at * t.span).x })
+    }
+    out.push(Stop { at: 1.0, x, y })
+    out
+}
+
+const MS: u64 = 1_000_000
+
+test "it arrives exactly and the stops follow the spring" {
+    let t = Track.still(0.0, 100.0)
+    let way = t.go(200.0, 100.0, motion.Spring { duration: 0.3, bounce: 0.0 }, 0.2, 0)
+    assert way.len() > 20 && way[way.len() - 1] == Stop { at: 1.0, x: 200.0, y: 100.0 }
+    let last: f32 = 0.0
+    for s in way {
+        assert s.x >= last && s.y == 100.0
+        last = s.x
+    }
+    assert t.moving(100 * MS) && !t.moving(2000 * MS)
+    assert t.place(2000 * MS) == (200.0, 100.0)
+}
+
+test "a change of mind keeps place and speed" {
+    let t = Track.still(0.0, 0.0)
+    let s = motion.Spring { duration: 0.4, bounce: 0.0 }
+    let _ = t.go(300.0, 0.0, s, 0.2, 0)
+    let (before, _) = t.place(80 * MS)
+    let (sooner, _) = t.place(79 * MS)
+    let way = t.go(-100.0, 0.0, s, 0.2, 80 * MS)
+    let (after, _) = t.place(80 * MS)
+    let (later, _) = t.place(81 * MS)
+    assert (before - after).abs() < 0.01
+    // Still carried forward by what it had.
+    assert later > after && ((later - after) - (before - sooner)).abs() < 0.5
+    assert way[way.len() - 1].x == -100.0
+}
+
+test "going where it already goes asks for nothing" {
+    let t = Track.still(5.0, 5.0)
+    assert t.go(5.0, 5.0, motion.Spring { duration: 0.3, bounce: 0.0 }, 0.2, 0).is_empty()
+}
+
+test "a delayed start holds its place" {
+    let t = Track.still(0.0, 0.0)
+    let _ = t.come(10.0, 0.0, 0.0, 0.0, motion.Spring { duration: 0.3, bounce: 0.0 }, 0.2, 0, 0.1)
+    assert t.place(50 * MS).0 == 10.0 && t.place(200 * MS).0 < 10.0
+}

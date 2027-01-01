@@ -1,0 +1,211 @@
+/// Small drawings computed once and stretched by the compositor: corners, shadows and rims.
+/// Each is a square of coverage (0..255) whose middle repeats, so one drawing serves every size.
+namespace glass
+
+pub struct Art {
+    /// Side of the square, in physical pixels.
+    pub side: u32
+    /// Outer pixels that must not stretch: one less than the corner takes, so that even the
+    /// smallest box has a middle to stretch and the compositor never draws an empty one.
+    pub inset: u32
+    /// How far the drawing reaches outside the shape (a shadow does).
+    pub reach: u32
+    pub alpha: Vec<u8>
+}
+
+/// Apple's continuous corners leave the straight edge this much earlier than a circle does.
+const EASE: f64 = 1.528
+
+/// How far along the edge a corner of `radius` starts, in a shape whose shorter side is `short`.
+/// A capsule has no room to ease, so its ends stay circular.
+pub fn corner_extent(radius: f64, short: f64) -> f64 {
+    std.num.clamp(radius * EASE, radius, std.num.max(short / 2.0, radius))
+}
+
+/// Exponent of the superellipse that starts `extent` from the corner and still cuts it where a
+/// circle of `radius` would.
+fn exponent(radius: f64, extent: f64) -> f64 {
+    if extent <= 0.0 { return 2.0 }
+    let keep = 1.0 - 0.292_893_2 * radius / extent
+    -1.0 / std.f64.log2(keep)
+}
+
+/// Coverage of the pixel centred at `(x, y)` in a square of half side `half` with eased corners.
+fn cover(x: f64, y: f64, half: f64, extent: f64, n: f64) -> f64 {
+    let ax = x.abs()
+    let ay = y.abs()
+    let flat = std.num.max(ax, ay) - half
+    let cx = ax - (half - extent)
+    let cy = ay - (half - extent)
+    let d = if cx <= 0.0 || cy <= 0.0 || extent < 0.5 {
+        flat
+    } else {
+        let px = std.f64.pow(cx / extent, n)
+        let py = std.f64.pow(cy / extent, n)
+        let p = std.f64.pow(px + py, 1.0 / n)
+        // Distance along the gradient of the norm, in pixels.
+        let gx = std.f64.pow(cx / extent / p, n - 1.0)
+        let gy = std.f64.pow(cy / extent / p, n - 1.0)
+        (p - 1.0) * extent / std.num.max(std.f64.sqrt(gx * gx + gy * gy), 0.001)
+    }
+    std.num.clamp(0.5 - d, 0.0, 1.0)
+}
+
+fn to_byte(v: f64) -> u8 { (std.num.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// A filled shape with eased corners. `short` is the shorter side it will be drawn at.
+pub fn shape(radius: f64, short: f64) -> Art {
+    let extent = corner_extent(radius, short)
+    let inset = std.f64.ceil(extent).to_u32()
+    let side = inset * 2 + 2
+    let half = side.to_f64() / 2.0
+    let n = exponent(radius, extent)
+    let alpha: Vec<u8> = Vec.with_capacity<u8>((side * side).to_u64())
+    for row in 0..side {
+        for col in 0..side {
+            alpha.push(to_byte(cover(col.to_f64() + 0.5 - half, row.to_f64() + 0.5 - half, half, extent, n)))
+        }
+    }
+    Art { side, inset: inset - 1, reach: 0, alpha }
+}
+
+/// The hairline of light around a shape: `top` strong above, fading to `bottom` below.
+pub fn rim(radius: f64, short: f64, width: f64, top: f64, bottom: f64) -> Art {
+    let extent = corner_extent(radius, short)
+    let inset = std.f64.ceil(extent).to_u32()
+    let side = inset * 2 + 2
+    let half = side.to_f64() / 2.0
+    let n = exponent(radius, extent)
+    let inner_extent = std.num.max(extent - width, 0.5)
+    let inner_n = exponent(std.num.max(radius - width, 0.5), inner_extent)
+    let alpha: Vec<u8> = Vec.with_capacity<u8>((side * side).to_u64())
+    for row in 0..side {
+        let y = row.to_f64() + 0.5 - half
+        let down = (row.to_f64() + 0.5) / side.to_f64()
+        // Light falls from above: the upper rim keeps it, the lower one only hints at the edge.
+        let light = bottom + (top - bottom) * std.f64.pow(1.0 - down, 2.2)
+        for col in 0..side {
+            let x = col.to_f64() + 0.5 - half
+            let ring = cover(x, y, half, extent, n) - cover(x, y, half - width, inner_extent, inner_n)
+            alpha.push(to_byte(ring * light))
+        }
+    }
+    Art { side, inset: inset - 1, reach: 0, alpha }
+}
+
+/// One layer of a shadow: how far down it falls, how soft it is and how dark.
+@derive(Copy)
+pub struct Cast { pub down: f64, pub blur: f64, pub dark: f64 }
+
+/// The shadow of a shape, without the part the shape itself covers.
+pub fn shadow(radius: f64, short: f64, casts: [Cast]) -> Art {
+    let reach_f: f64 = 0.0
+    for c in casts { reach_f = std.num.max(reach_f, c.blur * 2.6 + c.down) }
+    let reach = std.f64.ceil(reach_f).to_u32() + 1
+    let extent = corner_extent(radius, short)
+    let n = exponent(radius, extent)
+    let inset = std.f64.ceil(extent).to_u32() + reach
+    let side = inset * 2 + 2
+    let w = side.to_u64()
+    let half = side.to_f64() / 2.0
+    let body = half - reach.to_f64()
+    let solid: Vec<f64> = Vec.with_capacity<f64>(w * w)
+    for row in 0..side {
+        for col in 0..side {
+            solid.push(cover(col.to_f64() + 0.5 - half, row.to_f64() + 0.5 - half, body, extent, n))
+        }
+    }
+    let sum: Vec<f64> = Vec.filled(w * w, 0.0)
+    for c in casts {
+        let soft = blurred(solid, w, c.blur)
+        let down = c.down.round().to_u64()
+        for row in down..w {
+            for col in 0..w {
+                sum[row * w + col] += soft[(row - down) * w + col] * c.dark
+            }
+        }
+    }
+    let alpha: Vec<u8> = Vec.with_capacity<u8>(w * w)
+    for i in 0..w * w { alpha.push(to_byte(sum[i] * (1.0 - solid[i]))) }
+    Art { side, inset: inset - 1, reach, alpha }
+}
+
+/// Light spilling from a bar or a dot: strongest at the edge, gone at `reach`.
+pub fn glow(radius: f64, short: f64, blur: f64, strength: f64) -> Art {
+    let a = shadow(radius, short, [Cast { down: 0.0, blur, dark: strength }])
+    a
+}
+
+/// Gaussian blur of a square of side `w`, one axis at a time; outside the square is empty.
+fn blurred(src: Vec<f64>, w: u64, sigma: f64) -> Vec<f64> {
+    if sigma < 0.3 { return src.clone() }
+    let r = std.f64.ceil(sigma * 2.6).to_u64()
+    let kernel: Vec<f64> = Vec.with_capacity<f64>(r + 1)
+    let total: f64 = 0.0
+    for i in 0..=r {
+        let k = std.f64.exp(-(i * i).to_f64() / (2.0 * sigma * sigma))
+        kernel.push(k)
+        total += if i == 0 { k } else { 2.0 * k }
+    }
+    let mid: Vec<f64> = Vec.with_capacity<f64>(w * w)
+    for row in 0..w {
+        for col in 0..w {
+            let s = src[row * w + col] * kernel[0]
+            for i in 1..=r {
+                if col >= i { s += src[row * w + col - i] * kernel[i] }
+                if col + i < w { s += src[row * w + col + i] * kernel[i] }
+            }
+            mid.push(s / total)
+        }
+    }
+    let out: Vec<f64> = Vec.with_capacity<f64>(w * w)
+    for row in 0..w {
+        for col in 0..w {
+            let s = mid[row * w + col] * kernel[0]
+            for i in 1..=r {
+                if row >= i { s += mid[(row - i) * w + col] * kernel[i] }
+                if row + i < w { s += mid[(row + i) * w + col] * kernel[i] }
+            }
+            out.push(s / total)
+        }
+    }
+    out
+}
+
+fn at(a: Art, x: u32, y: u32) -> u8 { a.alpha[(y * a.side + x).to_u64()] }
+
+test "a shape is solid inside, empty in the corner and symmetric" {
+    let a = shape(18.0, 200.0)
+    assert a.inset == 27 && a.side == 58
+    assert at(a, 29, 29) == 255 && at(a, 29, 0) == 255 && at(a, 0, 29) == 255
+    assert at(a, 0, 0) == 0 && at(a, 2, 2) == 0
+    for y in 0..a.side {
+        for x in 0..a.side {
+            assert at(a, x, y) == at(a, a.side - 1 - x, y)
+            assert at(a, x, y) == at(a, y, x)
+        }
+    }
+}
+
+test "a capsule keeps circular ends" {
+    let a = shape(18.0, 36.0)
+    assert a.inset == 17 && a.side == 38
+    // 45 degrees on a circle of radius 18 whose corner square starts at 0.
+    assert at(a, 4, 4) < 80 && at(a, 6, 6) > 200
+}
+
+test "a shadow is empty under the shape and gone at its reach" {
+    let a = shadow(18.0, 36.0, [Cast { down: 6.0, blur: 9.0, dark: 0.3 }, Cast { down: 1.0, blur: 1.0, dark: 0.3 }])
+    let mid = a.side / 2
+    assert at(a, mid, mid) == 0
+    assert at(a, mid, 0) <= 1 && at(a, mid, a.side - 1) <= 3
+    assert at(a, mid, a.side - a.reach + 2) > 30
+    // It falls downwards.
+    assert at(a, mid, a.side - a.reach + 4) > at(a, mid, a.reach - 5)
+}
+
+test "the rim is brighter above than below" {
+    let a = rim(18.0, 36.0, 1.0, 0.3, 0.06)
+    let mid = a.side / 2
+    assert at(a, mid, 0) > 60 && at(a, mid, a.side - 1) < 25 && at(a, mid, mid) == 0
+}

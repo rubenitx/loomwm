@@ -1,0 +1,90 @@
+/// The light of an app: the colour its icon is remembered by, bright enough to read as light.
+namespace glass
+
+/// For icons without a colour of their own.
+pub const PLAIN_LIGHT: u32 = 0xFFFFF1DE
+
+/// The light of an icon given as premultiplied BGRA pixels.
+pub fn light_of(bgra: [u8]) -> u32 {
+    // Twelve hues; each pixel votes with its colourfulness.
+    let votes: Vec<f64> = Vec.filled(12, 0.0)
+    let reds: Vec<f64> = Vec.filled(12, 0.0)
+    let greens: Vec<f64> = Vec.filled(12, 0.0)
+    let blues: Vec<f64> = Vec.filled(12, 0.0)
+    let solid: f64 = 0.0
+    let i: u64 = 0
+    while i + 3 < bgra.len() {
+        let a = bgra[i + 3].to_f64() / 255.0
+        if a > 0.5 {
+            let b = bgra[i].to_f64() / 255.0 / a
+            let g = bgra[i + 1].to_f64() / 255.0 / a
+            let r = bgra[i + 2].to_f64() / 255.0 / a
+            let top = std.num.max(r, std.num.max(g, b))
+            let low = std.num.min(r, std.num.min(g, b))
+            let chroma = top - low
+            solid += 1.0
+            if chroma > 0.12 {
+                let slot = (hue(r, g, b, top, chroma) * 12.0).to_u64() % 12
+                let w = chroma * chroma * top
+                votes[slot] += w
+                reds[slot] += r * w
+                greens[slot] += g * w
+                blues[slot] += b * w
+            }
+        }
+        i += 4
+    }
+    let best: u64 = 0
+    for s in 1..12u64 { if votes[s] > votes[best] { best = s } }
+    if solid == 0.0 || votes[best] < solid * 0.02 { return PLAIN_LIGHT }
+    let r = reds[best] / votes[best]
+    let g = greens[best] / votes[best]
+    let b = blues[best] / votes[best]
+    // Lift it until it glows: full brightness, with a little white in it.
+    let top = std.num.max(r, std.num.max(g, b))
+    let k = 1.0 / std.num.max(top, 0.05)
+    0xFF00_0000 | (lifted(r * k) << 16) | (lifted(g * k) << 8) | lifted(b * k)
+}
+
+fn lifted(x: f64) -> u32 { to_byte(0.14 + 0.86 * std.num.min(x, 1.0)).to_u32() }
+
+/// 0..1 around the colour wheel.
+fn hue(r: f64, g: f64, b: f64, top: f64, chroma: f64) -> f64 {
+    let h = if top == r { (g - b) / chroma } else if top == g { 2.0 + (b - r) / chroma } else { 4.0 + (r - g) / chroma }
+    (if h < 0.0 { h + 6.0 } else { h }) / 6.0
+}
+
+/// `argb` with another opacity, 0..1.
+pub fn with_alpha(argb: u32, alpha: f32) -> u32 {
+    (argb & 0x00FF_FFFF) | (to_byte(alpha.to_f64()).to_u32() << 24)
+}
+
+fn flat(b: u8, g: u8, r: u8, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n {
+        out.push(b)
+        out.push(g)
+        out.push(r)
+        out.push(255)
+    }
+    out
+}
+
+test "a colourful icon gives its colour, lifted to light" {
+    let orange = flat(20, 90, 180, 60)
+    for x in flat(250, 250, 250, 200) { orange.push(x) }
+    let l = light_of(orange)
+    let r = (l >> 16) & 255
+    let b = l & 255
+    assert r == 255 && b < 90 && ((l >> 8) & 255) > 110
+}
+
+test "grey, empty and transparent icons give plain light" {
+    assert light_of(flat(128, 128, 128, 100)) == PLAIN_LIGHT
+    assert light_of([]) == PLAIN_LIGHT
+    assert light_of([0, 0, 0, 0, 0, 0, 0, 0]) == PLAIN_LIGHT
+}
+
+test "opacity replaces the alpha byte" {
+    assert with_alpha(0xFF112233, 0.5) == 0x80112233
+}

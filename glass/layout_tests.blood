@@ -1,0 +1,95 @@
+namespace glass.layout_tests
+
+fn laid(move v: glass.View<u32>, w: f32, h: f32) -> glass.View<u32> needs { glass.Ruler } { (move v).laid(w, h) }
+
+fn area(v: glass.View<u32>, i: u64) -> (f32, f32, f32, f32) {
+    let a = v.place_of(i)
+    (a.x, a.y, a.w, a.h)
+}
+
+test "a row hugs its content, with gaps and padding" {
+    provide { glass.Ruler.Plain } {
+        let v = glass.View.new<u32>()
+        v.row("bar", glass.Frame { gap: 6.0, pad: glass.Edges.xy(10.0, 4.0), align: .Center }, glass.Look {}) { v =>
+            v.block("a", glass.Frame { w: .Fixed(20.0), h: .Fixed(20.0) }, glass.Look {})
+            v.text("hola", glass.Face { size: 10.0 }, 0xFFFFFFFF)
+        }
+        let out = laid(move v, 800.0, 600.0)
+        assert area(out, 0) == (0.0, 0.0, 66.0, 28.0)
+        assert area(out, 1) == (10.0, 4.0, 20.0, 20.0)
+        assert area(out, 2) == (36.0, 7.75, 20.0, 12.5)
+    }
+}
+
+test "fill takes what is left, by shares" {
+    provide { glass.Ruler.Plain } {
+        let v = glass.View.new<u32>()
+        v.row("bar", glass.Frame { w: .Fixed(320.0), h: .Fixed(40.0), gap: 10.0 }, glass.Look {}) { v =>
+            v.block("a", glass.Frame { w: .Fixed(60.0), h: .Fill(1.0) }, glass.Look {})
+            v.block("b", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {})
+            v.block("c", glass.Frame { w: .Fill(3.0), h: .Fixed(10.0) }, glass.Look {})
+        }
+        let out = laid(move v, 800.0, 600.0)
+        assert area(out, 2) == (70.0, 0.0, 60.0, 40.0)
+        assert area(out, 3) == (140.0, 0.0, 180.0, 10.0)
+    }
+}
+
+test "justify spreads, centres and ends" {
+    provide { glass.Ruler.Plain } {
+        for j in [glass.Justify.Between, .Center, .End] {
+            let v = glass.View.new<u32>()
+            v.row("bar", glass.Frame { w: .Fixed(100.0), h: .Fixed(10.0), justify: j }, glass.Look {}) { v =>
+                v.block("a", glass.Frame { w: .Fixed(20.0), h: .Fixed(10.0) }, glass.Look {})
+                v.block("b", glass.Frame { w: .Fixed(20.0), h: .Fixed(10.0) }, glass.Look {})
+            }
+            let out = laid(move v, 800.0, 600.0)
+            let want: (f32, f32) = match j {
+                .Between => (0.0, 80.0)
+                .Center => (30.0, 50.0)
+                _ => (60.0, 80.0)
+            }
+            assert (area(out, 1).0, area(out, 2).0) == want
+        }
+    }
+}
+
+test "wrapped text makes its column taller" {
+    provide { glass.Ruler.Plain } {
+        let v = glass.View.new<u32>()
+        v.column("card", glass.Frame { w: .Fixed(100.0), gap: 4.0 }, glass.Look {}) { v =>
+            v.text("doce letras.", glass.Face { size: 20.0, wrap: true }, 0xFFFFFFFF)
+            v.block("line", glass.Frame { w: .Fill(1.0), h: .Fixed(2.0) }, glass.Look {})
+        }
+        let out = laid(move v, 800.0, 600.0)
+        assert area(out, 1) == (0.0, 0.0, 100.0, 50.0)
+        assert area(out, 2) == (0.0, 54.0, 100.0, 2.0)
+    }
+}
+
+test "keys tell things apart by name, number and place" {
+    let build: fn(u64) -> glass.View<u32> = { n =>
+        let v = glass.View.new<u32>()
+        v.row("bar", glass.Frame {}, glass.Look {}) { v =>
+            v.item(n, .Row, glass.Frame {}, glass.Look {}) { v => v.text("x", glass.Face {}, 1) }
+            v.text("x", glass.Face {}, 1)
+        }
+        move v
+    }
+    let a = build(7)
+    let b = build(8)
+    assert a.nodes[0].key == b.nodes[0].key && a.nodes[1].key != b.nodes[1].key
+    assert a.nodes[2].key != a.nodes[3].key && a.nodes[3].key == b.nodes[3].key
+}
+
+test "the pointer finds the topmost thing you can press" {
+    provide { glass.Ruler.Plain } {
+        let v = glass.View.new<u32>()
+        v.stack("root", glass.Frame { w: .Fixed(100.0), h: .Fixed(100.0) }, glass.Look {}) { v =>
+            v.tap(1)
+            v.stack("top", glass.Frame { at: .Some((20.0, 20.0)), w: .Fixed(30.0), h: .Fixed(30.0) }, glass.Look {}) { v => v.tap(2) }
+        }
+        let out = laid(move v, 800.0, 600.0)
+        assert out.under(25.0, 25.0) == .Some(1) && out.under(5.0, 5.0) == .Some(0) && out.under(200.0, 5.0).is_none()
+    }
+}

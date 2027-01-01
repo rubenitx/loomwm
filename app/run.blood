@@ -850,7 +850,8 @@ fn Running.typed(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, 
             0x1B => r.end_search(true, now)
             0x0D => if r.search is .Some(s) { r.choose(s.pick, now) }
             0x26 => r.move_pick(-1, now)
-            0x28 | 0x09 => r.move_pick(1, now)
+            0x28 => r.move_pick(1, now)
+            0x09 => r.move_pick(if (win.User.key_state(0x10).to_i32() & 0x8000) != 0 { -1 } else { 1 }, now)
             0x08 => {
                 let taken = std.mem.replace(mut r.search, .None)
                 if move taken is .Some(s) {

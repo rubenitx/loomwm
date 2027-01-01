@@ -685,9 +685,9 @@ fn Desk.place_with(mut d: Desk, last: bool, followers: Vec<Follower>) needs { wi
             if wanted.is_some() {
                 target = loom.Rect { w: std.num.max(target.w, now.w), h: std.num.max(target.h, now.h), ..target }
             } else if now.touches(bounds) && (now.w != target.w || now.h != target.h) {
-                // Programs do not paint where no screen reaches. This one takes its new size here, behind
-                // the stage, and leaves when it has had time to.
-                target = loom.Rect { x: now.x, y: now.y, ..target }
+                // Programs do not paint where no screen reaches. This one takes its new size here, whole on
+                // the screen and behind the stage, and leaves when it has had time to.
+                target = loom.Rect { x: now.x, y: now.y, ..target }.kept_in(bounds)
             }
         }
         if k.at == .Some(target) { continue }

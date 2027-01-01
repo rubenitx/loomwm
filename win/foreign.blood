@@ -126,10 +126,16 @@ pub fn is_app_window(hwnd: u64) -> bool needs { User, Dwm } {
     // 4: GW_OWNER. Dialogs belong to their window and move with it; some old programs hang their main
     // window from one nobody sees.
     let owner = User.get_window(hwnd, 4)
-    if owner != 0 && has_body(owner, 1, 1) { return false }
+    if owner != 0 && has_body(owner, 2, 2) { return false }
     // Without a frame, a speck or something the mouse goes through is not a window anybody works in.
     if !is_framed(hwnd) && ((ex & EX_TRANSPARENT.to_i64()) != 0 || !has_body(hwnd, 160, 90)) { return false }
     !title_of(hwnd).is_empty()
+}
+
+/// Whether its program keeps it out of the taskbar, hung from a window that is hidden: a note, a panel.
+pub fn is_aside(hwnd: u64) -> bool needs { User } {
+    let owner = User.get_window(hwnd, 4)
+    owner != 0 && User.is_window_visible(owner) == 0 && (User.get_window_long(hwnd, GWL_EXSTYLE) & EX_APPWINDOW) == 0
 }
 
 /// Whether it stops painting when no screen shows it: browsers, and programs made with one.
@@ -204,7 +210,7 @@ pub fn root_owner(hwnd: u64) -> u64 needs { User } {
     let at = hwnd
     for _ in 0..16u64 {
         let owner = User.get_window(at, 4)
-        if owner == 0 || !has_body(owner, 1, 1) { return at }
+        if owner == 0 || !has_body(owner, 2, 2) { return at }
         at = owner
     }
     at

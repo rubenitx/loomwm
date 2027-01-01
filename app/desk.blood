@@ -177,7 +177,7 @@ fn Desk.consider(mut d: Desk, id: u64) -> Option<loom.Opening> needs { win.Os } 
     let least = win.least_size_of(id, trim)
     let rigid = !verdict.floating && !win.is_resizable(id)
     d.known.insert(id, Known { id, program, trim, scale: d.scale_at(rect), at: .Some(rect), before: rect, least, rigid })
-    .Some(loom.Opening { id, rect, floating: verdict.floating || rigid, space: verdict.space, share: verdict.share, least_w: least.x, least_h: least.y })
+    .Some(loom.Opening { id, rect, floating: verdict.floating || rigid || win.is_aside(id), space: verdict.space, share: verdict.share, least_w: least.x, least_h: least.y })
 }
 
 /// Whether a window is there to take you to others: the Start menu, Alt Tab, the taskbar, a launcher.
@@ -1027,6 +1027,12 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
         let .Some(k) = d.known.lookup(s.id) else { continue }
         if now < k.calm_at {
             d.again = if d.again == 0 { k.calm_at } else { std.num.min(d.again, k.calm_at) }
+            continue
+        }
+        if win.User.is_window_visible(s.id) == 0 {
+            // Gone without a word: Windows does not tell of one that hangs from a window nobody sees. It does of
+            // those that are minimised, which may be its own doing when a monitor goes away.
+            if d.left(s.id) { changed = true }
             continue
         }
         if d.held == .Some(s.id) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }

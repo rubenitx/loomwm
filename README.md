@@ -1,75 +1,140 @@
+<div align="center">
+<img src="assets/logo/loomwm.png" width="168" alt="Three panes of glass; the one in the middle is lit">
+
 # loomwm
 
-**A scrolling tiling window manager for Windows, written in Rust with a GPUI-rendered shell.**
+**Your windows, side by side on an endless strip.**
+A scrolling window manager for Windows, with everything it has to say in three islands at the top of the screen.
 
-loomwm brings the niri / OmniWM way of working to Windows: windows live in **columns on an
-infinite horizontal strip**, and your monitor is a viewport that scrolls over it. Opening a
-window never squeezes the others; it just adds a column to the right.
+<img src="assets/media/demo.webp" alt="Walking along the strip, stepping back to see every workspace, carrying a window to a new one, searching and opening the settings">
+</div>
 
-> **Status: milestone 0 (pre-alpha).** The layout engine works and is tested; the Windows
-> backend can discover and place windows once. There is no event loop or hotkeys yet.
-> Do not use it as your daily driver.
+Opening a window never squeezes the ones you are using: it takes its place on the strip and the view slides to it. What does
+not fit waits just outside, one key away. It is the way of [niri](https://github.com/niri-wm/niri) and
+[OmniWM](https://github.com/OmniNull/OmniWM), made for Windows from the first line.
 
-## Why
+## Install
 
-| | GlazeWM | komorebi | OmniWM (macOS) | **loomwm** |
-| --- | --- | --- | --- | --- |
-| Platform | Windows | Windows | macOS only | Windows |
-| Model | i3 tree | BSP + basic scrolling | niri columns + Dwindle BSP | niri columns first, Dwindle later |
-| Bar | Zebar (web stack) | komorebi-bar (egui) | built-in | **built-in, GPUI (GPU)** |
-| Command palette | no | no | yes | planned |
-
-The goal is one coherent tool (window manager, bar, palette, IPC) instead of stitching
-GlazeWM, Zebar and AutoHotkey together.
-
-## Architecture
-
-```
-crates/
-├── loom-core   pure layout engine (strip, columns, viewport). No OS code, fully unit-tested.
-├── loom-win32  Win32 backend: discover HWNDs, read the work area, move windows.
-├── loomwm      the window manager binary (wires core + backend).
-└── loom-bar    status bar rendered with GPUI (Zed's GPU UI framework).
-```
-
-Design rules:
-
-- **The engine never touches the OS.** Every layout rule is a unit test in `loom-core`.
-- **GPUI draws, Win32 manages.** GPUI renders the bar, overlays and palette; window
-  management goes through the Win32 API directly.
-- **Clean-room.** OmniWM (GPL-2.0, Swift) inspires the behaviour; no code is copied.
-
-## Try it (Windows)
-
-Requirements: Rust stable (MSVC toolchain) and the Visual Studio C++ build tools with a Windows SDK.
+Windows 11. No administrator.
 
 ```powershell
-git clone https://github.com/rubenitx/loomwm
-cd loomwm
-cargo run -p loomwm              # dry run: prints the layout it would apply
-cargo run -p loomwm -- --apply   # actually moves your windows into columns
-cargo run -p loom-bar            # opens the bar at the top of the primary display
+irm https://github.com/rubenitx/loomwm/releases/latest/download/install.ps1 | iex
 ```
 
-Options: `--gap <px>` (default 8) and `--width <0.1-1.0>` (column width as a fraction of the
-screen, default 0.5).
+A short welcome opens the first time, and you learn by doing: you press the real keys and a model of your desk answers. Nothing
+of yours moves until you leave it.
 
-Prebuilt binaries for every push are attached to the CI run as the `loomwm-windows-x64` artifact.
+To take it away, settings included: `.\install.ps1 -Remove`.
 
-## Roadmap
+## The first minute
 
-- [x] **M0** Layout engine (columns, focus, move, consume/expel, viewport scroll), one-shot tiling, bar window.
-- [ ] **M1** Daemon: `SetWinEventHook` for window open/close/focus, global hotkeys, live re-layout.
-- [ ] **M2** Workspaces per monitor, multi-monitor, hide off-screen columns (cloaking).
-- [ ] **M3** Config file (TOML) with hot reload, window rules.
-- [ ] **M4** IPC + `loomc` CLI; bar shows workspaces, columns and focused window.
-- [ ] **M5** Smooth scroll animations, command palette (GPUI), Dwindle BSP layout.
+| Keys | |
+| --- | --- |
+| <kbd>Alt</kbd> <kbd>←</kbd> <kbd>→</kbd> | Walk along the strip, and on to the next monitor |
+| <kbd>Alt</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | The window above or below, and then the next workspace |
+| add <kbd>Shift</kbd> | The same, taking the window along |
+| <kbd>Alt</kbd> <kbd>Space</kbd> | Search windows, programs and everything loomwm can do |
+| <kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>O</kbd> | Step back and see every workspace, live; drag windows between them |
+| <kbd>Alt</kbd> <kbd>.</kbd> <kbd>,</kbd> | Next width, previous width |
+| <kbd>Alt</kbd> <kbd>1</kbd> … <kbd>9</kbd> | Go to a workspace; with <kbd>Shift</kbd>, send the window there |
+| <kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>M</kbd> | Turn the strip into a mosaic, and back |
+| <kbd>Alt</kbd> <kbd>/</kbd> | Settings |
 
-## Contributing
+With <kbd>Alt</kbd> held, the mouse moves windows (left button), resizes them (right button) and walks along the strip (wheel).
+Every shortcut can be changed in the settings, where you also see what each one does before using it. Letters always go with
+<kbd>Shift</kbd>, so menus, terminals and editors keep theirs.
 
-Issues and PRs are welcome. Run `cargo fmt`, `cargo clippy --workspace --all-targets` and
-`cargo test --workspace` before opening a PR. Layout behaviour changes need a test in `loom-core`.
+<table>
+<tr>
+<td width="50%"><img src="assets/media/overview.webp" alt="Every workspace at once, with live windows"><br>Every workspace, live. Carry windows from one to another.</td>
+<td width="50%"><img src="assets/media/search.webp" alt="The island in the middle has become a search"><br>The island in the middle becomes the search.</td>
+</tr>
+<tr>
+<td><img src="assets/media/settings.webp" alt="Settings under a model of the desk"><br>And the settings, around a working model of your own monitors.</td>
+<td><img src="assets/media/porcelain.webp" alt="The same settings on a light material"><br>Obsidian by night, porcelain by day.</td>
+</tr>
+</table>
 
-## License
+## What you can count on
 
-Dual-licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+- **Programs are left in peace.** While windows travel you see live images of them; the real ones are placed once, at their
+  final size. A video or a game that takes the whole screen keeps it. Dialogs go with their window.
+- **No window is ever lost.** A second process, asleep, watches the first. If loomwm dies, it brings back every window that
+  was out of sight and starts it again with the desk as it was: workspaces, order, widths.
+- **It costs next to nothing.** The animations run inside Windows' own compositor, so nothing of ours runs while you work.
+
+| Measured on Windows Server 2025, 4 cores, no graphics card | |
+| --- | --- |
+| At rest, five windows | 0 ms of processor in 10 s |
+| A terminal whose title spins twelve times a second | 0 ms of processor in 10 s |
+| A long session: 1,320 commands at random, windows opening and closing | 20 MB of private memory |
+| Download | 1.5 MB, two programs, nothing else to install |
+
+- **Several monitors**, each with its own strip and scale. Unplug one and its workspaces wait on another; plug it again and they
+  go back, each window to its place.
+- **English and Spanish**, as Windows is set.
+
+## Make it yours
+
+Everything is in the settings (<kbd>Alt</kbd> <kbd>/</kbd>) and, as text, in `%APPDATA%\loomwm\settings.toml`. Saving the file applies it;
+a mistake in it is told on the islands and the rest keeps working.
+
+```toml
+[look]
+appearance = "auto"            # "dark" is obsidian, "light" is porcelain
+light = "app"                  # the light takes the colour of each program; or a fixed one, "#ffc46b"
+
+[input]
+remap = { capslock = "ctrl" }  # a key that acts as another, without touching the registry
+double_tap = { ctrl = "search" }
+natural_scroll = true
+
+[[workspace]]
+number = 1
+name = "Mail"
+
+[[rule]]
+app = "outlook.exe"
+space = 1
+```
+
+Scripts have `loomc`: `loomc list` shows every command, `loomc workspace-2` runs one and `loomc state` tells what loomwm sees.
+
+## Questions
+
+**Can it work with PowerToys, Raycast or Flow Launcher?** Yes: launchers are never touched. If one of them already has a shortcut of
+loomwm, the settings say so beside it.
+
+**Windows 10?** Not tested yet.
+
+**Windows run as administrator?** Windows does not let other programs move them, so they stay where they are, unless loomwm runs as
+administrator too.
+
+**What does it change in Windows?** It turns off Windows' own snapping while it runs, and turns it on again when it leaves. If you choose to
+hide the taskbar, it comes back too. It writes nothing outside your profile.
+
+## How it is made
+
+loomwm is written in [Blood](https://blood-lang.org), all of it, down to the calls to Windows.
+
+| Package | |
+| --- | --- |
+| `core` | The strip, workspaces, monitors, rules and settings. Pure arithmetic, no Windows in it: every behaviour is a test, and a random one that uses it thousands of times |
+| `glass` | The look: layout, springs, light, glyphs and shapes |
+| `win` | Windows as Blood sees it: windows, compositor, input, processes |
+| `app` | The islands, the stage where windows travel, the overview and the guardian |
+| `cli` | `loomc` |
+
+```sh
+blood test core glass app win cli   # on any system
+./tools/build.ps1                   # on Windows: loomwm.exe and loomc.exe in dist/
+./tools/e2e/run.ps1                 # uses it on a real desktop and checks every window; not on the one you are working on
+```
+
+Blood is young (0.0.29) and so is this program. If something goes wrong, `%LOCALAPPDATA%\loomwm\log.txt` tells what, and
+an [issue](https://github.com/rubenitx/loomwm/issues) with it is the best help.
+
+## Licence
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you prefer. The typeface is a cut of
+[SN Pro](https://github.com/supernotes/sn-pro), under the [Open Font License](assets/font/OFL.txt).

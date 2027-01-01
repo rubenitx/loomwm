@@ -112,10 +112,13 @@ fn Running.read_settings(mut r: Running, now: u64) needs { Outside, std.Unsafe, 
 fn Running.adopt(mut r: Running, move s: loom.Settings, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     let keys = s.shortcuts != r.desk.settings.shortcuts
     let rules = s.rules != r.desk.settings.rules
+    let was = r.desk.settings.input
+    let input = s.mod_key != r.desk.settings.mod_key || s.input.remap != was.remap || s.input.double_tap != was.double_tap || s.input.natural_scroll != was.natural_scroll
     r.desk.world.configure(s.layout.clone())
     r.desk.settings = move s
     if keys { r.bind_keys() }
     if rules { r.desk.judge_again() }
+    if input { r.listen_input() }
     r.dress_taskbar(r.desk.settings.taskbar)
     r.refresh(now)
 }

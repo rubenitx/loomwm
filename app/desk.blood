@@ -48,6 +48,8 @@ pub struct Desk {
     pub plans: Vec<(u64, Plan)> = []
     /// The window the mouse is carrying there.
     pub carried: Option<Carried> = .None
+    /// The window being dragged by hand, which the model does not place meanwhile.
+    priv held: Option<u64> = .None
 }
 
 /// A window on its way to another place of the overview.
@@ -466,8 +468,10 @@ fn Desk.bystanders(d: Desk, bounds: loom.Rect) -> Vec<(u64, loom.Rect)> needs { 
 pub fn Desk.place_real(mut d: Desk, last: bool) needs { win.Os, std.Unsafe } {
     for s in d.scene.seats {
         let .Some(k) = d.known.lookup(s.id) else { continue }
+        if d.held == .Some(s.id) { continue }
         let bounds = d.bounds_of(s.monitor)
-        let wanted: Option<loom.Rect> = if s.shown && s.rect.touches(bounds) && !d.spills(s.rect, s.monitor) { .Some(s.rect) } else { .None }
+        // A floating window is where its user left it, even across two screens.
+        let wanted: Option<loom.Rect> = if s.shown && s.rect.touches(bounds) && (s.kind is .Floating || !d.spills(s.rect, s.monitor)) { .Some(s.rect) } else { .None }
         let target = wanted ?? parked(s.rect, bounds, d.world.monitors)
         if !last && wanted.is_some() {
             if k.at is .Some(now) { target = loom.Rect { w: std.num.max(target.w, now.w), h: std.num.max(target.h, now.h), ..target } }
@@ -680,9 +684,56 @@ pub fn Desk.dropped(mut d: Desk, id: u64) -> bool needs { win.Os } {
     if at.w == was.w && at.h == was.h {
         let p = win.Point {}
         let _ = win.User.cursor_pos(mut p)
-        let landing = d.world.drop_at(id, p.x, p.y)
-        if landing != .Nowhere { let _ = d.world.land(id, landing) }
+        d.land_at(id, p.x, p.y)
     }
     let _ = d.world.resized(id, at)
     true
+}
+
+fn Desk.land_at(mut d: Desk, id: u64, x: i32, y: i32) {
+    let landing = d.world.drop_at(id, x, y)
+    if landing != .Nowhere { let _ = d.world.land(id, landing) }
+}
+
+// ---------------------------------------------------------------- dragging with `mod`
+
+/// Takes hold of a window: where it is, unless it is one that cannot be dragged.
+pub fn Desk.grab(mut d: Desk, id: u64) -> Option<loom.Rect> {
+    let .Some(s) = seat_in(d.scene, id) else { return .None }
+    if !s.shown || s.kind is .Fullscreen { return .None }
+    d.held = .Some(id)
+    .Some(s.rect)
+}
+
+pub fn Desk.drag_to(mut d: Desk, id: u64, r: loom.Rect) needs { win.Os } {
+    let .Some(k) = d.known.lookup(id) else { return }
+    if k.at == .Some(r) { return }
+    seat(id, r, k.trim)
+    d.known.insert(id, Known { at: .Some(r), ..k })
+}
+
+/// Cancels a drag: the next arrangement takes the window back.
+pub fn Desk.put_back(mut d: Desk, id: u64) {
+    d.held = .None
+    let .Some(k) = d.known.lookup(id) else { return }
+    // The way back starts where the window is, not where the model still has it.
+    if k.at is .Some(at) {
+        for i in 0..d.scene.seats.len() { if d.scene.seats[i].id == id { d.scene.seats[i].rect = at } }
+    }
+    d.known.insert(id, Known { at: .None, ..k })
+}
+
+/// The button came up with the window at `at` and the pointer at `x`, `y`. A moved tiled window
+/// lands where the pointer says; anything else tells the model its new rect.
+pub fn Desk.drop_held(mut d: Desk, id: u64, at: loom.Rect, sized: bool, x: i32, y: i32) needs { win.Os } {
+    d.held = .None
+    let .Some(s) = seat_in(d.scene, id) else { return }
+    d.drag_to(id, at)
+    d.put_back(id)
+    if s.kind is .Tiled && !sized {
+        d.land_at(id, x, y)
+    } else {
+        let _ = d.world.resized(id, at)
+    }
+    let _ = d.world.focused_by_os(id)
 }

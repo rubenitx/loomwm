@@ -214,7 +214,7 @@ pub shareable extern service Dwm {
 }
 
 /// Everything above, for one `provide` at the top of the program.
-pub layer Os = { User, Kernel, Rt, Draw, Dwm, Com, Entry, Dyn, Shell, Gdi, Scale, Version, System, Launch, Registry, Objects, Load, Proc, Reply }
+pub layer Os = { User, Kernel, Rt, Draw, Dwm, Com, Entry, Dyn, Shell, Gdi, Scale, Version, System, Launch, Registry, Objects, Load, Proc, Reply, Hook, HookEntry }
 
 /// UTF-16 with its terminator, as the `W` functions read it.
 pub fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }

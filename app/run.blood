@@ -58,6 +58,8 @@ struct Running {
     /// Commands whose shortcut another program has already.
     taken: Vec<loom.Command> = []
     guard: Guard
+    /// Key remaps, double taps, the wheel and `mod` dragging.
+    hands: Hands = Hands {}
 }
 
 /// Posted to the control window by `loomc`: `wparam` is the index in [[loom.Command.every]].
@@ -89,6 +91,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     r.guard.note(r.places())
     r.dress_taskbar(r.desk.settings.taskbar)
     r.desk.adopt_all()
+    r.listen_input()
     r.refresh(win.now_ns())
     if r.store.fresh {
         r.soon(win.now_ns() + SECOND * 8 / 10, .Greet)
@@ -116,6 +119,7 @@ fn Running.rest(mut r: Running) needs { win.Os, std.Unsafe } {
     for s in r.desk.stages { if s.is_up() { next = std.num.min(next, now + s.patience()) } }
     for (due, _, _) in r.newcomers { next = std.num.min(next, due) }
     for (due, _) in r.later { next = std.num.min(next, due) }
+    if r.hands.due() is .Some(due) { next = std.num.min(next, due) }
     for s in mut r.strands { if s.tick(mut r.kit, now) is .Some(due) { next = std.num.min(next, due) } }
     if !r.desk.unread.is_empty() || !r.wanted.is_empty() || r.stale_haze || r.stale_menu { next = now }
     let ms: u32 = if next <= now { 0 } else { ((next - now) / 1_000_000).to_u32() + 1 }
@@ -130,6 +134,7 @@ fn Running.rest(mut r: Running) needs { win.Os, std.Unsafe } {
 
 /// What is due between messages.
 fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.drag_beat(now)
     let arrived = false
     let down = false
     for i in 0..r.desk.stages.len() {
@@ -182,6 +187,7 @@ fn Running.follow(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.R
 
 fn Running.settle(mut r: Running, insist: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.desk.arrange(mut r.kit, now)
+    r.hands.watch(r.desk.scene)
     r.cover_strands()
     r.mark_focus()
     r.soon(now + SECOND * 7 / 10, .Measure)
@@ -350,7 +356,11 @@ fn Running.hear(mut r: Running, m: win.Msg) needs { Outside, std.Unsafe, glass.R
         return
     }
     if m.message == win.WM_HOTKEY {
-        if m.wparam < r.hotkeys.len() { r.obey(r.hotkeys[m.wparam], now) }
+        if m.wparam < r.hotkeys.len() {
+            // Alt or Win alone, let go after a shortcut, would open a menu.
+            if !r.paused && (r.desk.settings.shortcuts[m.wparam].chord.mods & (loom.MOD_ALT | loom.MOD_WIN)) != 0 { win.mask_modifier() }
+            r.obey(r.hotkeys[m.wparam], now)
+        }
         return
     }
     if m.hwnd == r.control {
@@ -366,6 +376,7 @@ fn Running.hear(mut r: Running, m: win.Msg) needs { Outside, std.Unsafe, glass.R
             let text = r.describe()
             if m.wparam == 0 { std.sys.Stdio.eprintln(text.trim_end()) } else { win.send_text(m.wparam, text) }
         }
+        if m.message == win.WM_INPUT_NOTE { r.input_note(win.heard(m.wparam, m.lparam), m.x, m.y, now) }
         if m.message == win.WM_RELAY + win.WM_DISPLAYCHANGE || m.message == win.WM_RELAY + win.WM_SETTINGCHANGE || m.message == win.WM_RELAY + win.WM_DPICHANGED {
             r.stale_haze = true
             let light = win.system_is_light()
@@ -628,6 +639,7 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
             .Close => if r.desk.scene.focus is .Some(id) { let _ = win.User.post_message(id, win.WM_CLOSE, 0, 0) }
             .Pause => {
                 r.paused = !r.paused
+                r.listen_input()
                 r.draw_islands(now)
             }
             .Settings => if r.panel.is_some() && r.tour().is_none() { r.end_panel(true, now) } else { r.start_panel(.Strip, .None, now) }
@@ -741,6 +753,7 @@ fn Running.describe(r: Running) -> str needs { win.Os } {
 }
 
 fn Running.finish(mut r: Running) needs { win.Os, std.Unsafe } {
+    r.hands.stop()
     for h in r.hooks { let _ = win.User.unhook_events(h) }
     let _ = win.User.deregister_shell_hook(r.control)
     r.desk.give_back()

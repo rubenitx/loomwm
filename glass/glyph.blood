@@ -5,7 +5,7 @@ namespace glass
 pub enum Glyph {
     Mark, Search, Gear, Close, Check, Plus, Minus, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, ArrowRight, ArrowUp, ArrowDown
     Strip, Mosaic, Float, Pocket, Overview, Fullscreen, Keyboard, Mouse, Sun, Moon, Spark, Monitor, Window, Power, Pause, Play
-    Battery, Bolt, Volume, Mute, Wifi, Cpu, Memory, Info, Undo, Trash, Folder, Link, Star, Command
+    Battery, Bolt, Volume, Mute, Wifi, Cpu, Memory, Info, Undo, Trash, Folder, Link, Star, Command, Clock
 }
 
 pub fn Glyph.index(g: Glyph) -> u64 {
@@ -15,10 +15,10 @@ pub fn Glyph.index(g: Glyph) -> u64 {
     0
 }
 
-const EVERY: [Glyph; 44] = [
+const EVERY: [Glyph; 45] = [
     .Mark, .Search, .Gear, .Close, .Check, .Plus, .Minus, .ChevronLeft, .ChevronRight, .ChevronDown, .ArrowLeft, .ArrowRight, .ArrowUp, .ArrowDown
     .Strip, .Mosaic, .Float, .Pocket, .Overview, .Fullscreen, .Keyboard, .Mouse, .Sun, .Moon, .Spark, .Monitor, .Window, .Power, .Pause, .Play
-    .Battery, .Bolt, .Volume, .Mute, .Wifi, .Cpu, .Memory, .Info, .Undo, .Trash, .Folder, .Link, .Star, .Command
+    .Battery, .Bolt, .Volume, .Mute, .Wifi, .Cpu, .Memory, .Info, .Undo, .Trash, .Folder, .Link, .Star, .Command, .Clock
 ]
 
 fn every_indexed() -> Vec<(u64, Glyph)> {
@@ -32,6 +32,7 @@ pub fn Glyph.path(g: Glyph) -> str {
     match g {
         .Mark => "*M4.6 7.6c0-.9.6-1.6 1.5-1.8l1.5-.4c.5-.1 1 .3 1 .8v11.6c0 .5-.5.9-1 .8l-1.5-.4c-.9-.2-1.5-.9-1.5-1.8z M10 5.5c0-.6.5-1.1 1.1-1.1h1.8c.6 0 1.1.5 1.1 1.1v13c0 .6-.5 1.1-1.1 1.1h-1.8c-.6 0-1.1-.5-1.1-1.1z M19.4 7.6c0-.9-.6-1.6-1.5-1.8l-1.5-.4c-.5-.1-1 .3-1 .8v11.6c0 .5.5.9 1 .8l1.5-.4c.9-.2 1.5-.9 1.5-1.8z"
         .Search => "M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 1 0 0-13z M16 16l4 4"
+        .Clock => "M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 1 0 0-15z M12 8.2v4.1l2.7 1.8"
         .Gear => "M4 7.5h7.5 M16.5 7.5h3.5 M14 5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z M4 16.5h3.5 M12.5 16.5h7.5 M10 14a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z"
         .Close => "M7 7l10 10 M17 7l-10 10"
         .Check => "M5.5 12.5l4.3 4.3 8.7-9.3"

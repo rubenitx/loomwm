@@ -749,6 +749,7 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
             }
             .Settings => if r.panel.is_some() && r.tour().is_none() { r.end_panel(true, now) } else { r.start_panel(.Strip, .None, now) }
             .Welcome => r.start_panel(.General, .Some(Tour {}), now)
+            .Clock => if r.status.is_some() { r.end_status(true, now) } else { r.start_status(r.desk.world.focused_monitor() ?? 0, now) }
             .Reload => r.read_settings(now)
             .Overview => r.look_from_afar(!r.desk.far, now)
             .Search => if r.search.is_some() { r.end_search(true, now) } else { r.start_search(now) }

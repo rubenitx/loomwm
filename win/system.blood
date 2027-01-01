@@ -160,3 +160,23 @@ pub fn locale_name() -> str needs { System } {
     let n = System.locale(mut buf, 85)
     from_call(n, buf)
 }
+
+// ---------------------------------------------------------------- the keyboard layout in use
+
+/// What a key writes with nothing held (`MapVirtualKeyW(vk, 2)`); the top bit marks a dead key.
+pub fn key_char(vk: u8) -> u32 needs { User } { User.map_key(vk.to_u32(), 2) }
+
+/// The virtual key at a scan code, 0 when there is none.
+pub fn key_at(scan: u32) -> u8 needs { User } { (User.map_key(scan, 1) & 0xFF).to_u8() }
+
+/// Whether anything is written with AltGr, which to Windows is Ctrl and Alt: then those two held with
+/// a key belong to the layout.
+pub fn has_altgr() -> bool needs { User } {
+    // The signs of Latin-1 and the euro. The answer has Ctrl as 0x200 and Alt as 0x400.
+    for c in 0x21u16..=0xFF {
+        let found = User.key_of_char(c).to_i32()
+        if found != -1 && (found & 0x600) == 0x600 { return true }
+    }
+    let euro = User.key_of_char(0x20AC).to_i32()
+    euro != -1 && (euro & 0x600) == 0x600
+}

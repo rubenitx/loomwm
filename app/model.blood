@@ -11,21 +11,46 @@ pub struct Doll {
 }
 
 pub struct Model {
+    /// Its overview is open.
+    pub afar: bool = false
     /// Its island has become the search.
     pub searching: bool = false
     pub world: loom.World
     pub dolls: Vec<Doll>
     /// The world it started as, to go back to.
     priv start: loom.World
+    /// The number of the first monitor's other workspace: each monitor has taken one.
+    priv second: u32
 }
 
-/// Your monitors as they are, with `n` pretend windows on the first one and one on each other.
-pub fn Model.new(monitors: Vec<loom.Monitor>, layout: loom.Layout, faces: Vec<(u64, u32)>, n: u64) -> Model {
+/// Your monitors as they are, with a strip on the first one and a window on each other. A `busy` one
+/// also has a stack in the strip, a window floating above it and another on a second workspace, so that
+/// nearly every command has something to move.
+pub fn Model.new(monitors: Vec<loom.Monitor>, layout: loom.Layout, faces: Vec<(u64, u32)>, busy: bool = false) -> Model {
     let w = loom.World.new(layout.clone())
     w.set_monitors(monitors.clone())
-    let m = Model { world: w.clone(), dolls: [], start: move w }
-    for i in 0..n { m.add_doll(i + 1, faces, .None) }
-    for i in 1..monitors.len() { m.add_doll(n + i, faces, .Some(monitors[i].id)) }
+    let m = Model { world: w.clone(), dolls: [], start: move w, second: monitors.len().to_u32() + 1 }
+    if monitors.is_empty() { return m }
+    let first = monitors[0]
+    for id in 1..=4u64 { m.add_doll(faces, loom.Opening { id, monitor: .Some(first.id) }) }
+    for i in 1..monitors.len() { m.add_doll(faces, loom.Opening { id: 6 + i, monitor: .Some(monitors[i].id), focus: false }) }
+    let _ = m.world.focused_by_os(2)
+    m.start = m.world.clone()
+    if !busy { return m }
+    let _ = m.world.focused_by_os(4)
+    let _ = m.world.run(.Stack)
+    let _ = m.world.run(.Focus(.Up))
+    let _ = m.world.focused_by_os(1)
+    let _ = m.world.run(.Wider)
+    let _ = m.world.focused_by_os(2)
+    // Above the middle, so that going down still leads to the next workspace.
+    let a = first.work
+    let aside = loom.Rect.of(a.x + a.w * 56 / 100, a.y + a.h / 12, a.w * 3 / 10, a.h * 34 / 100)
+    m.add_doll(faces, loom.Opening { id: 5, monitor: .Some(first.id), floating: true, rect: aside, focus: false })
+    m.add_doll(faces, loom.Opening { id: 6, space: .Some(m.second), focus: false })
+    // Having been to the second workspace, there is a last one to go back to.
+    let _ = m.world.run(.Space(m.second))
+    let _ = m.world.run(.Space(1))
     let _ = m.world.focused_by_os(2)
     m.start = m.world.clone()
     m
@@ -36,16 +61,48 @@ pub fn Model.rewind(mut m: Model) {
     let layout = m.world.layout.clone()
     m.world = m.start.clone()
     m.world.configure(move layout)
+    m.searching = false
+    m.afar = false
 }
 
-fn Model.add_doll(mut m: Model, id: u64, faces: Vec<(u64, u32)>, monitor: Option<u64>) {
-    let (icon, light): (u64, u32) = if faces.is_empty() { (0, glass.PLAIN_LIGHT) } else { faces[((id - 1) % faces.len())] }
-    m.dolls.push(Doll { id, icon, light })
-    let _ = m.world.open(loom.Opening { id, monitor, focus: monitor.is_none() })
+/// What has to be done first so that `c` is seen to do something; nothing when it never is.
+fn Model.prelude(m: Model, c: loom.Command) -> Option<Vec<loom.Command>> {
+    if c is .Search | .Overview { return .Some([]) }
+    // As it is; on the stack; at the bottom of the stack; on the second workspace.
+    let ways: Vec<Vec<loom.Command>> = [[], [.Focus(.Right)], [.Focus(.Right), .Focus(.Down)], [.Space(m.second)]]
+    for way in ways {
+        let w = m.start.clone()
+        w.configure(m.world.layout.clone())
+        for x in way { let _ = w.run(x) }
+        if w.run(c) == .Changed { return .Some(way.clone()) }
+    }
+    .None
 }
 
-/// Tries a command. Those that leave the engine (close, search...) do nothing here.
-pub fn Model.run(mut m: Model, c: loom.Command) { let _ = m.world.run(c) }
+/// Whether the model can show what `c` does.
+pub fn Model.shows(m: Model, c: loom.Command) -> bool { m.prelude(c).is_some() }
+
+/// Puts the desk where `c` has something to move.
+pub fn Model.ready(mut m: Model, c: loom.Command) {
+    let way = m.prelude(c) ?? []
+    m.rewind()
+    for x in way { m.run(x) }
+}
+
+fn Model.add_doll(mut m: Model, faces: Vec<(u64, u32)>, o: loom.Opening) {
+    let (icon, light): (u64, u32) = if faces.is_empty() { (0, glass.PLAIN_LIGHT) } else { faces[((o.id - 1) % faces.len())] }
+    m.dolls.push(Doll { id: o.id, icon, light })
+    let _ = m.world.open(o)
+}
+
+/// Tries a command. Those that leave the engine (close, quit...) do nothing here.
+pub fn Model.run(mut m: Model, c: loom.Command) {
+    match c {
+        .Search => m.searching = !m.searching
+        .Overview => m.afar = !m.afar
+        _ => { let _ = m.world.run(c) }
+    }
+}
 
 /// Which place a workspace has among those of its monitor.
 fn Model.row_of(m: Model, number: u32, monitor: u64) -> i32 {
@@ -78,22 +135,32 @@ pub fn model_view(mut v: glass.View<Tap>, m: Model, look: loom.Look, island: loo
     let scene = m.world.scene()
     for i in 0..m.world.monitors.len() {
         let id = m.world.monitors[i].id
+        let now = m.world.shown_on(id) ?? 1
         let b = m.world.monitors[i].bounds
         let frame = glass.Frame { at: .Some((left + (b.x - all.x).to_f32() * k, top + (b.y - all.y).to_f32() * k)), w: .Fixed(b.w.to_f32() * k), h: .Fixed(b.h.to_f32() * k) }
         v.item(id, .Stack, frame, glass.Look { top: 0xFF0B0B0D, radius: 12.0, rim: 0.5, depth: .High, clip: true }) { v =>
             v.springs_all(motion.Spring { duration: 0.34, bounce: 0.0 })
             v.image(WALL, glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {})
             for s in scene.seats {
-                if s.monitor != id { continue }
+                // The one in the pocket is out of sight, though its place is here.
+                if s.monitor != id || (!s.shown && s.space == now) { continue }
                 // The other workspaces are above and below, so they slide past like the real ones.
-                let rows = m.row_of(s.space, id) - m.row_of(m.world.shown_on(id) ?? 1, id)
-                let at = loom.Seat { rect: loom.Rect { y: s.rect.y + rows * b.h, ..s.rect }, ..s }
+                let rows = m.row_of(s.space, id) - m.row_of(now, id)
+                let down = rows * (if m.afar { b.h + b.h / 8 } else { b.h })
+                let rect = loom.Rect { y: s.rect.y + down, ..s.rect }
+                let at = loom.Seat { rect: if m.afar { from_afar(rect, b) } else { rect }, ..s }
                 doll_view(mut v, m.doll(s.id), at, b, k, scene.focus == .Some(s.id), look, t)
             }
             tiny_islands(mut v, m, id, b, k, island, look, scene, t)
             if m.searching { tiny_search(mut v, b, k, look, t) }
         }
     }
+}
+
+/// Where a window is seen with the camera stepped back from the middle of its monitor.
+fn from_afar(r: loom.Rect, b: loom.Rect) -> loom.Rect {
+    let (x, y) = (b.x + b.w / 2, b.y + b.h / 2)
+    loom.Rect.of(x + (r.x - x) * 42 / 100, y + (r.y - y) * 42 / 100, r.w * 42 / 100, r.h * 42 / 100)
 }
 
 fn light_for(look: loom.Look, own: u32) -> u32 { match look.light { .App => own, .Color(c) => 0xFF00_0000 | c } }
@@ -155,7 +222,7 @@ fn tiny_islands(mut v: glass.View<Tap>, m: Model, monitor: u64, b: loom.Rect, k:
     v.row("middle", glass.Frame { at: .Some((0.0, y)), w: .Fixed(w), justify: .Center }, glass.Look {}) { v =>
         v.row("strip", glass.Frame { h: .Fixed(h), pad: glass.Edges.xy(r * 0.9, 0.0), gap: bit * 1.4, align: .Center }, pill) { v =>
             for s in scene.seats {
-                if s.monitor != monitor { continue }
+                if s.monitor != monitor || (!s.shown && s.space == shown) { continue }
                 let on = scene.focus == .Some(s.id)
                 let d = m.doll(s.id)
                 let size = if s.space == shown { h * 0.5 } else { h * 0.34 }
@@ -173,12 +240,50 @@ fn tiny_islands(mut v: glass.View<Tap>, m: Model, monitor: u64, b: loom.Rect, k:
     }
 }
 
+fn screens(n: u64) -> Vec<loom.Monitor> {
+    let out: Vec<loom.Monitor> = [loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }]
+    if n == 2 { out.push(loom.Monitor { id: 2, name: "B", bounds: loom.Rect.of(1920, 0, 2560, 1440), work: loom.Rect.of(1920, 44, 2560, 1348) }) }
+    out
+}
+
+test "C6 the model starts with a stack, a window on a second workspace and one floating" {
+    let m = Model.new(screens(1), loom.Layout {}, [], true)
+    let scene = m.world.scene()
+    let floats: u64 = 0
+    let elsewhere: u64 = 0
+    let xs: Vec<i32> = []
+    let stacked = false
+    for s in scene.seats {
+        if s.kind is .Floating { floats += 1 } else if s.space != 1 { elsewhere += 1 } else {
+            if xs.contains(s.rect.x) { stacked = true }
+            xs.push(s.rect.x)
+        }
+    }
+    assert floats == 1 && elsewhere == 1 && stacked && scene.focus == .Some(2)
+}
+
+test "C6 every command that moves something shows it, and the others do not say they will" {
+    for n in [1u64, 2] {
+        let m = Model.new(screens(n), loom.Layout {}, [], true)
+        for c in loom.Command.every() {
+            let silent = c is .Close | .Pause | .Reload | .Quit | .Settings | .Welcome | .Clock || (n == 1 && c is .MonitorNext | .CarryMonitorNext)
+            assert m.shows(c) == !silent
+            if silent { continue }
+            m.ready(c)
+            let scene = m.world.scene()
+            let places = "${m.searching} ${m.afar} ${m.world.shown_on(1) ?? 0} ${m.world.focused_monitor() ?? 0} ${m.world.spaces[0].mosaic}"
+            m.run(c)
+            assert scene != m.world.scene() || places != "${m.searching} ${m.afar} ${m.world.shown_on(1) ?? 0} ${m.world.focused_monitor() ?? 0} ${m.world.spaces[0].mosaic}"
+        }
+    }
+}
+
 test "the model keeps your monitors and answers to commands" {
     let screens: Vec<loom.Monitor> = [
         loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 1036), primary: true }
         loom.Monitor { id: 2, name: "B", bounds: loom.Rect.of(1920, 0, 2560, 1440), work: loom.Rect.of(1920, 44, 2560, 1396) }
     ]
-    let m = Model.new(screens, loom.Layout {}, [(77, 0xFF112233)], 4)
+    let m = Model.new(screens, loom.Layout {}, [(77, 0xFF112233)])
     assert m.dolls.len() == 5 && m.world.scene().seats.len() == 5
     assert m.world.scene().focus == .Some(2)
     m.run(.Focus(.Right))

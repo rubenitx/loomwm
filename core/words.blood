@@ -49,6 +49,7 @@ pub fn Lang.command(l: Lang, c: Command) -> str {
         .Overview => l.say("Vista general", "Overview")
         .Search => l.say("Buscar", "Search")
         .Settings => l.say("Ajustes", "Settings")
+        .Clock => l.say("Panel del reloj", "Panel under the clock")
         .Welcome => l.say("Bienvenida", "Welcome tour")
         .Pause => l.say("Pausar loomwm", "Pause loomwm")
         .Reload => l.say("Recargar los ajustes", "Reload settings")

@@ -105,27 +105,35 @@ const DEFAULT_SHORTCUTS: [(str, str); 51] = [
     ("mod+shift+7", "move-to-workspace-7"), ("mod+shift+8", "move-to-workspace-8"), ("mod+shift+9", "move-to-workspace-9")
 ]
 
-const OTHER_SHORTCUTS: [(str, str); 4] = [
-    ("mod+slash", "settings"), ("mod+shift+p", "pause"), ("mod+shift+r", "reload"), ("mod+shift+e", "quit")
+const OTHER_SHORTCUTS: [(str, str); 5] = [
+    ("mod+slash", "settings"), ("mod+shift+slash", "clock"), ("mod+shift+p", "pause"), ("mod+shift+r", "reload"), ("mod+shift+e", "quit")
 ]
 
 const SECTIONS: [str; 8] = ["keys", "shortcuts", "layout", "look", "island", "input", "taskbar", "workspace"]
 
-fn report(mut problems: Vec<Problem>, path: str, message: str) {
-    problems.push(Problem { path: path.clone(), message: message.clone() })
+/// What could not be used, said in one language.
+struct Report {
+    lang: Lang
+    found: Vec<Problem> = []
 }
 
-/// The settings a file asks for, and what in it could not be used.
-pub fn Settings.load(text: str) -> (Settings, Vec<Problem>) {
-    let problems: Vec<Problem> = []
+fn report(mut problems: Report, path: str, es: str, en: str) {
+    let message = problems.lang.say(es, en)
+    problems.found.push(Problem { path: path.clone(), message })
+}
+
+/// The settings a file asks for, and what in it could not be used, said in `lang`.
+pub fn Settings.load(text: str, lang: Lang = .En) -> (Settings, Vec<Problem>) {
+    let problems = Report { lang }
     let s = Settings {}
     let doc = try toml.parse(text)
     match doc {
         .Ok(root) => read_document(mut s, root, mut problems)
         .Err(e) => {
-            report(mut problems, "", "line ${e.line}: ${e.msg}")
+            report(mut problems, "", "línea ${e.line}: hay algo mal escrito", "line ${e.line}: ${e.msg}")
             add_shortcuts(mut s, [], mut problems)
         }
     }
-    (s, problems)
+    let Report { found, .. } = move problems
+    (s, move found)
 }

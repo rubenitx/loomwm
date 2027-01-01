@@ -29,7 +29,7 @@ fn glance(w: World) -> Glance {
 
 pub fn World.run(mut w: World, c: Command) -> Effect {
     match c {
-        .Close | .Overview | .Search | .Settings | .Welcome | .Pause | .Reload | .Quit => return .Ask(c)
+        .Close | .Overview | .Search | .Settings | .Welcome | .Pause | .Reload | .Quit | .Clock => return .Ask(c)
         _ => {}
     }
     if w.monitors.is_empty() { return .None }
@@ -86,7 +86,7 @@ fn act(mut w: World, c: Command) {
         }
         .Float => toggle_float(mut w)
         .Pocket => use_pocket(mut w)
-        .Close | .Overview | .Search | .Settings | .Welcome | .Pause | .Reload | .Quit => {}
+        .Close | .Overview | .Search | .Settings | .Welcome | .Pause | .Reload | .Quit | .Clock => {}
     }
 }
 

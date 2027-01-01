@@ -31,6 +31,54 @@ pub struct Entry {
     pub chord: Option<loom.Chord> = .None
 }
 
+/// What is printed on the keys that have no name of their own, on the layout in use, and which key
+/// sits at each of their places. Empty, it is the American one.
+pub struct Signs {
+    priv on: Vec<(u8, str)> = []
+    /// The virtual key of a place on an American keyboard, and the one that is there.
+    priv at: Vec<(u8, u8)> = []
+}
+
+/// Those places: their American virtual key and their scan code.
+const PLACES: [(u8, u32); 10] = [(0xBD, 0x0C), (0xBB, 0x0D), (0xDB, 0x1A), (0xDD, 0x1B), (0xDC, 0x2B), (0xBA, 0x27), (0xDE, 0x28), (0xBC, 0x33), (0xBE, 0x34), (0xBF, 0x35)]
+const SIGNED: [u8; 11] = [0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE]
+
+/// `chars` is what `MapVirtualKeyW(vk, 2)` answers for each key: its top bit marks a dead one.
+pub fn Signs.of(chars: Vec<(u8, u32)>, at: Vec<(u8, u8)>) -> Signs {
+    let out = Signs { at: at.clone() }
+    for (vk, raw) in chars {
+        let c = raw & 0xFFFF
+        if c <= 0x20 { continue }
+        // The small letters of Latin-1 are thirty-two after the large ones.
+        let large = if c >= 0xE0 && c <= 0xFE && c != 0xF7 { c - 0x20 } else { c }
+        out.on.push((vk, std.utf16.utf16_to_utf8_lossy([large.to_u16()])))
+    }
+    out
+}
+
+/// What the layout in use says about them.
+pub fn Signs.read() -> Signs needs { win.User } {
+    let chars: Vec<(u8, u32)> = []
+    for vk in SIGNED { chars.push((vk, win.key_char(vk))) }
+    let at: Vec<(u8, u8)> = []
+    for (place, scan) in PLACES {
+        let vk = win.key_at(scan)
+        if vk != 0 { at.push((place, vk)) }
+    }
+    Signs.of(chars, at)
+}
+
+pub fn Signs.sign(s: Signs, vk: u8) -> Option<str> {
+    for (key, sign) in s.on { if key == vk { return .Some(sign.clone()) } }
+    .None
+}
+
+/// The key at the place where an American keyboard has `vk`.
+pub fn Signs.there(s: Signs, vk: u8) -> u8 {
+    for (place, key) in s.at { if place == vk { return key } }
+    vk
+}
+
 pub struct Search {
     pub text: str = ""
     pub pick: u64 = 0
@@ -146,7 +194,7 @@ pub fn search_height(s: Search) -> f32 {
 }
 
 /// Fills the middle island once it has opened.
-pub fn search_view(mut v: glass.View<Tap>, s: Search, t: glass.Theme, lang: loom.Lang, light: u32) {
+pub fn search_view(mut v: glass.View<Tap>, s: Search, t: glass.Theme, lang: loom.Lang, light: u32, signs: Signs = Signs {}) {
     v.row("field", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(SEARCH_W), h: .Fixed(FIELD_H), pad: glass.Edges.xy(20.0, 0.0), gap: 12.0, align: .Center }, glass.Look {}) { v =>
         v.enters(.Fade, 0.06)
         v.glyph(.Search, 20.0, t.ink2)
@@ -181,7 +229,7 @@ pub fn search_view(mut v: glass.View<Tap>, s: Search, t: glass.Theme, lang: loom
             }
             v.text_in(f.title, glass.Face { size: 14.5, weight: 600 }, t.ink, glass.Frame { max_w: 300.0 })
             v.text_in(f.detail, glass.Face { size: 13.0, weight: 470 }, t.ink2, glass.Frame { w: .Fill(1.0) })
-            if f.chord is .Some(c) { keycaps(mut v, chord_keys(c, lang), t) }
+            if f.chord is .Some(c) { keycaps(mut v, chord_keys(c, lang, signs), t) }
         }
     }
 }
@@ -204,7 +252,7 @@ pub fn keycaps<M>(mut v: glass.View<M>, names: Vec<str>, t: glass.Theme) {
 }
 
 /// The names of the keys of a shortcut, modifiers first, as they are printed on the keyboard.
-pub fn chord_keys(c: loom.Chord, lang: loom.Lang) -> Vec<str> {
+pub fn chord_keys(c: loom.Chord, lang: loom.Lang, signs: Signs = Signs {}) -> Vec<str> {
     let out: Vec<str> = []
     if (c.mods & loom.MOD_CTRL) != 0 { out.push("Ctrl") }
     if (c.mods & loom.MOD_ALT) != 0 { out.push("Alt") }
@@ -212,6 +260,10 @@ pub fn chord_keys(c: loom.Chord, lang: loom.Lang) -> Vec<str> {
     if (c.mods & loom.MOD_SHIFT) != 0 { out.push(lang.say("Mayús", "Shift")) }
     // Without modifiers, `show` leaves just the name of the key.
     let name = loom.Chord { mods: 0, ..c }.show(0)
+    if signs.sign(c.key) is .Some(sign) {
+        out.push(sign)
+        return out
+    }
     out.push(match name {
         "left" => "←"
         "right" => "→"
@@ -344,4 +396,21 @@ test "property: any title can be tidied and searched" (seed: u64, mut t: std.Tap
     let s = Search { text: typed }
     s.look([Entry { hit: .Window(1), title: name, detail: tidy }, Entry { hit: .Program(0), title: title, detail: "" }])
     while !s.text.is_empty() { if s.text.len() % 2 == 0 { s.erase() } else { s.erase_word() } }
+}
+
+/// The signs of a Spanish keyboard, and the key that sits at each American place.
+fn spanish() -> Signs {
+    let chars: Vec<(u8, u32)> = [(0xBD, 0x2D), (0xBB, 0x2B), (0xBC, 0x2C), (0xBE, 0x2E), (0xBF, 0xE7), (0xC0, 0xD1), (0xDB, 0x27), (0xDC, 0xBA), (0xDD, 0xA1), (0xBA, 0x8000_0060), (0xDE, 0x8000_00B4)]
+    Signs.of(chars, [(0xBD, 0xDB), (0xBB, 0xDD), (0xDB, 0xBA), (0xDD, 0xBB), (0xBA, 0xC0), (0xDE, 0xDE), (0xDC, 0xBF), (0xBF, 0xBD)])
+}
+
+test "C10 a shortcut is shown with what the keys say on the layout in use" {
+    let shown: fn(str) -> str = { text => chord_keys(loom.Chord.parse(text, loom.MOD_ALT) ?? loom.Chord { mods: 0, key: 0 }, .Es, spanish())[1].clone() }
+    assert shown("mod+slash") == "Ç" && shown("mod+backquote") == "Ñ" && shown("mod+backslash") == "º" && shown("mod+equal") == "+"
+    // A dead key says its accent, and what has no sign of its own keeps its name.
+    assert shown("mod+semicolon") == "`" && shown("mod+left") == "←" && shown("mod+a") == "A"
+    let american = loom.Chord.parse("mod+slash", loom.MOD_ALT) ?? loom.Chord { mods: 0, key: 0 }
+    assert chord_keys(american, .Es) == ["Alt", "/"]
+    // Small letters are printed large on a key.
+    assert Signs.of([(0xBF, 0xE7)], []).sign(0xBF) == .Some("Ç")
 }

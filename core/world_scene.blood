@@ -1,0 +1,80 @@
+/// Where floating and pocketed windows go, and the scene read on every change.
+namespace loom
+
+// ---------------------------------------------------------------- floating and the pocket
+
+/// Where a window goes when it starts floating from `tiled`: 70 % of it, at most 80 % of the work
+/// area, centred.
+fn float_rect(tiled: Rect, area: Rect) -> Rect {
+    let w = std.num.min(tiled.w * 7 / 10, area.w * 8 / 10)
+    let h = std.num.min(tiled.h * 7 / 10, area.h * 8 / 10)
+    Rect { x: 0, y: 0, w, h }.centered_in(area)
+}
+
+fn tiled_rect(w: World, s: u64, id: u64) -> Rect {
+    for slot in tiled_slots(w, s) {
+        if slot.id == id { return slot.rect }
+    }
+    stage_of(w, s).area
+}
+
+/// The rect a tiled window of space `s` floats at: the last one it had, else derived from its place.
+fn floating_place(w: World, s: u64, id: u64) -> Rect {
+    let area = stage_of(w, s).area
+    if recall(w, id) is .Some(r) { return r.kept_in(area) }
+    float_rect(tiled_rect(w, s, id), area)
+}
+
+/// Where the pocketed window appears on space `s`.
+fn pocket_rect(w: World, s: u64, id: u64) -> Rect {
+    let area = stage_of(w, s).area
+    let size = recall(w, id) ?? float_rect(area, area)
+    size.kept_in(area).centered_in(area)
+}
+
+fn bring_out(mut w: World, id: u64) {
+    let .Some(n) = current_number(w) else { return }
+    let s = space_index(w, n) ?? 0
+    let rect = pocket_rect(w, s, id)
+    add_float(mut w, s, id, rect, true)
+    w.pocket = .Some(Pocket { id, out: true })
+}
+
+// ---------------------------------------------------------------- scene
+
+pub fn World.scene(w: World) -> Scene {
+    let seats: Vec<Seat> = []
+    for s in 0..w.spaces.len() {
+        let space = w.spaces[s].number
+        let m = monitor_index(w, w.spaces[s].host) ?? 0
+        let monitor = w.monitors[m].id
+        let bounds = w.monitors[m].bounds
+        let shown = w.shown[m] == space
+        let full = w.spaces[s].full
+        for slot in tiled_slots(w, s) {
+            let filling = full == .Some(slot.id)
+            seats.push(Seat {
+                id: slot.id, rect: if filling { bounds } else { slot.rect }
+                monitor, space, kind: if filling { .Fullscreen } else { .Tiled }, shown
+            })
+        }
+        for f in w.spaces[s].floats {
+            let filling = full == .Some(f.id)
+            seats.push(Seat {
+                id: f.id, rect: if filling { bounds } else { f.rect }
+                monitor, space, kind: if filling { .Fullscreen } else { .Floating }, shown
+            })
+        }
+    }
+    if w.pocket is .Some(p) {
+        if !p.out && !w.monitors.is_empty() {
+            let space = w.shown[w.active]
+            let s = space_index(w, space) ?? 0
+            seats.push(Seat {
+                id: p.id, rect: pocket_rect(w, s, p.id)
+                monitor: w.monitors[w.active].id, space, kind: .Floating, shown: false
+            })
+        }
+    }
+    Scene { seats, focus: focused_window(w) }
+}

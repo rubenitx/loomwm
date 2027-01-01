@@ -1,0 +1,72 @@
+namespace loom
+
+/// A rectangle in physical pixels of the virtual screen, the space Win32 places windows in.
+@derive(Copy, Eq, Show, Default)
+pub struct Rect {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+}
+
+pub fn Rect.of(x: i32, y: i32, w: i32, h: i32) -> Rect { Rect { x, y, w, h } }
+
+/// From the edges Win32 reports (`left, top, right, bottom`).
+pub fn Rect.from_edges(l: i32, t: i32, r: i32, b: i32) -> Rect {
+    Rect { x: l, y: t, w: r - l, h: b - t }
+}
+
+pub fn Rect.right(r: Rect) -> i32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> i32 { r.y + r.h }
+pub fn Rect.center_x(r: Rect) -> i32 { r.x + r.w / 2 }
+pub fn Rect.center_y(r: Rect) -> i32 { r.y + r.h / 2 }
+pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0 || r.h <= 0 }
+
+pub fn Rect.contains(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
+}
+
+pub fn Rect.overlap(a: Rect, b: Rect) -> Rect {
+    let l = std.num.max(a.x, b.x)
+    let t = std.num.max(a.y, b.y)
+    let r = std.num.min(a.right(), b.right())
+    let d = std.num.min(a.bottom(), b.bottom())
+    if r <= l || d <= t { return Rect {} }
+    Rect.from_edges(l, t, r, d)
+}
+
+pub fn Rect.touches(a: Rect, b: Rect) -> bool { !a.overlap(b).is_empty() }
+
+pub fn Rect.area(r: Rect) -> i64 {
+    if r.is_empty() { 0 } else { r.w.to_i64() * r.h.to_i64() }
+}
+
+/// The same size, centred in `outer`.
+pub fn Rect.centered_in(r: Rect, outer: Rect) -> Rect {
+    Rect { x: outer.x + (outer.w - r.w) / 2, y: outer.y + (outer.h - r.h) / 2, ..r }
+}
+
+/// Moved the least distance that puts it inside `outer`; a larger side is cut to fit.
+pub fn Rect.kept_in(r: Rect, outer: Rect) -> Rect {
+    let w = std.num.min(r.w, outer.w)
+    let h = std.num.min(r.h, outer.h)
+    Rect {
+        x: std.num.clamp(r.x, outer.x, outer.right() - w)
+        y: std.num.clamp(r.y, outer.y, outer.bottom() - h)
+        w, h
+    }
+}
+
+test "rect edges, overlap and containment" {
+    let a = Rect.from_edges(-1920, 0, 0, 1080)
+    assert a.w == 1920 && a.h == 1080 && a.right() == 0
+    assert a.contains(-1, 1079) && !a.contains(0, 0)
+    assert a.overlap(Rect.of(-100, 1000, 500, 500)) == Rect.of(-100, 1000, 100, 80)
+    assert !a.touches(Rect.of(0, 0, 10, 10))
+}
+
+test "rect kept inside another" {
+    let area = Rect.of(0, 40, 1920, 1040)
+    assert Rect.of(1800, 0, 400, 300).kept_in(area) == Rect.of(1520, 40, 400, 300)
+    assert Rect.of(-50, 2000, 3000, 300).kept_in(area) == Rect.of(0, 780, 1920, 300)
+}

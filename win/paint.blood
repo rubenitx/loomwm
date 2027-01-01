@@ -1,0 +1,210 @@
+/// Turning pixels and text into compositor surfaces.
+///
+/// The drawing device is the system's software rasteriser on purpose: we only paint small things
+/// when they change, so no graphics driver is ever loaded into this process and a driver reset
+/// cannot take our surfaces away.
+namespace win
+
+@derive(Copy)
+pub struct Painter {
+    priv dwrite: u64
+    priv fonts: u64
+    priv graphics: u64
+    /// Names DirectWrite reads each time, at a fixed address.
+    priv family: u64
+    priv locale: u64
+}
+
+/// A surface and its size in pixels.
+@derive(Copy)
+pub struct Sheet {
+    /// `ICompositionSurface`
+    pub surface: u64 = 0
+    priv interop: u64 = 0
+    pub w: u32 = 0
+    pub h: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct TextSize { pub w: f32, pub h: f32 }
+
+/// How a run of text is set, in physical pixels.
+@derive(Copy, Eq, Show)
+pub struct Type {
+    pub size: f32
+    pub weight: u32 = 500
+    /// Lines longer than `max_w` end in an ellipsis, or wrap when `wrap`.
+    pub max_w: f32 = 100000.0
+    pub wrap: bool = false
+}
+
+const D3D_WARP: u32 = 5
+const D3D_BGRA: u32 = 0x20
+const D3D_SDK: u32 = 7
+
+pub fn Painter.open(mut c: Compositor, font: [u8], family: str) -> Option<Painter> needs { Draw, Kernel, Com, std.Unsafe } {
+    let d3d: u64 = 0
+    if Draw.d3d11_device(0, D3D_WARP, 0, D3D_BGRA, 0, 0, D3D_SDK, mut d3d, 0, 0) < 0 { return .None }
+    let dxgi = query(d3d, abi.DXGI_DEVICE)
+    let factory: u64 = 0
+    if Draw.d2d_factory(0, guid(abi.D2D1_FACTORY1), 0, mut factory) < 0 { return .None }
+    let d2d = make_with(factory, abi.D2D1_FACTORY1_CREATE_DEVICE, dxgi)
+    let dwrite: u64 = 0
+    if Draw.dwrite_factory(0, guid(abi.DWRITE_FACTORY5), mut dwrite) < 0 { return .None }
+    release(factory)
+    release(dxgi)
+    release(d3d)
+    let graphics = c.graphics_for(d2d)
+    if graphics == 0 { return .None }
+    c.graphics = graphics
+    .Some(Painter {
+        dwrite, graphics
+        fonts: load_font(dwrite, font)
+        family: pinned(family)
+        locale: pinned("")
+    })
+}
+
+/// A private collection with just our typeface, read from memory.
+fn load_font(dwrite: u64, font: [u8]) -> u64 needs { Com, std.Unsafe } {
+    if font.len() == 0 { return 0 }
+    let loader = make(dwrite, abi.DWRITE_FACTORY5_CREATE_IN_MEMORY_FONT_FILE_LOADER)
+    let _ = set(dwrite, abi.DWRITE_FACTORY5_REGISTER_FONT_FILE_LOADER, loader)
+    let file: u64 = 0
+    // No owner object: DirectWrite takes its own copy.
+    let hr = Com.font_memory(slot(loader, abi.DWRITE_IN_MEMORY_FONT_FILE_LOADER_CREATE_IN_MEMORY_FONT_FILE_REFERENCE), loader, dwrite, font, font.len().to_u32(), 0, mut file)
+    if hr < 0 { return 0 }
+    let builder = make(dwrite, abi.DWRITE_FACTORY5_CREATE_FONT_SET_BUILDER)
+    let _ = set(builder, abi.DWRITE_FONT_SET_BUILDER1_ADD_FONT_FILE, file)
+    let set_ = make(builder, abi.DWRITE_FONT_SET_BUILDER1_CREATE_FONT_SET)
+    let fonts = make_with(dwrite, abi.DWRITE_FACTORY5_CREATE_FONT_COLLECTION_FROM_FONT_SET, set_)
+    release(set_)
+    release(builder)
+    release(file)
+    fonts
+}
+
+// ---------------------------------------------------------------- surfaces
+
+pub fn Painter.sheet(p: Painter, w: u32, h: u32) -> Sheet needs { Com, std.Unsafe } {
+    let cw = std.num.max(w, 1)
+    let ch = std.num.max(h, 1)
+    let raw: u64 = 0
+    // 87: B8G8R8A8; 1: premultiplied (`Windows.Graphics.DirectX`).
+    let _ = Com.surface_new(slot(p.graphics, abi.COMPOSITION_GRAPHICS_DEVICE_CREATE_DRAWING_SURFACE), p.graphics, vec2(cw.to_f32(), ch.to_f32()), 87, 1, mut raw)
+    let s = Sheet { surface: query(raw, abi.COMPOSITION_SURFACE), interop: query(raw, abi.COMPOSITION_DRAWING_SURFACE_INTEROP), w: cw, h: ch }
+    release(raw)
+    s
+}
+
+pub fn Sheet.free(s: Sheet) needs { Com, std.Unsafe } {
+    release(s.interop)
+    release(s.surface)
+}
+
+/// Opens the surface for drawing, cleared, with the origin at its corner.
+fn Sheet.begin(s: Sheet) -> u64 needs { Com, std.Unsafe } {
+    if s.interop == 0 { return 0 }
+    let ctx: u64 = 0
+    let at = Point {}
+    if Com.surface_begin(slot(s.interop, abi.COMPOSITION_DRAWING_SURFACE_INTEROP_BEGIN_DRAW), s.interop, 0, guid(abi.D2D1_DEVICE_CONTEXT), mut ctx, mut at) < 0 { return 0 }
+    let _ = Com.transform(slot(ctx, abi.D2D1_DEVICE_CONTEXT_SET_TRANSFORM), ctx, Matrix3x2 { dx: at.x.to_f32(), dy: at.y.to_f32() })
+    let _ = Com.clear(slot(ctx, abi.D2D1_DEVICE_CONTEXT_CLEAR), ctx, ColorF { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+    ctx
+}
+
+fn Sheet.end(s: Sheet, ctx: u64) needs { Com, std.Unsafe } {
+    release(ctx)
+    let _ = call(s.interop, abi.COMPOSITION_DRAWING_SURFACE_INTEROP_END_DRAW)
+}
+
+/// A surface from premultiplied BGRA pixels, row by row.
+pub fn Painter.pixels(p: Painter, bgra: [u8], w: u32, h: u32) -> Sheet needs { Com, std.Unsafe } {
+    let s = p.sheet(w, h)
+    let ctx = s.begin()
+    if ctx == 0 { return s }
+    let bitmap: u64 = 0
+    let size = w.to_u64() | (h.to_u64() << 32)
+    let _ = Com.bitmap_new(slot(ctx, abi.D2D1_DEVICE_CONTEXT_CREATE_BITMAP), ctx, size, bgra, w * 4, BitmapProps {}, mut bitmap)
+    if bitmap != 0 {
+        let to = RectF { left: 0.0, top: 0.0, right: w.to_f32(), bottom: h.to_f32() }
+        let _ = Com.bitmap_draw(slot(ctx, abi.D2D1_DEVICE_CONTEXT_DRAW_BITMAP), ctx, bitmap, to, 1.0, 0, 0, 0)
+        release(bitmap)
+    }
+    s.end(ctx)
+    s
+}
+
+/// A surface from coverage alone: white where covered, ready to be a mask.
+pub fn Painter.coverage(p: Painter, alpha: [u8], w: u32, h: u32) -> Sheet needs { Com, std.Unsafe } {
+    let bgra: Vec<u8> = Vec.with_capacity<u8>(alpha.len() * 4)
+    for a in alpha {
+        bgra.push(a)
+        bgra.push(a)
+        bgra.push(a)
+        bgra.push(a)
+    }
+    p.pixels(bgra, w, h)
+}
+
+// ---------------------------------------------------------------- text
+
+/// `DWRITE_TRIMMING`; 1: by letters, not by words.
+@derive(Copy)
+@repr(C)
+pub struct Trimming {
+    pub by: i32 = 1
+    pub delimiter: u32 = 0
+    pub count: u32 = 0
+}
+
+/// Laid-out text, ready to measure and draw. Free it with [[release]].
+fn Painter.layout(p: Painter, text: [u16], t: Type) -> u64 needs { Com, std.Unsafe } {
+    let format: u64 = 0
+    // 5: normal stretch.
+    let hr = Com.text_format(slot(p.dwrite, abi.DWRITE_FACTORY5_CREATE_TEXT_FORMAT), p.dwrite, p.family, p.fonts, t.weight, 0, 5, t.size, p.locale, mut format)
+    if hr < 0 { return 0 }
+    if !t.wrap {
+        let _ = set_i(format, abi.DWRITE_TEXT_FORMAT_SET_WORD_WRAPPING, 1)
+        let dots = make_with(p.dwrite, abi.DWRITE_FACTORY_CREATE_ELLIPSIS_TRIMMING_SIGN, format)
+        let _ = Com.text_trimming(slot(format, abi.DWRITE_TEXT_FORMAT_SET_TRIMMING), format, Trimming {}, dots)
+        release(dots)
+    }
+    let layout: u64 = 0
+    let _ = Com.text_layout(slot(p.dwrite, abi.DWRITE_FACTORY5_CREATE_TEXT_LAYOUT), p.dwrite, text, text.len().to_u32() - 1, format, t.max_w, 100000.0, mut layout)
+    release(format)
+    layout
+}
+
+fn measured(layout: u64) -> TextSize needs { Com, std.Unsafe } {
+    if layout == 0 { return TextSize { w: 0.0, h: 0.0 } }
+    let m = TextMetrics {}
+    let _ = Com.text_metrics(slot(layout, abi.DWRITE_TEXT_LAYOUT_GET_METRICS), layout, mut m)
+    TextSize { w: std.f32.ceil(m.width_trailing), h: std.f32.ceil(m.height) }
+}
+
+pub fn Painter.measure(p: Painter, text: str, t: Type) -> TextSize needs { Com, std.Unsafe } {
+    let layout = p.layout(wide(text), t)
+    let size = measured(layout)
+    release(layout)
+    size
+}
+
+/// Text as a mask, cut to its own size.
+pub fn Painter.text(p: Painter, text: str, t: Type) -> Sheet needs { Com, std.Unsafe } {
+    let layout = p.layout(wide(text), t)
+    let size = measured(layout)
+    let s = p.sheet(size.w.to_u32() + 1, size.h.to_u32())
+    let ctx = s.begin()
+    if ctx != 0 && layout != 0 {
+        // 2: greyscale edges. On a see-through surface there is nothing for coloured ones to match.
+        let _ = set_i(ctx, abi.D2D1_DEVICE_CONTEXT_SET_TEXT_ANTIALIAS_MODE, 2)
+        let brush: u64 = 0
+        let _ = Com.solid_brush(slot(ctx, abi.D2D1_DEVICE_CONTEXT_CREATE_SOLID_COLOR_BRUSH), ctx, ColorF { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, 0, mut brush)
+        let _ = Com.text_draw(slot(ctx, abi.D2D1_DEVICE_CONTEXT_DRAW_TEXT_LAYOUT), ctx, vec2(0.0, 0.0), layout, brush, 0)
+        release(brush)
+    }
+    s.end(ctx)
+    release(layout)
+    s
+}

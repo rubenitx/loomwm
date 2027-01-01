@@ -1,0 +1,18 @@
+/// What is remembered of the desk between one run and the next: `%LOCALAPPDATA%\loomwm\desk.txt`.
+namespace app
+
+/// The desk file, its `text` what it says; empty when it cannot be read.
+pub fn desk_file() -> Store needs { std.sys.Fs, win.Os } {
+    let desk = Store { path: "${win.data_folder()}\\desk.txt" }
+    let _ = desk.read()
+    desk
+}
+
+/// Writes down where every window is, only when that says something new.
+pub fn Running.keep_desk(mut r: Running) needs { std.sys.Fs, win.Os } {
+    let text = r.desk.save()
+    if text == r.memory.text { return }
+    let old = std.mem.replace(mut r.memory.text, move text)
+    // Not written: it is still to be said.
+    if !r.memory.write() { r.memory.text = move old }
+}

@@ -1,0 +1,116 @@
+/// Shortcut text such as `mod+shift+left`, and the Win32 codes it stands for.
+namespace loom
+
+pub const MOD_ALT: u8 = 1
+pub const MOD_CTRL: u8 = 2
+pub const MOD_SHIFT: u8 = 4
+pub const MOD_WIN: u8 = 8
+
+/// Modifiers as `MOD_*` bits (the values `RegisterHotKey` takes) and a virtual-key code.
+@derive(Copy, Eq, Show)
+pub struct Chord {
+    pub mods: u8
+    pub key: u8
+}
+
+const MODIFIERS: [(str, u8); 4] = [("ctrl", 2), ("alt", 1), ("shift", 4), ("win", 8)]
+
+const NAMED_KEYS: [(str, u8); 25] = [
+    ("left", 0x25), ("right", 0x27), ("up", 0x26), ("down", 0x28), ("home", 0x24), ("end", 0x23)
+    ("pageup", 0x21), ("pagedown", 0x22), ("enter", 0x0D), ("space", 0x20), ("tab", 0x09), ("escape", 0x1B)
+    ("backspace", 0x08), ("delete", 0x2E), ("minus", 0xBD), ("equal", 0xBB), ("comma", 0xBC), ("period", 0xBE)
+    ("slash", 0xBF), ("semicolon", 0xBA), ("quote", 0xDE), ("backquote", 0xC0), ("bracketleft", 0xDB)
+    ("bracketright", 0xDD), ("backslash", 0xDC)
+]
+
+const DIGITS: str = "0123456789"
+const LETTERS: str = "abcdefghijklmnopqrstuvwxyz"
+
+/// The virtual-key code of a key name, lower case.
+pub fn key_code(name: str) -> Option<u8> {
+    for (known, code) in NAMED_KEYS {
+        if name == known { return .Some(code) }
+    }
+    if name.len() == 1 {
+        let b = name.byte(0)
+        if b >= 'a' && b <= 'z' { return .Some(b - 'a' + 0x41) }
+        if b >= '0' && b <= '9' { return .Some(b) }
+        return .None
+    }
+    if name.starts_with("f") {
+        let n = std.num.parse_u64(name[1..]) ?? 0
+        if n >= 1 && n <= 24 && name == "f$n" { return .Some(0x6F + n.to_u8()) }
+    }
+    .None
+}
+
+fn key_name(code: u8) -> str {
+    for (name, known) in NAMED_KEYS {
+        if code == known { return name.clone() }
+    }
+    if code >= 0x41 && code <= 0x5A {
+        let i = (code - 0x41).to_u64()
+        return LETTERS[i..i + 1].clone()
+    }
+    if code >= 0x30 && code <= 0x39 {
+        let i = (code - 0x30).to_u64()
+        return DIGITS[i..i + 1].clone()
+    }
+    if code >= 0x70 && code <= 0x87 {
+        let n = code - 0x6F
+        return "f$n"
+    }
+    ""
+}
+
+/// One modifier name; `mod` stands for `mod_key`.
+fn modifier(name: str, mod_key: u8) -> Option<u8> {
+    if name == "mod" { return .Some(mod_key) }
+    for (known, bit) in MODIFIERS {
+        if name == known { return .Some(bit) }
+    }
+    .None
+}
+
+/// Modifiers joined by `+`, then one key. `mod_key` is what `mod` means.
+pub fn Chord.parse(text: str, mod_key: u8) -> Option<Chord> {
+    let lower = std.text.ascii_lower_str(text)
+    let parts = lower.split("+")
+    if parts.is_empty() { return .None }
+    let mods: u8 = 0
+    for i in 0..parts.len() - 1 {
+        let .Some(bit) = modifier(parts[i].trim(), mod_key) else { return .None }
+        mods = mods | bit
+    }
+    let .Some(key) = key_code(parts[parts.len() - 1].trim()) else { return .None }
+    .Some(Chord { mods, key })
+}
+
+/// Its key, without the modifiers.
+pub fn Chord.vk(c: Chord) -> u8 { c.key }
+
+/// Whether it can be a shortcut: a key with a name, and something held with it unless it is a
+/// function key.
+pub fn Chord.usable(c: Chord) -> bool {
+    let named = !key_name(c.key).is_empty()
+    let function = c.key >= 0x70 && c.key <= 0x87
+    named && (function || (c.mods & ~MOD_SHIFT) != 0)
+}
+
+/// The text [[Chord.parse]] reads back, with `mod` where its modifiers are held.
+pub fn Chord.show(c: Chord, mod_key: u8) -> str {
+    let out = ""
+    let rest = c.mods
+    if mod_key != 0 && c.mods & mod_key == mod_key {
+        out.push("mod+")
+        rest = rest & ~mod_key
+    }
+    for (name, bit) in MODIFIERS {
+        if rest & bit != 0 {
+            out.push(name)
+            out.push("+")
+        }
+    }
+    out.push(key_name(c.key))
+    out
+}

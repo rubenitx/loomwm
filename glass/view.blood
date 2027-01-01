@@ -1,0 +1,324 @@
+/// Describing a screen: nested boxes, text, glyphs and pictures, each with a key that tells the
+/// renderer "this is the same thing as before", so whatever changed place moves instead of jumping.
+namespace glass
+
+@derive(Copy, Eq, Show)
+pub enum Size {
+    /// As big as its content.
+    Hug
+    Fixed(f32)
+    /// A share of what is left.
+    Fill(f32)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Flow { Row, Column, Stack }
+
+@derive(Copy, Eq, Show)
+pub enum Align { Start, Center, End, Stretch }
+
+@derive(Copy, Eq, Show)
+pub enum Justify { Start, Center, End, Between }
+
+@derive(Copy, Eq, Show, Default)
+pub struct Edges {
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub right: f32 = 0.0
+    pub bottom: f32 = 0.0
+}
+
+pub fn Edges.all(n: f32) -> Edges { Edges { left: n, top: n, right: n, bottom: n } }
+pub fn Edges.xy(x: f32, y: f32) -> Edges { Edges { left: x, top: y, right: x, bottom: y } }
+
+/// Where a node goes.
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub w: Size = .Hug
+    pub h: Size = .Hug
+    pub gap: f32 = 0.0
+    pub pad: Edges = Edges {}
+    /// Across the flow.
+    pub align: Align = .Start
+    /// Along the flow.
+    pub justify: Justify = .Start
+    pub min_w: f32 = 0.0
+    pub max_w: f32 = 100000.0
+    pub max_h: f32 = 100000.0
+    /// Out of the flow, this far from the parent's corner.
+    pub at: Option<(f32, f32)> = .None
+    /// Keeps its distance to the middle of the parent, not to its corner, while the parent changes size.
+    pub centred: bool = false
+    /// Taller content scrolls inside, `offset` of it already past.
+    pub scroll: bool = false
+    pub offset: f32 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Depth {
+    None
+    /// Resting on the surface.
+    Low
+    /// Like a window without the focus.
+    Window
+    /// An island over the desktop.
+    Island
+    /// A panel open above everything.
+    High
+}
+
+/// What a box looks like. Colours are `0xAARRGGBB`; 0 is nothing at all.
+@derive(Copy, Eq, Show)
+pub struct Look {
+    pub top: u32 = 0
+    /// Bottom of the gradient; 0 repeats `top`.
+    pub bottom: u32 = 0
+    pub radius: f32 = 0.0
+    /// Strength of the hairline of light around it, 0..1.
+    pub rim: f32 = 0.0
+    pub depth: Depth = .None
+    /// Cuts the content to the box.
+    pub clip: bool = false
+    pub fade: f32 = 1.0
+    pub scale: f32 = 1.0
+    /// Light spilled around the box.
+    pub glow: u32 = 0
+}
+
+/// A face of our typeface.
+@derive(Copy, Eq, Show)
+pub struct Face {
+    pub size: f32 = 13.0
+    pub weight: u32 = 500
+    pub wrap: bool = false
+}
+
+/// How something comes in; it leaves the same way, quicker.
+@derive(Copy, Eq, Show)
+pub enum Entry {
+    /// Just there.
+    Cut
+    Fade
+    /// Fades while it travels this far up (negative: down).
+    Rise(f32)
+    /// Fades while it travels this far left (negative: right).
+    Slide(f32)
+    /// Fades while it grows from this scale.
+    Pop(f32)
+}
+
+pub enum Kind {
+    Box
+    Text { text: str, face: Face, color: u32 }
+    /// One of our line icons.
+    Glyph { glyph: Glyph, size: f32, color: u32 }
+    /// A picture the renderer knows by number (an app's icon).
+    Picture { id: u64, size: f32 }
+    /// The live image of a window.
+    Window { id: u64 }
+}
+
+@derive(Copy, Eq, Show, Default)
+pub struct Area {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+pub fn Area.contains(a: Area, x: f32, y: f32) -> bool { x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h }
+
+pub struct Node<M> {
+    pub key: u64
+    /// Index of the parent; the root is its own.
+    pub parent: u64
+    pub flow: Flow = .Stack
+    pub kind: Kind
+    pub frame: Frame
+    pub look: Look
+    /// Its look under the pointer.
+    pub hot: Option<Look> = .None
+    pub press: Option<M> = .None
+    /// Keeps hearing about the pointer while it is dragged.
+    pub slide: bool = false
+    /// Does not give under the finger when pressed.
+    pub firm: bool = false
+    pub enter: Entry = .Fade
+    /// Seconds to wait before coming in, for one-after-another entrances.
+    pub delay: f32 = 0.0
+    pub spring: motion.Spring
+    /// The size the content asks for, and the place it got (relative to the parent).
+    pub wants: Area = Area {}
+    pub area: Area = Area {}
+}
+
+pub struct View<M> {
+    pub nodes: Vec<Node<M>>
+    priv open: Vec<u64>
+    /// The spring of every node that does not choose its own.
+    pub spring: motion.Spring
+}
+
+pub fn View.new<M>() -> View<M> {
+    View { nodes: [], open: [], spring: motion.Spring { duration: 0.34, bounce: 0.0 } }
+}
+
+/// Mixes a name into its parent's key.
+@overflow(wrap)
+pub fn child_key(parent: u64, part: u64) -> u64 {
+    let x = parent ^ (part + 0x9E37_79B9_7F4A_7C15 + (parent << 6) + (parent >> 2))
+    let y = (x ^ (x >> 30)) * 0xBF58_476D_1CE4_E5B9
+    y ^ (y >> 27)
+}
+
+@overflow(wrap)
+pub fn name_key(s: str) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325
+    let b: [u8] = s
+    for c in b { h = (h ^ c.to_u64()) * 0x0000_0100_0000_01B3 }
+    h
+}
+
+fn View.add<M>(mut v: View<M>, part: u64, flow: Flow, move kind: Kind, frame: Frame, look: Look) -> u64 {
+    let i = v.nodes.len()
+    let parent = if v.open.is_empty() { i } else { v.open[v.open.len() - 1] }
+    let key = if parent == i { part } else { child_key(v.nodes[parent].key, part) }
+    v.nodes.push(Node { key, parent, flow, kind: move kind, frame, look, spring: v.spring })
+    i
+}
+
+fn View.within<M>(mut v: View<M>, i: u64, f: (mut View<M>) -> ()) {
+    v.open.push(i)
+    f(mut v)
+    let _ = v.open.try_pop()
+}
+
+pub fn View.row<M>(mut v: View<M>, key: str, frame: Frame, look: Look, f: (mut View<M>) -> ()) {
+    let i = v.add(name_key(key), .Row, .Box, frame, look)
+    v.within(i, f)
+}
+
+pub fn View.column<M>(mut v: View<M>, key: str, frame: Frame, look: Look, f: (mut View<M>) -> ()) {
+    let i = v.add(name_key(key), .Column, .Box, frame, look)
+    v.within(i, f)
+}
+
+/// Children on top of each other, each placed by `align` and `justify` or its own `at`.
+pub fn View.stack<M>(mut v: View<M>, key: str, frame: Frame, look: Look, f: (mut View<M>) -> ()) {
+    let i = v.add(name_key(key), .Stack, .Box, frame, look)
+    v.within(i, f)
+}
+
+/// A row that is the `id`-th of a list, or stands for the thing with that id.
+pub fn View.item<M>(mut v: View<M>, id: u64, flow: Flow, frame: Frame, look: Look, f: (mut View<M>) -> ()) {
+    let i = v.add(child_key(0x1D, id), flow, .Box, frame, look)
+    v.within(i, f)
+}
+
+/// An empty box: a line, a dot, a spacer.
+pub fn View.block<M>(mut v: View<M>, key: str, frame: Frame, look: Look) {
+    let _ = v.add(name_key(key), .Stack, .Box, frame, look)
+}
+
+/// Text. A different text is a different thing: the old one leaves while the new one arrives.
+pub fn View.text<M>(mut v: View<M>, text: str, face: Face, color: u32) {
+    v.text_in(text, face, color, Frame {})
+}
+
+pub fn View.text_in<M>(mut v: View<M>, text: str, face: Face, color: u32, frame: Frame) {
+    let _ = v.add(child_key(0x7E, name_key(text)), .Stack, .Text { text: text.clone(), face, color }, frame, Look {})
+}
+
+/// A box with one text in its middle: a key, a tag, a small button.
+pub fn View.chip<M>(mut v: View<M>, key: str, text: str, face: Face, color: u32, frame: Frame, look: Look) {
+    let i = v.add(name_key(key), .Row, .Box, Frame { align: .Center, justify: .Center, ..frame }, look)
+    v.open.push(i)
+    v.label("text", text, face, color)
+    let _ = v.open.try_pop()
+}
+
+/// A row of chips that look alike, `gap` apart.
+pub fn View.chips<M>(mut v: View<M>, key: str, texts: Vec<str>, face: Face, color: u32, gap: f32, frame: Frame, look: Look) {
+    let i = v.add(name_key(key), .Row, .Box, Frame { gap, align: .Center }, Look {})
+    v.open.push(i)
+    for t in texts { v.chip(t, t, face, color, frame, look) }
+    let _ = v.open.try_pop()
+}
+
+/// Text that changes in place, letter by letter, instead of giving way to another one.
+pub fn View.label<M>(mut v: View<M>, key: str, text: str, face: Face, color: u32) {
+    let _ = v.add(name_key(key), .Stack, .Text { text: text.clone(), face, color }, Frame {}, Look {})
+}
+
+pub fn View.glyph<M>(mut v: View<M>, glyph: Glyph, size: f32, color: u32) {
+    let _ = v.add(child_key(0x61, glyph.index()), .Stack, .Glyph { glyph, size, color }, Frame { w: .Fixed(size), h: .Fixed(size) }, Look {})
+}
+
+pub fn View.picture<M>(mut v: View<M>, id: u64, size: f32, look: Look) {
+    let _ = v.add(child_key(0x9C, id), .Stack, .Picture { id, size }, Frame { w: .Fixed(size), h: .Fixed(size) }, look)
+}
+
+/// A picture that fills its frame, like a wallpaper.
+pub fn View.image<M>(mut v: View<M>, id: u64, frame: Frame, look: Look) {
+    let _ = v.add(child_key(0x1A, id), .Stack, .Picture { id, size: 0.0 }, frame, look)
+}
+
+pub fn View.window<M>(mut v: View<M>, id: u64, frame: Frame, look: Look) {
+    let _ = v.add(child_key(0x3B, id), .Stack, .Window { id }, frame, look)
+}
+
+// Inside a box's block, these describe the box itself.
+
+fn View.current<M>(v: View<M>) -> u64 { if v.open.is_empty() { 0 } else { v.open[v.open.len() - 1] } }
+
+/// Clicking the box sends `msg`; it gives a little under the finger.
+pub fn View.tap<M>(mut v: View<M>, move msg: M) {
+    let i = v.current()
+    v.nodes[i].press = .Some(move msg)
+}
+
+pub fn View.hot<M>(mut v: View<M>, look: Look) {
+    let i = v.current()
+    v.nodes[i].hot = .Some(look)
+}
+
+pub fn View.enters<M>(mut v: View<M>, entry: Entry, delay: f32 = 0.0) {
+    let i = v.current()
+    v.nodes[i].enter = entry
+    v.nodes[i].delay = delay
+}
+
+pub fn View.springs<M>(mut v: View<M>, s: motion.Spring) {
+    let i = v.current()
+    v.nodes[i].spring = s
+}
+
+pub fn View.slides<M>(mut v: View<M>) {
+    let i = v.current()
+    v.nodes[i].slide = true
+}
+
+/// It can be pressed but does not give, like a slider's track.
+pub fn View.still<M>(mut v: View<M>) {
+    let i = v.current()
+    v.nodes[i].firm = true
+}
+
+/// Makes the last chip added send `msg` when clicked.
+pub fn View.last_taps<M>(mut v: View<M>, move msg: M) {
+    // The chip is the box; its text came after it.
+    if v.nodes.len() < 2 { return }
+    let i = v.nodes.len() - 2
+    v.nodes[i].press = .Some(move msg)
+}
+
+/// The entrance of the leaf just added.
+pub fn View.last_enters<M>(mut v: View<M>, entry: Entry, delay: f32 = 0.0) {
+    if v.nodes.is_empty() { return }
+    let i = v.nodes.len() - 1
+    v.nodes[i].enter = entry
+    v.nodes[i].delay = delay
+}
+
+/// The spring of every node added from here on that does not choose its own.
+pub fn View.springs_all<M>(mut v: View<M>, s: motion.Spring) { v.spring = s }

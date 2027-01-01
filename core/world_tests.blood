@@ -1,0 +1,677 @@
+namespace loom.world_tests
+
+fn mon(id: u64, name: str, x: i32, primary: bool) -> loom.Monitor {
+    loom.Monitor {
+        id, name: name.clone()
+        bounds: loom.Rect.of(x, 0, 1920, 1080)
+        work: loom.Rect.of(x, 40, 1920, 1000)
+        primary
+    }
+}
+
+fn a() -> loom.Monitor { mon(1, "A", 0, true) }
+/// Left of the primary: negative coordinates.
+fn b() -> loom.Monitor { mon(2, "B", -1920, false) }
+fn c() -> loom.Monitor { mon(3, "C", 1920, false) }
+
+fn one() -> loom.World {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([a()])
+    w
+}
+
+fn three() -> loom.World {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([a(), b(), c()])
+    w
+}
+
+fn win(id: u64) -> loom.Opening { loom.Opening { id, rect: loom.Rect.of(100, 100, 800, 600) } }
+
+fn with(n: u64) -> loom.World {
+    let w = one()
+    for i in 1..=n { let _ = w.open(win(i)) }
+    w
+}
+
+fn seat(w: loom.World, id: u64) -> loom.Seat {
+    for s in w.scene().seats {
+        if s.id == id { return s }
+    }
+    loom.Seat { id: 0, rect: loom.Rect {}, monitor: 0, space: 0, kind: .Tiled, shown: false }
+}
+
+fn focus(w: loom.World) -> u64 { w.scene().focus ?? 0 }
+
+fn count(w: loom.World, id: u64) -> u64 {
+    let n: u64 = 0
+    for s in w.scene().seats {
+        if s.id == id { n += 1 }
+    }
+    n
+}
+
+// ---------------------------------------------------------------- E1, E2
+
+test "E1 monitors are ordered primary first, then left to right" {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([c(), b(), a()])
+    assert w.monitors.len() == 3
+    assert w.monitors[0].id == 1 && w.monitors[1].id == 2 && w.monitors[2].id == 3
+    assert w.focused_monitor() == .Some(1)
+}
+
+test "E2 every monitor shows exactly one space of its own" {
+    let w = three()
+    assert w.shown_on(1) == .Some(1) && w.shown_on(2) == .Some(2) && w.shown_on(3) == .Some(3)
+    assert w.spaces.len() == 3
+    assert w.shown_on(9).is_none()
+}
+
+test "E2 spaces exist on demand and empty hidden ones disappear" {
+    let w = one()
+    let _ = w.open(win(1))
+    assert w.run(.Space(5)) == .Changed
+    assert w.shown_on(1) == .Some(5) && w.spaces.len() == 2
+    assert w.run(.Space(5)) == .None
+    assert w.run(.Space(1)) == .Changed
+    assert w.spaces.len() == 1
+    assert focus(w) == 1
+}
+
+test "E2 a space is shown where it lives and takes the focus there" {
+    let w = three()
+    let _ = w.run(.Space(3))
+    assert w.focused_monitor() == .Some(3)
+    let _ = w.run(.Space(7))
+    assert w.shown_on(3) == .Some(7) && w.shown_on(1) == .Some(1)
+}
+
+test "E2 a pinned space is created on its monitor and survives empty" {
+    let layout = loom.Layout { pins: [loom.Pin { number: 8, name: .Some("web"), monitor: .Some("C") }] }
+    let w = loom.World.new(layout)
+    w.set_monitors([a(), c()])
+    let _ = w.run(.Space(8))
+    assert w.focused_monitor() == .Some(3) && w.shown_on(3) == .Some(8)
+    let _ = w.run(.Space(2))
+    let found = false
+    for s in w.spaces {
+        if s.number == 8 { found = s.name == .Some("web") && s.host == 3 }
+    }
+    assert found
+}
+
+test "E2 next opens a new space only after one with windows, previous stops at the first" {
+    let w = one()
+    assert w.run(.SpaceNext) == .None
+    assert w.run(.SpacePrevious) == .None
+    let _ = w.open(win(1))
+    assert w.run(.SpaceNext) == .Changed
+    assert w.shown_on(1) == .Some(2)
+    assert w.run(.SpaceNext) == .None
+    assert w.run(.SpacePrevious) == .Changed
+    assert w.shown_on(1) == .Some(1)
+}
+
+test "E2 back returns to the space you came from" {
+    let w = with(1)
+    assert w.run(.SpaceBack) == .None
+    let _ = w.run(.Space(4))
+    assert w.run(.SpaceBack) == .Changed
+    assert w.shown_on(1) == .Some(1)
+    assert w.run(.SpaceBack) == .Changed
+    assert w.shown_on(1) == .Some(4)
+}
+
+// ---------------------------------------------------------------- E3
+
+test "E3 left and right walk the strip and then cross monitors" {
+    let w = three()
+    let _ = w.open(win(1))
+    let _ = w.open(win(2))
+    assert focus(w) == 2
+    assert w.run(.Focus(.Left)) == .Changed && focus(w) == 1
+    assert w.run(.Focus(.Left)) == .Changed && w.focused_monitor() == .Some(2)
+    assert w.scene().focus.is_none()
+    assert w.run(.Focus(.Left)) == .None
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 1
+}
+
+test "E3 up and down walk the column and then the spaces" {
+    let w = with(2)
+    let _ = w.run(.Stack)
+    assert seat(w, 2).rect.y > seat(w, 1).rect.y
+    assert w.run(.Focus(.Up)) == .Changed && focus(w) == 1
+    assert w.run(.Focus(.Up)) == .None
+    let _ = w.run(.Focus(.Down))
+    assert w.run(.Focus(.Down)) == .Changed && w.shown_on(1) == .Some(2)
+    assert w.run(.Focus(.Up)) == .Changed && w.shown_on(1) == .Some(1)
+}
+
+test "E3 carry takes the window across monitors and back" {
+    let w = three()
+    let _ = w.open(win(1))
+    assert w.run(.Carry(.Right)) == .Changed
+    assert seat(w, 1).monitor == 3 && focus(w) == 1 && w.focused_monitor() == .Some(3)
+    assert w.run(.Carry(.Right)) == .None
+    let _ = w.run(.Carry(.Left))
+    assert seat(w, 1).monitor == 1
+    let _ = w.run(.Carry(.Down))
+    assert seat(w, 1).space == 4 && seat(w, 1).shown && focus(w) == 1
+}
+
+test "E3 in a mosaic arrows follow what you see and carry swaps places" {
+    let w = with(4)
+    assert w.run(.Mosaic) == .Changed
+    let first = seat(w, 1).rect
+    let second = seat(w, 2).rect
+    assert second.x > first.x
+    let _ = w.focused_by_os(1)
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 2
+    assert w.run(.Carry(.Left)) == .Changed
+    assert seat(w, 2).rect == first && seat(w, 1).rect == second && focus(w) == 2
+}
+
+test "E3 arrows reach floating windows and come back" {
+    let w = with(1)
+    let _ = w.open(loom.Opening { id: 2, rect: loom.Rect.of(1500, 500, 200, 200), floating: true })
+    let _ = w.focused_by_os(1)
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 2
+    assert w.run(.Focus(.Left)) == .Changed && focus(w) == 1
+}
+
+/// A workspace with columns of so many rows, then floating windows.
+fn desk(rows: [u64], floats: [loom.Rect], mosaic: bool) -> (loom.World, u64) {
+    let w = one()
+    let n: u64 = 0
+    for c in rows {
+        for r in 0..c {
+            n += 1
+            let _ = w.open(win(n))
+            if r > 0 { let _ = w.run(.Stack) }
+        }
+    }
+    for rect in floats {
+        n += 1
+        let _ = w.open(loom.Opening { id: n, rect, floating: true })
+    }
+    if mosaic { let _ = w.run(.Mosaic) }
+    (w, n)
+}
+
+/// What the arrows can tell apart: the scene, and the tile the strip remembers behind a floating window.
+@derive(Eq)
+struct Stood {
+    scene: loom.Scene
+    tiles: Vec<u64>
+}
+
+/// How many windows arrows alone reach from `start`, without leaving the workspace.
+fn walked(rows: [u64], floats: [loom.Rect], mosaic: bool, start: u64) -> u64 {
+    let ways: [loom.Way] = [.Left, .Right, .Up, .Down]
+    let paths: Vec<Vec<loom.Way>> = [[]]
+    let seen: Vec<Stood> = []
+    let found: Vec<u64> = []
+    let next: u64 = 0
+    while next < paths.len() {
+        let (w, _) = desk(rows, floats, mosaic)
+        let _ = w.focused_by_os(start)
+        for way in paths[next] { let _ = w.run(.Focus(way)) }
+        let stood = Stood { scene: w.scene(), tiles: [w.spaces[0].strip.focus] }
+        for c in w.spaces[0].strip.columns { stood.tiles.push(c.row) }
+        if w.shown_on(1) == .Some(1) && !seen.contains(stood) {
+            seen.push(stood)
+            if !found.contains(focus(w)) { found.push(focus(w)) }
+            for way in ways {
+                let path = paths[next].clone()
+                path.push(way)
+                paths.push(path)
+            }
+        }
+        next += 1
+    }
+    found.len()
+}
+
+test "E3 every window of a workspace is reached from any other with arrows alone" {
+    let middle = loom.Rect.of(660, 390, 600, 300)
+    let small = loom.Rect.of(900, 500, 100, 80)
+    let top_left = loom.Rect.of(0, 40, 300, 200)
+    let top_right = loom.Rect.of(1620, 40, 300, 200)
+    let bottom_left = loom.Rect.of(0, 840, 300, 200)
+    let bottom_right = loom.Rect.of(1620, 840, 300, 200)
+    let columns: [Vec<u64>] = [[1], [2], [1, 1], [2, 2], [1, 3, 1], [2, 1], [3, 3]]
+    let floating: [Vec<loom.Rect>] = [
+        [], [middle], [small], [top_left], [top_right], [bottom_left], [bottom_right]
+        [middle, bottom_right], [middle, small], [top_left, bottom_right]
+    ]
+    for rows in columns {
+        for floats in floating {
+            for mosaic in [false, true] {
+                let (_, n) = desk(rows, floats, mosaic)
+                for start in 1..=n { assert walked(rows, floats, mosaic, start) == n }
+            }
+        }
+    }
+}
+
+test "E3 a floating window over a column is a step between its rows" {
+    let (w, _) = desk([2, 2], [loom.Rect.of(660, 390, 600, 300)], false)
+    let _ = w.focused_by_os(1)
+    assert w.run(.Focus(.Down)) == .Changed && focus(w) == 5
+    assert w.run(.Focus(.Down)) == .Changed && focus(w) == 2
+    assert w.run(.Focus(.Up)) == .Changed && focus(w) == 5
+    assert w.run(.Focus(.Up)) == .Changed && focus(w) == 1
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 5
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 4
+}
+
+test "E3 a floating window away from the tile you leave does not steal the step" {
+    let (w, _) = desk([2, 2], [loom.Rect.of(1620, 440, 300, 200)], false)
+    let _ = w.focused_by_os(1)
+    assert w.run(.Focus(.Down)) == .Changed && focus(w) == 2
+    let _ = w.focused_by_os(1)
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 4
+}
+
+test "with one window that fills the monitor the width commands do nothing" {
+    let w = with(1)
+    for c in [loom.Command.Wider, .Narrower, .WidthNext, .WidthPrevious, .Wide] {
+        assert w.run(c) == .None
+    }
+    let _ = w.open(win(2))
+    assert seat(w, 1).rect.w == 942 && seat(w, 2).rect.w == 942
+    // Alone in a mosaic it fills the monitor too.
+    assert w.close(2) && w.run(.Mosaic) == .Changed && w.run(.Narrower) == .None
+    assert w.run(.Mosaic) == .Changed && w.open(win(2)) && seat(w, 1).rect.w == 942
+    // A column that does not fill it still takes a width.
+    let v = loom.World.new(loom.Layout { solo_fills: false })
+    v.set_monitors([a()])
+    assert v.open(win(1)) && v.run(.Wider) == .Changed && seat(v, 1).rect.w > 942
+}
+
+test "E3 focus first and last" {
+    let w = with(3)
+    assert w.run(.FocusFirst) == .Changed && focus(w) == 1
+    assert w.run(.FocusFirst) == .None
+    assert w.run(.FocusLast) == .Changed && focus(w) == 3
+}
+
+// ---------------------------------------------------------------- E4, E5, E6
+
+test "E4 a window opens on the monitor under its centre, right of the focused column" {
+    let w = three()
+    let _ = w.open(loom.Opening { id: 1, rect: loom.Rect.of(-1500, 100, 400, 400) })
+    assert seat(w, 1).monitor == 2 && focus(w) == 1
+    let _ = w.open(win(2))
+    let _ = w.open(win(3))
+    let _ = w.run(.Focus(.Left))
+    let _ = w.open(win(4))
+    assert seat(w, 2).rect.x < seat(w, 4).rect.x && seat(w, 4).rect.x < seat(w, 3).rect.x
+    assert !w.open(win(4)) && count(w, 4) == 1
+}
+
+test "E4 rule space, monitor and share are honoured" {
+    let w = three()
+    let _ = w.open(loom.Opening { id: 1, monitor: .Some(3), share: .Some(1.0) })
+    assert seat(w, 1).monitor == 3 && seat(w, 1).rect.w == 1896
+    let _ = w.open(loom.Opening { id: 2, space: .Some(6), focus: false })
+    assert seat(w, 2).space == 6 && !seat(w, 2).shown && focus(w) == 1
+}
+
+test "E4 an unfocused window does not take the focus" {
+    let w = with(1)
+    let _ = w.open(loom.Opening { id: 2, focus: false })
+    assert focus(w) == 1 && seat(w, 2).rect.x > seat(w, 1).rect.x
+}
+
+test "E4 an unfocused window does not take the focus from a floating one" {
+    let w = one()
+    w.adopt([loom.Opening { id: 1, floating: true }])
+    let _ = w.open(loom.Opening { id: 2, focus: false })
+    assert focus(w) == 1
+}
+
+test "E10 a space waiting for an absent monitor stays where it is when others change" {
+    let layout = loom.Layout { pins: [loom.Pin { number: 8, monitor: .Some("Z") }] }
+    let w = loom.World.new(layout)
+    w.set_monitors([a(), b()])
+    let _ = w.run(.MonitorNext)
+    let _ = w.run(.Space(8))
+    let _ = w.open(loom.Opening { id: 1, space: .Some(8) })
+    assert seat(w, 1).monitor == 2
+    w.set_monitors([a(), b(), c()])
+    assert seat(w, 1).monitor == 2 && seat(w, 1).shown
+}
+
+test "E4 adoption keeps the left to right order and floats stay inside the work area" {
+    let w = one()
+    w.adopt([
+        loom.Opening { id: 2, rect: loom.Rect.of(900, 100, 500, 500) }
+        loom.Opening { id: 1, rect: loom.Rect.of(0, 100, 500, 500) }
+        loom.Opening { id: 3, rect: loom.Rect.of(1800, 0, 400, 300), floating: true }
+    ])
+    assert seat(w, 1).rect.x < seat(w, 2).rect.x
+    assert seat(w, 3).rect == loom.Rect.of(1520, 40, 400, 300)
+    assert focus(w) == 1
+}
+
+test "E5 closing focuses the previous window and leaves the last space shown" {
+    let w = with(3)
+    assert w.close(3) && focus(w) == 2
+    assert !w.close(3) && !w.close(77)
+    let _ = w.run(.Space(2))
+    let _ = w.open(win(9))
+    assert w.close(9)
+    assert w.shown_on(1) == .Some(2) && w.scene().focus.is_none()
+}
+
+test "E6 the focus of the system is followed, unknown ids are ignored" {
+    let w = three()
+    let _ = w.open(win(1))
+    let _ = w.run(.SendTo(5))
+    let _ = w.run(.Space(1))
+    assert !seat(w, 1).shown
+    assert w.focused_by_os(1)
+    assert focus(w) == 1 && seat(w, 1).shown
+    assert !w.focused_by_os(404)
+    assert focus(w) == 1
+}
+
+// ---------------------------------------------------------------- E7, E8, E9
+
+test "E7 float and back" {
+    let w = with(2)
+    let tiled = seat(w, 2).rect
+    assert w.run(.Float) == .Changed
+    let f = seat(w, 2)
+    assert f.kind == .Floating && f.rect.w == tiled.w * 7 / 10 && f.rect.h == tiled.h * 7 / 10
+    assert f.rect.center_x() >= 959 && f.rect.center_x() <= 961 && focus(w) == 2
+    assert w.resized(2, loom.Rect.of(30, 60, 500, 400))
+    assert seat(w, 2).rect == loom.Rect.of(30, 60, 500, 400)
+    assert w.run(.Float) == .Changed
+    assert seat(w, 2).kind == .Tiled && seat(w, 2).rect.x > seat(w, 1).rect.x
+    assert w.run(.Float) == .Changed
+    assert seat(w, 2).rect == loom.Rect.of(30, 60, 500, 400)
+}
+
+test "E7 a floating window dragged to another monitor changes space" {
+    let w = three()
+    let _ = w.open(loom.Opening { id: 1, rect: loom.Rect.of(100, 100, 400, 300), floating: true })
+    assert w.resized(1, loom.Rect.of(2000, 100, 400, 300))
+    assert seat(w, 1).monitor == 3 && seat(w, 1).space == 3 && focus(w) == 1
+    assert !w.resized(404, loom.Rect.of(0, 0, 1, 1))
+}
+
+test "E8 fullscreen covers the monitor until another window is focused" {
+    let w = with(2)
+    assert w.run(.Fullscreen) == .Changed
+    assert seat(w, 2).kind == .Fullscreen && seat(w, 2).rect == a().bounds
+    assert w.run(.Fullscreen) == .Changed && seat(w, 2).kind == .Tiled
+    let _ = w.run(.Fullscreen)
+    let _ = w.run(.Focus(.Left))
+    assert seat(w, 2).kind == .Tiled && seat(w, 1).kind == .Tiled
+}
+
+test "E9 the pocket puts away, brings out floating and puts away again" {
+    let w = with(2)
+    assert w.run(.Pocket) == .Changed
+    assert !seat(w, 2).shown && count(w, 2) == 1 && focus(w) == 1
+    let _ = w.run(.Space(3))
+    assert w.run(.Pocket) == .Changed
+    let s = seat(w, 2)
+    assert s.shown && s.kind == .Floating && s.space == 3 && focus(w) == 2
+    assert s.rect.center_x() >= 959 && s.rect.center_x() <= 961
+    assert w.run(.Pocket) == .Changed && !seat(w, 2).shown
+    assert w.close(2) && count(w, 2) == 0
+    assert w.run(.Pocket) == .None
+}
+
+test "E9 a pocketed window the system focuses comes out" {
+    let w = with(1)
+    let _ = w.run(.Pocket)
+    assert w.focused_by_os(1) && seat(w, 1).shown && focus(w) == 1
+}
+
+// ---------------------------------------------------------------- E10
+
+test "E10 one to three monitors and back round-trips" {
+    let w = with(3)
+    let _ = w.open(loom.Opening { id: 4, rect: loom.Rect.of(100, 100, 400, 300), floating: true })
+    let before = w.scene()
+    w.set_monitors([a(), b(), c()])
+    assert w.shown_on(1) == .Some(1) && w.spaces.len() == 3
+    w.set_monitors([a()])
+    assert w.scene() == before && w.spaces.len() == 1
+}
+
+test "E10 spaces of a missing monitor wait on the primary and return" {
+    let w = three()
+    let _ = w.open(loom.Opening { id: 1, monitor: .Some(2) })
+    let _ = w.open(loom.Opening { id: 2, monitor: .Some(3) })
+    let before = w.scene()
+    w.set_monitors([a()])
+    assert count(w, 1) == 1 && count(w, 2) == 1
+    assert !seat(w, 1).shown && seat(w, 1).monitor == 1
+    assert w.shown_on(1) == .Some(1)
+    w.set_monitors([a(), b(), c()])
+    assert w.shown_on(2) == .Some(2) && w.shown_on(3) == .Some(3)
+    assert seat(w, 1).rect == before.seats[0].rect && seat(w, 2).monitor == 3
+}
+
+test "E10 an empty shown space comes back with its number and no monitor is left without one" {
+    let w = three()
+    let _ = w.run(.Space(2))
+    let _ = w.run(.Space(7))
+    w.set_monitors([a()])
+    w.set_monitors([a(), b()])
+    assert w.shown_on(2) == .Some(7)
+    w.set_monitors([])
+    assert w.monitors.len() == 2
+}
+
+test "E10 a tenth monitor and a full set of spaces still get a space" {
+    let w = one()
+    for n in 1..=9u32 {
+        let _ = w.run(.Space(n))
+        let _ = w.open(win(n.to_u64()))
+    }
+    w.set_monitors([a(), b()])
+    assert w.shown_on(2).is_some()
+    for i in 1..=9u64 { assert count(w, i) == 1 }
+}
+
+// ---------------------------------------------------------------- E11, E12
+
+test "E11 hidden windows keep the rect they would have" {
+    let w = with(1)
+    let at = seat(w, 1).rect
+    let _ = w.run(.Space(2))
+    assert !seat(w, 1).shown && seat(w, 1).rect == at && seat(w, 1).space == 1
+}
+
+test "E12 application commands are asked back" {
+    let w = with(1)
+    for c in [loom.Command.Close, .Overview, .Search, .Settings, .Welcome, .Pause, .Reload, .Quit] {
+        assert w.run(c) == .Ask(c)
+    }
+}
+
+test "E12 every command is harmless on an empty world" {
+    let none = loom.World.new(loom.Layout {})
+    let w = one()
+    for command in loom.Command.every() {
+        let _ = none.run(command)
+        let _ = w.run(command)
+        assert none.scene().seats.is_empty() && w.scene().seats.is_empty()
+    }
+    assert !none.open(win(1))
+}
+
+test "E12 every command keeps five windows present once" {
+    let w = three()
+    for i in 1..=5u64 { let _ = w.open(win(i)) }
+    for command in loom.Command.every() {
+        let _ = w.run(command)
+        assert w.scene().seats.len() == 5
+        for i in 1..=5u64 { assert count(w, i) == 1 }
+    }
+}
+
+test "E12 send to, width, wide, center and even out" {
+    let w = with(2)
+    assert w.run(.SendTo(3)) == .Changed
+    assert seat(w, 2).space == 3 && focus(w) == 2 && w.shown_on(1) == .Some(3)
+    assert w.run(.SendTo(3)) == .None
+    let _ = w.run(.SendTo(1))
+    let half = seat(w, 2).rect.w
+    assert w.run(.Wider) == .Changed && seat(w, 2).rect.w > half
+    assert w.run(.EvenOut) == .Changed && seat(w, 2).rect.w == half
+    assert w.run(.Wide) == .Changed && seat(w, 2).rect.w == 1896
+    let _ = w.run(.Wide)
+    assert w.run(.Center) == .Changed
+    assert seat(w, 2).rect.center_x() == 960
+    assert w.run(.Center) == .None
+    let _ = w.run(.Focus(.Left))
+    assert seat(w, 1).rect.x >= 0
+}
+
+test "E12 monitor next and carry to it" {
+    let w = three()
+    let _ = w.open(win(1))
+    assert w.run(.CarryMonitorNext) == .Changed && seat(w, 1).monitor == 2
+    assert w.run(.MonitorNext) == .Changed && w.focused_monitor() == .Some(3)
+    let v = one()
+    assert v.run(.MonitorNext) == .None
+}
+
+// ---------------------------------------------------------------- E13
+
+test "E13 dropping beside or onto a column" {
+    let w = with(3)
+    let _ = w.run(.EvenOut)
+    let _ = w.run(.FocusFirst)
+    let one = seat(w, 1).rect
+    assert w.drop_at(3, one.x + 10, one.center_y()) == .Beside { space: 1, column: 0 }
+    assert w.drop_at(3, one.right() - 10, one.center_y()) == .Beside { space: 1, column: 1 }
+    assert w.drop_at(3, one.center_x(), one.bottom() - 10) == .Onto { space: 1, column: 0, row: 1 }
+    assert w.drop_at(404, one.x, one.y) == .Nowhere
+    assert w.drop_at(3, 100_000, 0) == .Nowhere
+    assert !w.land(3, .Nowhere)
+    assert w.land(3, .Beside { space: 1, column: 0 })
+    assert seat(w, 3).rect.x < seat(w, 1).rect.x && focus(w) == 3
+    assert w.land(3, .Onto { space: 1, column: 1, row: 1 })
+    assert seat(w, 3).rect.x == seat(w, 1).rect.x && seat(w, 3).rect.y > seat(w, 1).rect.y
+}
+
+test "E13 dropping on another monitor" {
+    let w = three()
+    let _ = w.open(win(1))
+    let _ = w.open(win(2))
+    let to = w.drop_at(2, 2500, 500)
+    assert to == .Beside { space: 3, column: 0 }
+    assert w.land(2, to)
+    assert seat(w, 2).monitor == 3 && focus(w) == 2 && count(w, 2) == 1
+}
+
+test "E13 dropping in a mosaic swaps" {
+    let w = with(3)
+    let _ = w.run(.Mosaic)
+    let first = seat(w, 1).rect
+    let last = seat(w, 3).rect
+    let to = w.drop_at(3, first.center_x(), first.center_y())
+    assert w.land(3, to)
+    assert seat(w, 3).rect == first && seat(w, 1).rect == last
+}
+
+test "E13 an edge drag resizes and the neighbours follow" {
+    let w = with(2)
+    let r = seat(w, 1).rect
+    assert w.resized(1, loom.Rect { w: 600, ..r })
+    assert seat(w, 1).rect.w == 600 && seat(w, 2).rect.x == r.x + 612
+    let _ = w.run(.Mosaic)
+    let m = seat(w, 1).rect
+    assert w.resized(1, loom.Rect { w: 1200, ..m })
+    assert seat(w, 1).rect.w == 1200 && seat(w, 2).rect.x == m.x + 1212
+}
+
+test "E1 the gap follows the monitor scale" {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([loom.Monitor { scale: 1.5, ..a() }])
+    let _ = w.open(win(1))
+    assert seat(w, 1).rect.x == 18
+}
+
+test "E15 a new layout applies to what is open" {
+    let w = with(1)
+    w.configure(loom.Layout { gap: 20, pins: [loom.Pin { number: 1, name: .Some("home") }] })
+    assert seat(w, 1).rect.x == 20
+    assert w.spaces[0].name == .Some("home")
+}
+
+test "a window that cannot be narrower gets what it needs, wherever it goes" {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([loom.Monitor { id: 7, name: "A", bounds: loom.Rect.of(0, 0, 1000, 800), work: loom.Rect.of(0, 0, 1000, 800), primary: true }])
+    assert w.open(loom.Opening { id: 1 })
+    assert w.open(loom.Opening { id: 2, least_w: 700 })
+    // Half of the monitor would be 482.
+    assert seat_width(w, 1) == 482 && seat_width(w, 2) == 700
+    assert w.run(.SendTo(2)) == .Changed && w.open(loom.Opening { id: 3 })
+    assert seat_width(w, 2) == 700
+    assert w.close(2) && w.open(loom.Opening { id: 2 })
+    assert seat_width(w, 2) == 482
+}
+
+test "rows give way to one that cannot be lower" {
+    let w = loom.World.new(loom.Layout { gap: 0 })
+    w.set_monitors([loom.Monitor { id: 7, name: "A", bounds: loom.Rect.of(0, 0, 1000, 900), work: loom.Rect.of(0, 0, 1000, 900), primary: true }])
+    for id in 1..=3u64 { assert w.open(loom.Opening { id }) }
+    assert w.run(.Stack) == .Changed
+    assert w.at_least(3, 0, 600)
+    let heights: Vec<i32> = []
+    for s in w.scene().seats { if s.id != 1 { heights.push(s.rect.h) } }
+    assert heights == [300, 600]
+    // More than there is: everybody gives way alike again.
+    assert w.at_least(2, 0, 500)
+    for s in w.scene().seats { if s.id != 1 { assert s.rect.h == 450 } }
+}
+
+fn seat_width(w: loom.World, id: u64) -> i32 {
+    for s in w.scene().seats { if s.id == id { return s.rect.w } }
+    0
+}
+
+test "a landing can be in a workspace that is not on show, and is marked where it will be" {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([a()])
+    for id in 1..=3u64 { assert w.open(loom.Opening { id }) }
+    assert w.run(.SendTo(2)) == .Changed
+    // Window 3 is alone in 2, on show; 1 and 2 are in 1, out of sight.
+    let slots: Vec<loom.Seat> = []
+    for s in w.scene().seats { if s.space == 1 { slots.push(s) } }
+    let first = slots[0].rect
+    let beside = w.drop_in(3, 1, first.x + 4, 500)
+    assert beside == .Beside { space: 1, column: 0 }
+    assert w.landing_mark(beside) == .Some(loom.Rect.of(first.x - 12, 52, 12, 976))
+    let onto = w.drop_in(3, 1, first.center_x(), 500)
+    assert onto == .Onto { space: 1, column: 0, row: 0 } || onto == .Onto { space: 1, column: 0, row: 1 }
+    assert w.landing_mark(onto) == .Some(loom.Rect { x: first.x, y: 52, w: first.w, h: 976 })
+    assert w.land(3, beside)
+    let seats = w.scene().seats
+    assert seats[0].id == 3 && seats[0].space == 1
+    assert w.landing_mark(.Nowhere).is_none()
+}
+
+test "a program that takes its monitor by itself keeps it while you work on another one" {
+    let w = three()
+    for (id, monitor) in [(1u64, 1u64), (2, 1), (3, 3), (4, 3)] { assert w.open(loom.Opening { id, monitor: .Some(monitor) }) }
+    assert w.focused_by_os(1)
+    // The keyboard stays where it was.
+    assert w.filled(3, true) && !w.filled(3, true)
+    assert seat(w, 3).kind is .Fullscreen && seat(w, 3).rect == c().bounds && focus(w) == 1
+    assert w.run(.Focus(.Right)) == .Changed && focus(w) == 2 && seat(w, 3).kind is .Fullscreen
+    // Its own goodbye, or going to its neighbour, puts it back in its column.
+    assert w.filled(3, false) && !w.filled(3, false) && seat(w, 3).kind is .Tiled && focus(w) == 2
+    assert w.filled(3, true) && w.focused_by_os(4) && seat(w, 3).kind is .Tiled
+    assert !w.filled(99, true)
+}

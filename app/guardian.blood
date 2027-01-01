@@ -1,0 +1,290 @@
+/// If loomwm dies the windows must not stay parked out of sight: what a second process needs to put
+/// them back, and when it starts loomwm again.
+namespace app
+
+/// A window and where it goes back to, somewhere it can be seen on its own monitor.
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub id: u64
+    pub trim: win.Trim
+    pub at: loom.Rect
+}
+
+/// What the main process leaves written for its guardian.
+@derive(Eq, Show)
+pub struct Places {
+    /// Our windows that reserve the top strip of each monitor.
+    pub bars: Vec<u64> = []
+    pub windows: Vec<Place> = []
+    /// The state to give back to the taskbar we have hidden.
+    pub taskbar: Option<u32> = .None
+    /// Windows has to arrange windows by itself again.
+    pub hushed: bool = false
+}
+
+/// Room in the table. A desk never gets near it.
+const MAX_BARS: u64 = 16
+const MAX_WINDOWS: u64 = 512
+/// Words of one window: handle, borders (two), position, size.
+const PER_WINDOW: u64 = 5
+/// Word 0 is the goodbye, word 1 the two counts, word 2 the taskbar's state plus one, or 0, and above
+/// it whether Windows was hushed; then the bars and the windows.
+const FIRST_BAR: u64 = 3
+const FIRST_WINDOW: u64 = FIRST_BAR + MAX_BARS
+const WORDS: u64 = FIRST_WINDOW + MAX_WINDOWS * PER_WINDOW
+
+fn two(a: i32, b: i32) -> u64 { a.to_u32().to_u64() | (b.to_u32().to_u64() << 32) }
+fn low(w: u64) -> i32 { w.to_u32().to_i32() }
+fn high(w: u64) -> i32 { (w >> 32).to_u32().to_i32() }
+
+/// The table as it lies in shared memory, up to its last window.
+pub fn pack(p: Places) -> Vec<u64> {
+    let bars = std.num.min(p.bars.len(), MAX_BARS)
+    let windows = std.num.min(p.windows.len(), MAX_WINDOWS)
+    let out: Vec<u64> = Vec.filled(FIRST_WINDOW, 0)
+    out[1] = windows | (bars << 32)
+    if p.taskbar is .Some(state) { out[2] = state.to_u64() + 1 }
+    if p.hushed { out[2] = out[2] | (1 << 32) }
+    for i in 0..bars { out[FIRST_BAR + i] = p.bars[i] }
+    for i in 0..windows {
+        let w = p.windows[i]
+        out.push(w.id)
+        out.push(two(w.trim.left, w.trim.top))
+        out.push(two(w.trim.right, w.trim.bottom))
+        out.push(two(w.at.x, w.at.y))
+        out.push(two(w.at.w, w.at.h))
+    }
+    out
+}
+
+/// How many words the counts in word 1 speak of.
+fn used(counts: u64) -> u64 { FIRST_WINDOW + std.num.min(counts & 0xFFFF_FFFF, MAX_WINDOWS) * PER_WINDOW }
+
+pub fn unpack(words: [u64]) -> Places {
+    let p = Places {}
+    if words.len() < 2 { return p }
+    for i in 0..std.num.min(words[1] >> 32, MAX_BARS) {
+        if FIRST_BAR + i < words.len() { p.bars.push(words[FIRST_BAR + i]) }
+    }
+    if words.len() > 2 {
+        let state = words[2] & 0xFFFF_FFFF
+        if state != 0 { p.taskbar = .Some((state - 1).to_u32()) }
+        p.hushed = (words[2] >> 32) != 0
+    }
+    for i in 0..std.num.min(words[1] & 0xFFFF_FFFF, MAX_WINDOWS) {
+        let at = FIRST_WINDOW + i * PER_WINDOW
+        if at + PER_WINDOW > words.len() { break }
+        p.windows.push(Place {
+            id: words[at]
+            trim: win.Trim { left: low(words[at + 1]), top: high(words[at + 1]), right: low(words[at + 2]), bottom: high(words[at + 2]) }
+            at: loom.Rect.of(low(words[at + 3]), high(words[at + 3]), low(words[at + 4]), high(words[at + 4]))
+        })
+    }
+    p
+}
+
+// ---------------------------------------------------------------- what the guardian decides
+
+/// The recorded windows that are where no screen reaches. `seen` is where each one is now; those that
+/// are not in it are gone or minimised.
+pub fn lost(places: [Place], seen: [(u64, loom.Rect)], screens: [loom.Rect]) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for p in places {
+        for (id, r) in seen {
+            if id != p.id { continue }
+            let visible = false
+            for s in screens { if s.touches(r) { visible = true } }
+            if !visible { out.push(p) }
+        }
+    }
+    out
+}
+
+/// Seconds.
+const FIVE_MINUTES: u64 = 300
+
+/// After the main process ended with `code`: whether to start it again, and then the times of the
+/// crashes it has to remember, this one included. `history` and `now` are seconds since boot.
+pub fn restart(code: u32, history: [u64], now: u64) -> Option<Vec<u64>> {
+    // 101 is a trap of ours; from 0xC0000000 on, Windows ended it for a fault. The very last value is not
+    // a fault: it is what `Stop-Process` kills with.
+    if code != 101 && (code < 0xC000_0000 || code == 0xFFFF_FFFF) { return .None }
+    let recent: Vec<u64> = []
+    for t in history { if t <= now && now - t < FIVE_MINUTES { recent.push(t) } }
+    if recent.len() >= 2 { return .None }
+    recent.push(now)
+    .Some(recent)
+}
+
+pub fn history_of(args: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 1..args.len() {
+        if args[i - 1] != "--again" { continue }
+        for t in args[i].split(",") {
+            let n = std.num.parse_u64(t) ?? 0
+            if n > 0 { out.push(n) }
+        }
+    }
+    out
+}
+
+/// What one of our processes tells the next one on its command line.
+pub fn arguments(args: [str], history: [u64]) -> str {
+    let out: str = ""
+    for a in args { if a == "--log" { out = " --log" } }
+    for i in 0..history.len() {
+        out.push(if i == 0 { " --again " } else { "," })
+        out.push("${history[i]}")
+    }
+    out
+}
+
+// ---------------------------------------------------------------- the main process
+
+/// What the main process holds to keep its guardian informed.
+pub struct Guard {
+    priv table: win.Section
+    /// What is written there now.
+    priv told: Vec<u64> = []
+}
+
+fn table_of(pid: u32) -> str { "Local\\loomwm-$pid" }
+
+/// Writes the table and starts the guardian that will read it if we die.
+pub fn Guard.start() -> Guard needs { win.Os, std.sys.Env } {
+    let args = std.os.args()
+    let pid = win.Kernel.current_process_id()
+    let table = win.share(table_of(pid), WORDS)
+    let exe = win.own_path()
+    let rest = arguments(args, history_of(args))
+    let process = win.start("\"$exe\" --guardian $pid$rest")
+    if process != 0 {
+        win.lend(table.handle, process)
+        let _ = win.Kernel.close(process)
+    }
+    Guard { table }
+}
+
+pub fn Guard.note(mut g: Guard, p: Places) needs { win.Os, std.Unsafe } {
+    let words = pack(p)
+    if words == g.told { return }
+    // Counts go to nothing first and come back last, so dying half way leaves nothing half read.
+    win.write_words(g.table, 1, [0])
+    win.write_words(g.table, 2, words.view_of()[2..words.len()])
+    win.write_words(g.table, 1, [words[1]])
+    g.told = words
+}
+
+/// We are leaving in good order: nothing is left for the guardian to do.
+pub fn Guard.goodbye(g: Guard) needs { win.Os, std.Unsafe } { win.write_words(g.table, 0, [1]) }
+
+pub fn Running.places(r: Running) -> Places {
+    Places { bars: r.strands.map(|s| s.anchor), windows: r.desk.places(), taskbar: r.bar_before, hushed: r.hushed }
+}
+
+// ---------------------------------------------------------------- the guardian
+
+/// `loomwm.exe --guardian <pid>`: sleeps until that process ends and, unless it said goodbye, puts
+/// back what it left out of sight.
+pub fn keep_watch(args: [str]) -> u8 needs { win.Os, std.Unsafe, std.sys.Stdio, std.sys.Env } {
+    if args.len() < 2 { return 2 }
+    let pid = (std.num.parse_u64(args[1]) ?? 0).to_u32()
+    let table = win.look(table_of(pid), WORDS)
+    let code = win.wait_for_end(pid)
+    if table.at == 0 { return 1 }
+    let head = win.read_words(table, 0, 2)
+    if head[0] != 0 { return 0 }
+    let words = win.read_words(table, 0, used(head[1]))
+    let places = unpack(words.view_of())
+
+    let screens = win.screens().map(|s| to_rect(s.bounds))
+    let seen: Vec<(u64, loom.Rect)> = []
+    for p in places.windows {
+        if win.User.is_window(p.id) != 0 && win.User.is_iconic(p.id) == 0 { seen.push((p.id, to_rect(win.frame_of(p.id)))) }
+    }
+    let back = lost(places.windows.view_of(), seen.view_of(), screens.view_of())
+    for p in back { seat(p.id, p.at, p.trim) }
+    if places.taskbar is .Some(state) { win.set_taskbar_state(state) }
+    if places.hushed { win.let_windows_arrange(true) }
+    for bar in places.bars { win.release_top(bar) }
+
+    let history = history_of(args)
+    let again: Option<Vec<u64>> = match code {
+        .Some(c) => restart(c, history.view_of(), win.now_ns() / 1_000_000_000)
+        .None => .None
+    }
+    win.log_to_file(false)
+    let t = win.Clock {}
+    win.System.local_time(mut t)
+    let ended = match code {
+        .Some(c) => "with code $c"
+        .None => "before it could be watched"
+    }
+    let then = if again.is_some() { "starting it again" } else { "not starting it again" }
+    std.sys.Stdio.eprintln("${t.year}-${two_digits(t.month)}-${two_digits(t.day)} ${two_digits(t.hour)}:${two_digits(t.minute)}:${two_digits(t.second)} guardian: loomwm $pid ended $ended; brought back ${back.len()} windows, released ${places.bars.len()} strips, $then")
+    if again is .Some(h) {
+        let exe = win.own_path()
+        let rest = arguments(args, h.view_of())
+        let _ = win.start("\"$exe\"$rest")
+    }
+    0
+}
+
+fn two_digits(n: u16) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+test "the table is read back as it was written" {
+    let p = Places {
+        bars: [11, 0xFFFF_FFFF_FFFF], taskbar: .Some(0), hushed: true
+        windows: [
+            Place { id: 7, trim: win.Trim { left: 7, top: 0, right: 7, bottom: 7 }, at: loom.Rect.of(-1920, -40, 800, 600) }
+            Place { id: 9, trim: win.Trim {}, at: loom.Rect.of(0, 44, 960, 1036) }
+        ]
+    }
+    let words = pack(p)
+    assert unpack(words) == p
+    assert unpack(pack(Places {})) == Places {}
+}
+
+test "a table that was never finished, or cut short, gives only what is whole" {
+    assert unpack([]) == Places {}
+    assert unpack([0, 0]) == Places {}
+    let words = pack(Places { bars: [1], windows: [Place { id: 7, trim: win.Trim {}, at: loom.Rect.of(1, 2, 3, 4) }] })
+    words.truncate(words.len() - 1)
+    assert unpack(words) == Places { bars: [1] }
+    words[1] = 0xFFFF_FFFF_FFFF_FFFF
+    assert unpack(words).windows.is_empty()
+}
+
+test "only recorded windows that no monitor shows are brought back" {
+    let home = loom.Rect.of(0, 44, 800, 600)
+    let places: Vec<Place> = [1u64, 2, 3, 4].map(|id| Place { id, trim: win.Trim {}, at: home })
+    let screens: [loom.Rect; 2] = [loom.Rect.of(0, 0, 1920, 1080), loom.Rect.of(1920, 0, 1280, 720)]
+    let seen: [(u64, loom.Rect); 3] = [
+        (1, loom.Rect.of(0, 1240, 800, 600))
+        (2, loom.Rect.of(1900, 100, 800, 600))
+        (3, loom.Rect.of(3200, 0, 800, 600))
+    ]
+    let back = lost(places, seen, screens)
+    assert back.map(|p| p.id) == [1, 3]
+    assert back[0].at == home
+}
+
+test "a crash is answered by starting again, twice in five minutes at most" {
+    assert restart(101, [], 1000) == .Some([1000])
+    assert restart(0xC000_0005, [1000], 1100) == .Some([1000, 1100])
+    assert restart(101, [1000, 1100], 1200).is_none()
+    assert restart(101, [1000, 1100], 1300) == .Some([1100, 1300])
+}
+
+test "being ended or leaving is not a crash" {
+    // -1 is what `Stop-Process` and .NET's `Process.Kill` end a program with.
+    for code in [0u32, 1, 2, 3, 4, 100, 102, 0xBFFF_FFFF, 0xFFFF_FFFF] { assert restart(code, [], 1000).is_none() }
+}
+
+test "the guardian hears the log flag and the past crashes" {
+    let args: [str; 4] = ["--guardian", "42", "--again", "10,20"]
+    assert history_of(args) == [10, 20]
+    assert history_of(["--log"]) == Vec.new()
+    assert arguments(["--log", "--again", "10"], [10, 30]) == " --log --again 10,30"
+    assert arguments([], []) == ""
+}

@@ -1,0 +1,76 @@
+# Interface: methods we call. An overloaded method carries its C++ signature as Name<ret(args)>.
+ID3D11Device:
+ID3D11DeviceContext: ClearState Flush
+IDXGIDevice:
+IDXGIDevice3: Trim
+ID2D1Factory1: CreateDevice<HRESULT(IDXGIDevice*,ID2D1Device**)> CreatePathGeometry<HRESULT(ID2D1PathGeometry1**)>
+ID2D1Device: CreateDeviceContext<HRESULT(D2D1_DEVICE_CONTEXT_OPTIONS,ID2D1DeviceContext**)>
+ID2D1DeviceContext: SetTarget GetFactory CreateBitmapFromDxgiSurface<HRESULT(IDXGISurface*,const D2D1_BITMAP_PROPERTIES1*,ID2D1Bitmap1**)> CreateBitmap<HRESULT(D2D1_SIZE_U,const void*,UINT32,const D2D1_BITMAP_PROPERTIES1*,ID2D1Bitmap1**)> BeginDraw EndDraw Clear<void(const D2D1_COLOR_F*)> SetTransform<void(const D2D1_MATRIX_3X2_F*)> SetDpi SetUnitMode SetAntialiasMode SetTextAntialiasMode SetTextRenderingParams SetPrimitiveBlend CreateSolidColorBrush<HRESULT(const D2D1_COLOR_F*,const D2D1_BRUSH_PROPERTIES*,ID2D1SolidColorBrush**)> CreateLinearGradientBrush<HRESULT(const D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES*,const D2D1_BRUSH_PROPERTIES*,ID2D1GradientStopCollection*,ID2D1LinearGradientBrush**)> DrawTextLayout DrawBitmap<void(ID2D1Bitmap*,const D2D1_RECT_F*,FLOAT,D2D1_INTERPOLATION_MODE,const D2D1_RECT_F*,const D2D1_MATRIX_4X4_F*)> DrawGeometry FillGeometry FillRectangle<void(const D2D1_RECT_F*,ID2D1Brush*)> FillRoundedRectangle<void(const D2D1_ROUNDED_RECT*,ID2D1Brush*)> DrawRoundedRectangle<void(const D2D1_ROUNDED_RECT*,ID2D1Brush*,FLOAT,ID2D1StrokeStyle*)> FillEllipse<void(const D2D1_ELLIPSE*,ID2D1Brush*)> DrawEllipse<void(const D2D1_ELLIPSE*,ID2D1Brush*,FLOAT,ID2D1StrokeStyle*)> DrawLine PushAxisAlignedClip<void(const D2D1_RECT_F*,D2D1_ANTIALIAS_MODE)> PopAxisAlignedClip
+ID2D1SolidColorBrush: SetColor<void(const D2D1_COLOR_F*)>
+ID2D1PathGeometry1: Open
+ID2D1GeometrySink: BeginFigure EndFigure AddLine AddBezier<void(const D2D1_BEZIER_SEGMENT*)> AddArc<void(const D2D1_ARC_SEGMENT*)> Close SetFillMode
+IDWriteFactory5: CreateTextFormat<HRESULT(WCHAR const*,IDWriteFontCollection*,DWRITE_FONT_WEIGHT,DWRITE_FONT_STYLE,DWRITE_FONT_STRETCH,FLOAT,WCHAR const*,IDWriteTextFormat**)> CreateTextLayout CreateFontSetBuilder<HRESULT(IDWriteFontSetBuilder1**)> CreateFontCollectionFromFontSet<HRESULT(IDWriteFontSet*,IDWriteFontCollection1**)> CreateInMemoryFontFileLoader RegisterFontFileLoader CreateCustomRenderingParams<HRESULT(FLOAT,FLOAT,FLOAT,FLOAT,DWRITE_PIXEL_GEOMETRY,DWRITE_RENDERING_MODE1,DWRITE_GRID_FIT_MODE,IDWriteRenderingParams3**)>
+IDWriteInMemoryFontFileLoader: CreateInMemoryFontFileReference
+IDWriteFontSetBuilder1: AddFontFile CreateFontSet
+IDWriteTextFormat: SetWordWrapping SetTrimming SetTextAlignment SetParagraphAlignment SetLineSpacing
+IDWriteTextLayout: GetMetrics GetLineMetrics SetMaxWidth SetMaxHeight HitTestTextPosition HitTestPoint SetFontWeight
+IDWriteTextLayout1: SetCharacterSpacing
+IDWriteFactory: CreateEllipsisTrimmingSign
+IDCompositionDevice: Commit WaitForCommitCompletion
+IDCompositionDesktopDevice: CreateVisual Commit CreateTargetForHwnd CreateAnimation CreateRectangleClip CreateScaleTransform CreateSurface CreateEffectGroup
+IDCompositionTarget: SetRoot
+IDCompositionVisual2: SetOffsetX<HRESULT(float)> SetOffsetY<HRESULT(float)> SetTransform<HRESULT(const D2D_MATRIX_3X2_F&)> SetClip<HRESULT(IDCompositionClip*)> SetContent AddVisual RemoveVisual RemoveAllVisuals SetBitmapInterpolationMode SetBorderMode
+IDCompositionVisual3: SetOpacity<HRESULT(float)> SetVisible
+IDCompositionRectangleClip: SetLeft<HRESULT(float)> SetTop<HRESULT(float)> SetRight<HRESULT(float)> SetBottom<HRESULT(float)> SetTopLeftRadiusX<HRESULT(float)> SetTopLeftRadiusY<HRESULT(float)> SetTopRightRadiusX<HRESULT(float)> SetTopRightRadiusY<HRESULT(float)> SetBottomLeftRadiusX<HRESULT(float)> SetBottomLeftRadiusY<HRESULT(float)> SetBottomRightRadiusX<HRESULT(float)> SetBottomRightRadiusY<HRESULT(float)>
+IDCompositionSurface: BeginDraw EndDraw
+IAudioEndpointVolume: GetMasterVolumeLevelScalar SetMasterVolumeLevelScalar GetMute SetMute
+IMMDeviceEnumerator: GetDefaultAudioEndpoint
+IMMDevice: Activate
+IShellItemImageFactory: GetImage
+IImageList: GetIcon
+IShellLinkW: GetPath SetPath SetDescription SetIconLocation SetArguments SetWorkingDirectory
+IPersistFile: Load Save
+IPropertyStore: GetValue SetValue Commit
+@ns ABI::Windows::UI::Composition
+ICompositor: CreateColorKeyFrameAnimation CreateColorBrushWithColor CreateContainerVisual CreateCubicBezierEasingFunction CreateExpressionAnimationWithExpression CreateInsetClipWithInsets CreateLinearEasingFunction CreateScalarKeyFrameAnimation CreateSpriteVisual CreateSurfaceBrush CreateSurfaceBrushWithSurface CreateVector2KeyFrameAnimation CreateVector3KeyFrameAnimation
+ICompositor2: CreateMaskBrush CreateNineGridBrush CreateLayerVisual
+ICompositor3: CreateHostBackdropBrush
+ICompositor4: CreateColorGradientStopWithOffsetAndColor CreateLinearGradientBrush
+ICompositor6: CreateGeometricClip
+ICompositor7: CreateRectangleClip
+ICompositorWithBlurredWallpaperBackdropBrush: TryCreateBlurredWallpaperBackdropBrush
+ICompositionTarget: put_Root
+IVisual: put_AnchorPoint put_CenterPoint put_Clip put_IsVisible put_Offset put_Opacity put_RotationAngleInDegrees put_RotationAxis put_Scale put_Size put_TransformMatrix
+IVisual2: put_RelativeOffsetAdjustment put_RelativeSizeAdjustment
+IContainerVisual: get_Children
+IVisualCollection: InsertAbove InsertAtBottom InsertAtTop InsertBelow Remove RemoveAll
+ISpriteVisual: put_Brush
+ICompositionObject: StartAnimation StopAnimation
+ICompositionAnimation: SetReferenceParameter SetScalarParameter
+IKeyFrameAnimation: put_Duration put_DelayTime put_IterationBehavior put_IterationCount put_StopBehavior InsertExpressionKeyFrame
+IKeyFrameAnimation2: put_Direction
+IKeyFrameAnimation3: put_DelayBehavior
+IScalarKeyFrameAnimation: InsertKeyFrame InsertKeyFrameWithEasingFunction
+IVector2KeyFrameAnimation: InsertKeyFrame InsertKeyFrameWithEasingFunction
+IVector3KeyFrameAnimation: InsertKeyFrame InsertKeyFrameWithEasingFunction
+IColorKeyFrameAnimation: InsertKeyFrame InsertKeyFrameWithEasingFunction
+ICompositionColorBrush: put_Color
+ICompositionSurfaceBrush: put_Surface put_Stretch put_BitmapInterpolationMode put_HorizontalAlignmentRatio put_VerticalAlignmentRatio
+ICompositionNineGridBrush: put_Source SetInsets SetInsetScales SetInsetsWithValues put_IsCenterHollow
+ICompositionMaskBrush: put_Mask put_Source
+ICompositionGradientBrush: get_ColorStops
+ICompositionLinearGradientBrush: put_StartPoint put_EndPoint
+IRectangleClip: put_Left put_Top put_Right put_Bottom put_TopLeftRadius put_TopRightRadius put_BottomLeftRadius put_BottomRightRadius
+ICompositionGraphicsDevice: CreateDrawingSurface
+ICompositionDrawingSurfaceInterop: BeginDraw EndDraw Resize
+ICompositorInterop: CreateGraphicsDevice
+ICompositionGraphicsDeviceInterop: SetRenderingDevice
+ICompositionBrush:
+ICompositionSurface:
+ICompositionClip:
+ICompositionEasingFunction:
+@ns ABI::Windows::UI::Composition::Desktop
+ICompositorDesktopInterop: CreateDesktopWindowTarget
+@ns 
+IShellItem: BindToHandler GetDisplayName
+IEnumShellItems: Next

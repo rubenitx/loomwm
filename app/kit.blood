@@ -1,0 +1,216 @@
+/// What all our windows share: the compositor, the painter and the drawings made so far.
+namespace app
+
+/// A drawing on the compositor's side.
+@derive(Copy)
+pub struct Stamp {
+    /// Stretches from its middle, keeping its corners.
+    pub nine: u64 = 0
+    /// The same drawing at its own size.
+    pub plain: u64 = 0
+    pub inset: f32 = 0.0
+    pub reach: f32 = 0.0
+}
+
+pub struct Kit {
+    pub c: win.Compositor
+    pub p: win.Painter
+    /// Makes our changes visible, all at once. 0 when the compositor does it by itself.
+    priv commit: u64
+    priv stamps: Map<u64, Stamp>
+    /// App icons by executable, as stretchable pictures.
+    priv pictures: Map<u64, u64>
+    /// Which wallpaper the haze was made from, and which one the small copy.
+    priv haze: u64 = 0
+    priv wall: u64 = 0
+    /// The pace of every movement: 2 takes twice as long as 1, and 0 is no movement at all.
+    pub pace: f32 = 1.0
+}
+
+/// `IInteropCompositorFactoryPartner`: the compositor the Windows shell uses for itself, which can
+/// also show live windows. Older systems do not have it.
+const PARTNER: (u64, u64) = (0x22118adf23f14801, 0xbcfa66cbf48cc51b)
+
+pub fn Kit.open() -> Option<Kit> needs { win.Os, std.Unsafe } {
+    let _ = win.Rt.initialize(0)
+    let queue: u64 = 0
+    if win.Rt.dispatcher_queue(win.DispatcherQueueOptions {}, mut queue) < 0 { return .None }
+    let name = win.hstring("Windows.UI.Composition.Compositor")
+    let factory: u64 = 0
+    let any: u64 = 0
+    let _ = win.Rt.factory(name, win.guid(PARTNER), mut factory)
+    if factory != 0 {
+        let _ = win.Com.interop_compositor(win.slot(factory, 6), factory, 0, 0, win.guid(win.abi.COMPOSITOR), mut any)
+        win.release(factory)
+    }
+    let commit = win.query(any, win.abi.D_COMPOSITION_DESKTOP_DEVICE)
+    if any == 0 { let _ = win.Rt.activate(name, mut any) }
+    if any == 0 { return .None }
+    let .Some(c) = win.Compositor.adopt(any) else { return .None }
+    let .Some(p) = win.Painter.open(mut c, app.font.DATA, "Loom Sans") else { return .None }
+    .Some(Kit { c: move c, p: move p, commit, stamps: Map.new(), pictures: Map.new() })
+}
+
+/// Whether live windows can be shown (see [[PARTNER]]).
+pub fn Kit.has_stage(k: Kit) -> bool { k.commit != 0 }
+pub fn Kit.device(k: Kit) -> u64 { k.commit }
+
+/// A spring at the pace of the settings.
+pub fn Kit.paced(k: Kit, s: motion.Spring) -> motion.Spring { motion.Spring { duration: std.num.max(s.duration * k.pace, 0.004), bounce: s.bounce } }
+
+/// What something that usually takes `seconds` takes at that pace, in nanoseconds.
+pub fn Kit.span(k: Kit, seconds: f32) -> u64 { (std.num.max(seconds * k.pace, 0.004).to_f64() * 1_000_000_000.0).to_u64() }
+
+pub fn Kit.flush(k: Kit) needs { win.Com, std.Unsafe } {
+    if k.commit != 0 { let _ = win.call(k.commit, win.abi.D_COMPOSITION_DESKTOP_DEVICE_COMMIT) }
+}
+
+/// Shows `root` in a window of ours.
+pub fn Kit.attach(k: Kit, hwnd: u64, root: win.Layer) -> u64 needs { win.Com, std.Unsafe } {
+    if k.commit == 0 { return k.c.attach(hwnd, root) }
+    let target: u64 = 0
+    let _ = win.Com.pi_out(win.slot(k.commit, win.abi.D_COMPOSITION_DESKTOP_DEVICE_CREATE_TARGET_FOR_HWND), k.commit, hwnd, 1, mut target)
+    let t = win.query(target, win.abi.COMPOSITION_TARGET)
+    let _ = win.set(t, win.abi.COMPOSITION_TARGET_PUT_ROOT, root.visual)
+    win.release(t)
+    target
+}
+
+// ---------------------------------------------------------------- drawings
+
+fn tag(kind: u64, a: f64, b: f64) -> u64 {
+    glass.child_key(glass.child_key(kind, (a * 4.0).round().to_u64()), (b * 4.0).round().to_u64())
+}
+
+fn Kit.stamp(mut k: Kit, key: u64, make: () -> glass.Art) -> Stamp needs { win.Os, std.Unsafe } {
+    if k.stamps.lookup(key) is .Some(s) { return s }
+    let art = make()
+    let sheet = k.p.coverage(art.alpha, art.side, art.side)
+    let whole = k.c.stretched(sheet.surface)
+    let s = Stamp {
+        nine: k.c.nine(whole, art.inset.to_f32())
+        plain: k.c.picture(sheet.surface)
+        inset: art.inset.to_f32(), reach: art.reach.to_f32()
+    }
+    // The brushes hold on to what they draw.
+    win.release(whole)
+    sheet.free()
+    k.stamps.insert(key, s)
+    s
+}
+
+/// A body of `radius` whose shorter side is `short`, all in pixels.
+pub fn Kit.shape(mut k: Kit, radius: f64, short: f64) -> Stamp needs { win.Os, std.Unsafe } {
+    k.stamp(tag(1, radius, glass.corner_extent(radius, short))) { glass.shape(radius, short) }
+}
+
+pub fn Kit.rim(mut k: Kit, radius: f64, short: f64, scale: f64) -> Stamp needs { win.Os, std.Unsafe } {
+    k.stamp(tag(2, radius, glass.corner_extent(radius, short))) { glass.rim(radius, short, scale, 1.0, 0.24) }
+}
+
+pub fn Kit.shadow(mut k: Kit, depth: glass.Depth, radius: f64, short: f64, scale: f64) -> Stamp needs { win.Os, std.Unsafe } {
+    let casts: Vec<glass.Cast> = match depth {
+        .None => []
+        .Low => [glass.Cast { down: 1.0, blur: 2.0, dark: 0.30 }]
+        .Window => [glass.Cast { down: 2.0, blur: 4.0, dark: 0.16 }, glass.Cast { down: 6.0, blur: 11.0, dark: 0.16 }]
+        .Island => [glass.Cast { down: 1.0, blur: 1.2, dark: 0.28 }, glass.Cast { down: 5.0, blur: 8.0, dark: 0.34 }]
+        .High => [glass.Cast { down: 2.0, blur: 2.5, dark: 0.26 }, glass.Cast { down: 18.0, blur: 24.0, dark: 0.42 }]
+    }
+    let kind: u64 = match depth { .None => 3, .Low => 4, .Island => 5, .High => 6, .Window => 9 }
+    k.stamp(tag(kind, radius, glass.corner_extent(radius, short))) {
+        let scaled = casts.map { c => glass.Cast { down: c.down * scale, blur: c.blur * scale, dark: c.dark } }
+        glass.shadow(radius, short, scaled)
+    }
+}
+
+/// Light around something, `blur` soft.
+pub fn Kit.glow(mut k: Kit, radius: f64, short: f64, blur: f64) -> Stamp needs { win.Os, std.Unsafe } {
+    k.stamp(glass.child_key(tag(7, radius, blur), (glass.corner_extent(radius, short) * 4.0).round().to_u64())) { glass.glow(radius, short, blur, 1.0) }
+}
+
+pub fn Kit.glyph(mut k: Kit, g: glass.Glyph, px: u32) -> u64 needs { win.Os, std.Unsafe } {
+    let key = glass.child_key(tag(8, px.to_f64(), 0.0), g.index())
+    if k.stamps.lookup(key) is .Some(s) { return s.plain }
+    let sheet = k.p.coverage(glass.draw(g.path(), px), px, px)
+    let s = Stamp { plain: k.c.picture(sheet.surface) }
+    sheet.free()
+    k.stamps.insert(key, s)
+    s.plain
+}
+
+/// Keeps a picture (premultiplied BGRA) under a number, to draw at any size, in place of the one it had.
+pub fn Kit.keep_picture(mut k: Kit, id: u64, bgra: [u8], w: u32, h: u32) needs { win.Os, std.Unsafe } {
+    let sheet = k.p.pixels(bgra, w, h)
+    let brush = k.c.stretched(sheet.surface)
+    sheet.free()
+    win.release(k.picture(id))
+    k.pictures.insert(id, brush)
+}
+
+pub fn Kit.picture(k: Kit, id: u64) -> u64 { k.pictures.lookup(id) ?? 0 }
+pub fn Kit.has_picture(k: Kit, id: u64) -> bool { k.pictures.contains(id) }
+
+/// Measures with the real typeface, in logical units.
+pub layer TypeRuler(p: win.Painter): glass.Ruler needs { win.Com, std.Unsafe } {
+    fn text(text: str, face: glass.Face, max_w: f32, scale: f32) -> (f32, f32) {
+        let t = win.Type { size: face.size * scale, weight: face.weight, max_w: std.num.min(max_w * scale, 20000.0), wrap: face.wrap }
+        let m = p.measure(text, t)
+        (std.num.min(m.w / scale, std.num.max(max_w, 0.0)), m.h / scale)
+    }
+}
+
+/// The number of the desktop picture out of focus, kept like an icon.
+pub const HAZE: u64 = 0x4841_5A45
+
+/// Prepares the out-of-focus desktop that goes behind things, once per wallpaper.
+pub fn Kit.read_haze(mut k: Kit) needs { win.Os, std.Unsafe } {
+    let path = win.wallpaper_path()
+    let key = glass.name_key(path)
+    if k.haze == key && k.has_picture(HAZE) { return }
+    k.haze = key
+    let .Some(px) = win.preview_of(path, 128, 72) else {
+        k.keep_picture(HAZE, [46, 34, 30, 255], 1, 1)
+        return
+    }
+    k.keep_picture(HAZE, glass.soften(px.bgra, px.w, px.h, 5, 0.62), px.w, px.h)
+}
+
+/// The number of a small sharp copy of the desktop picture, for the model in the settings.
+pub const WALL: u64 = 0x5741_4C4C
+
+pub fn Kit.read_wall(mut k: Kit) needs { win.Os, std.Unsafe } {
+    let path = win.wallpaper_path()
+    let key = glass.name_key(path)
+    if k.wall == key && k.has_picture(WALL) { return }
+    k.wall = key
+    if win.preview_of(path, 768, 432) is .Some(px) {
+        k.keep_picture(WALL, px.bgra, px.w, px.h)
+    } else {
+        k.keep_picture(WALL, [74, 52, 42, 255], 1, 1)
+    }
+}
+
+/// The numbers of the logo: whole, small enough to stand beside a word, and its three panes; each
+/// of these is drawn on the same square, so together they are the whole. And the light it gives.
+pub const LOGO: u64 = 0x4C4F_474F
+pub const LOGO_SMALL: u64 = 0x4C4F_4750
+pub const LOGO_LEFT: u64 = 0x4C4F_4751
+pub const LOGO_LIT: u64 = 0x4C4F_4752
+pub const LOGO_RIGHT: u64 = 0x4C4F_4753
+pub const HALO: u64 = 0x4C4F_4754
+
+/// Unpacks the logo the first time it is going to be seen.
+pub fn Kit.read_logo(mut k: Kit) needs { win.Os, std.Unsafe } {
+    if k.has_picture(LOGO) { return }
+    k.keep_packed(LOGO_LEFT, app.logo.LEFT)
+    k.keep_packed(LOGO_LIT, app.logo.LIT)
+    k.keep_packed(LOGO_RIGHT, app.logo.RIGHT)
+    k.keep_packed(LOGO, app.logo.WHOLE)
+    k.keep_packed(LOGO_SMALL, app.logo.SMALL)
+    k.keep_picture(HALO, glass.halo(160, 0xFFB45A), 160, 160)
+}
+
+fn Kit.keep_packed(mut k: Kit, id: u64, packed: [u8]) needs { win.Os, std.Unsafe } {
+    let read: Option<image.Image> = try image.decode(packed, image.Caps.default())
+    if move read is .Some(p) { k.keep_picture(id, glass.premultiplied(p.pixels), p.w, p.h) }
+}

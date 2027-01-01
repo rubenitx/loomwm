@@ -1,0 +1,25 @@
+/// The icon of each command.
+namespace app
+
+pub fn glyph_of(c: loom.Command) -> glass.Glyph {
+    match c {
+        .Focus(.Left) | .Carry(.Left) | .FocusFirst => .ArrowLeft
+        .Focus(.Right) | .Carry(.Right) | .FocusLast => .ArrowRight
+        .Focus(.Up) | .Carry(.Up) | .SpacePrevious => .ArrowUp
+        .Focus(.Down) | .Carry(.Down) | .SpaceNext => .ArrowDown
+        .Space(_) | .SendTo(_) | .Overview => .Overview
+        .SpaceBack => .Undo
+        .MonitorNext | .CarryMonitorNext => .Monitor
+        .Mosaic | .Stack | .Unstack => .Mosaic
+        .WidthNext | .WidthPrevious | .Wider | .Narrower | .Taller | .Shorter | .EvenOut | .Center | .Wide => .Strip
+        .Fullscreen => .Fullscreen
+        .Float => .Float
+        .Pocket => .Pocket
+        .Close => .Close
+        .Search => .Search
+        .Settings | .Reload => .Gear
+        .Welcome => .Spark
+        .Pause => .Pause
+        .Quit => .Power
+    }
+}

@@ -1,0 +1,204 @@
+/// Drawing line icons: an SVG path flattened to segments, then each pixel's distance to them.
+namespace glass
+
+@derive(Copy)
+struct Seg { ax: f64, ay: f64, bx: f64, by: f64 }
+
+struct Pen {
+    segs: Vec<Seg>
+    x: f64 = 0.0
+    y: f64 = 0.0
+    sx: f64 = 0.0
+    sy: f64 = 0.0
+}
+
+fn Pen.to(mut p: Pen, x: f64, y: f64) {
+    p.segs.push(Seg { ax: p.x, ay: p.y, bx: x, by: y })
+    p.x = x
+    p.y = y
+}
+
+fn Pen.curve(mut p: Pen, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) {
+    let x0 = p.x
+    let y0 = p.y
+    for i in 1..=12u64 {
+        let t = i.to_f64() / 12.0
+        let u = 1.0 - t
+        let a = u * u * u
+        let b = 3.0 * u * u * t
+        let c = 3.0 * u * t * t
+        let d = t * t * t
+        p.to(a * x0 + b * x1 + c * x2 + d * x, a * y0 + b * y1 + c * y2 + d * y)
+    }
+}
+
+/// An SVG elliptical arc with no axis rotation, which is all our icons use.
+fn Pen.arc(mut p: Pen, rx0: f64, ry0: f64, large: bool, sweep: bool, x: f64, y: f64) {
+    let dx = (p.x - x) / 2.0
+    let dy = (p.y - y) / 2.0
+    if dx == 0.0 && dy == 0.0 { return }
+    let lambda = (dx * dx) / (rx0 * rx0) + (dy * dy) / (ry0 * ry0)
+    let grow = if lambda > 1.0 { std.f64.sqrt(lambda) } else { 1.0 }
+    let rx = rx0 * grow
+    let ry = ry0 * grow
+    let den = rx * rx * dy * dy + ry * ry * dx * dx
+    let under = std.num.max((rx * rx * ry * ry - den) / den, 0.0)
+    let k = std.f64.sqrt(under) * (if large == sweep { -1.0 } else { 1.0 })
+    let cxp = k * rx * dy / ry
+    let cyp = -k * ry * dx / rx
+    let cx = cxp + (p.x + x) / 2.0
+    let cy = cyp + (p.y + y) / 2.0
+    let a0 = std.f64.atan2((p.y - cy) / ry, (p.x - cx) / rx)
+    let a1 = std.f64.atan2((y - cy) / ry, (x - cx) / rx)
+    let turn: f64 = 6.283_185_307_179_586
+    let span = a1 - a0
+    if sweep && span < 0.0 { span += turn }
+    if !sweep && span > 0.0 { span -= turn }
+    let n: u64 = std.num.max(std.f64.ceil(span.abs() / 0.2).to_u64(), 1)
+    for i in 1..=n {
+        let a = a0 + span * i.to_f64() / n.to_f64()
+        if i == n { p.to(x, y) } else { p.to(cx + rx * std.f64.cos(a), cy + ry * std.f64.sin(a)) }
+    }
+}
+
+/// The numbers of a path command, which SVG lets run together (`1-2`, `.5.5`).
+fn numbers(b: [u8], mut at: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    while at < b.len() {
+        let c = b[at]
+        if c == ' ' || c == ',' { at += 1; continue }
+        if !(c == '-' || c == '.' || (c >= '0' && c <= '9')) { break }
+        let start = at
+        at += 1
+        let dot = c == '.'
+        while at < b.len() && ((b[at] >= '0' && b[at] <= '9') || (b[at] == '.' && !dot)) {
+            if b[at] == '.' { dot = true }
+            at += 1
+        }
+        out.push(decimal(b[start..at]))
+    }
+    out
+}
+
+fn decimal(b: [u8]) -> f64 {
+    let sign: f64 = if b[0] == '-' { -1.0 } else { 1.0 }
+    let whole: f64 = 0.0
+    let part: f64 = 0.0
+    let unit: f64 = 0.0
+    for c in b {
+        if c == '-' { continue }
+        if c == '.' { unit = 0.1; continue }
+        let d = (c - '0').to_f64()
+        if unit == 0.0 {
+            whole = whole * 10.0 + d
+        } else {
+            part += d * unit
+            unit /= 10.0
+        }
+    }
+    sign * (whole + part)
+}
+
+fn flatten(path: str) -> Vec<Seg> {
+    let p = Pen { segs: [] }
+    let b: [u8] = path
+    let at: u64 = 0
+    while at < b.len() {
+        let c = b[at]
+        at += 1
+        if c == ' ' || c == '*' { continue }
+        let n = numbers(b, mut at)
+        let i: u64 = 0
+        match c {
+            'M' => if n.len() >= 2 {
+                p.x = n[0]
+                p.y = n[1]
+                p.sx = n[0]
+                p.sy = n[1]
+            }
+            'l' => while i + 1 < n.len() {
+                p.to(p.x + n[i], p.y + n[i + 1])
+                i += 2
+            }
+            'h' => while i < n.len() {
+                p.to(p.x + n[i], p.y)
+                i += 1
+            }
+            'v' => while i < n.len() {
+                p.to(p.x, p.y + n[i])
+                i += 1
+            }
+            'c' => while i + 5 < n.len() {
+                let (x, y) = (p.x, p.y)
+                p.curve(x + n[i], y + n[i + 1], x + n[i + 2], y + n[i + 3], x + n[i + 4], y + n[i + 5])
+                i += 6
+            }
+            'a' => while i + 6 < n.len() {
+                let (x, y) = (p.x, p.y)
+                p.arc(n[i], n[i + 1], n[i + 3] != 0.0, n[i + 4] != 0.0, x + n[i + 5], y + n[i + 6])
+                i += 7
+            }
+            'z' => {
+                let (x, y) = (p.sx, p.sy)
+                p.to(x, y)
+            }
+            _ => {}
+        }
+    }
+    p.segs
+}
+
+fn distance(s: Seg, x: f64, y: f64) -> f64 {
+    let dx = s.bx - s.ax
+    let dy = s.by - s.ay
+    let len = dx * dx + dy * dy
+    let t = if len == 0.0 { 0.0 } else { std.num.clamp(((x - s.ax) * dx + (y - s.ay) * dy) / len, 0.0, 1.0) }
+    let ex = x - (s.ax + t * dx)
+    let ey = y - (s.ay + t * dy)
+    std.f64.sqrt(ex * ex + ey * ey)
+}
+
+/// Coverage of an icon drawn `px` pixels wide, row by row.
+pub fn draw(path: str, px: u32, stroke: f64 = 1.6) -> Vec<u8> {
+    let segs = flatten(path)
+    let filled = path.starts_with("*")
+    let k = px.to_f64() / 24.0
+    let half = if filled { 0.0 } else { std.num.max(stroke * k, 1.1) / 2.0 }
+    let out: Vec<u8> = Vec.with_capacity<u8>((px * px).to_u64())
+    for row in 0..px {
+        for col in 0..px {
+            let x = (col.to_f64() + 0.5) / k
+            let y = (row.to_f64() + 0.5) / k
+            let near: f64 = 1000.0
+            let inside = false
+            for s in segs {
+                near = std.num.min(near, distance(s, x, y))
+                if filled && (s.ay > y) != (s.by > y) {
+                    if x < s.ax + (y - s.ay) / (s.by - s.ay) * (s.bx - s.ax) { inside = !inside }
+                }
+            }
+            let d = near * k
+            let cover = if inside { 0.5 + d } else { 0.5 + half - d }
+            out.push(to_byte(cover))
+        }
+    }
+    out
+}
+
+test "paths with glued numbers, arcs and curves flatten to where they end" {
+    let segs = flatten("M8.5 5l-4 4 4 4 M4.5 9h9.5a5 5 0 0 1 0 10h-4")
+    let last = segs[segs.len() - 1]
+    assert (last.bx - 10.0).abs() < 0.001 && (last.by - 19.0).abs() < 0.001
+    // The arc bulges to the right by its radius.
+    let far: f64 = 0.0
+    for s in segs { far = std.num.max(far, s.bx) }
+    assert (far - 19.0).abs() < 0.05
+}
+
+test "an icon is inked on its lines and clear between them" {
+    let a = draw(Glyph.Plus.path(), 24)
+    assert a[12 * 24 + 12] > 200 && a[0] == 0
+    assert a[12 * 24 + 7] > 200 && a[5 * 24 + 5] == 0
+    let m = draw(Glyph.Mark.path(), 48)
+    assert m[24 * 48 + 24] == 255 && m[24 * 48 + 2] == 0
+}

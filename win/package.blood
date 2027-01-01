@@ -1,0 +1,16 @@
+/// Windows for the rest of loomwm: Win32, COM, the compositor and Direct2D, all called from Blood.
+/// There is no C in this package: COM methods go through their vtable slots (`abi.blood`).
+Package {
+    name: "win"
+    version: "0.2.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link {
+            libs: [
+                "user32", "gdi32", "ole32", "oleaut32", "shell32", "advapi32", "dwmapi", "shlwapi", "shcore"
+                "runtimeobject", "coremessaging", "d3d11", "d2d1", "dwrite", "dcomp", "winmm", "powrprof", "imm32", "version"
+            ]
+        }
+    }
+}

@@ -1,0 +1,59 @@
+/// Per-application rules, and the launchers loomwm never touches.
+namespace loom
+
+/// `app` is the executable name. Every criterion given must appear in the window's own, ignoring case.
+@derive(Eq, Show)
+pub struct Rule {
+    pub app: Option<str> = .None
+    pub title: Option<str> = .None
+    pub class: Option<str> = .None
+    pub floating: Option<bool> = .None
+    pub ignore: Option<bool> = .None
+    pub space: Option<u32> = .None
+    pub share: Option<f64> = .None
+}
+
+/// What the rules say about one window.
+@derive(Copy, Eq, Show)
+pub struct Verdict {
+    pub floating: bool
+    pub ignore: bool
+    pub space: Option<u32>
+    pub share: Option<f64>
+}
+
+const LAUNCHERS: [str; 13] = [
+    "raycast.exe", "powertoys.powerlauncher.exe", "microsoft.cmdpal.ui.exe", "flow.launcher.exe"
+    "everythingtoolbar.exe", "everythingtoolbar.launcher.exe", "listary.exe", "ueli.exe", "wox.exe"
+    "powertoys.run.exe", "powertoys.cmdpal.exe", "keypirinha.exe", "searchhost.exe"
+]
+
+fn matches(want: Option<str>, have: str) -> bool {
+    let .Some(w) = want else { return true }
+    std.text.ascii_lower_str(have).contains(std.text.ascii_lower_str(w))
+}
+
+/// The class of every dialog of Windows.
+const DIALOG: str = "#32770"
+
+/// For each field the first matching rule that sets it wins. Unless one says otherwise, launchers are
+/// ignored and dialogs float.
+pub fn judge(rules: [Rule], app: str, title: str, class: str) -> Verdict {
+    let floating: Option<bool> = .None
+    let ignore: Option<bool> = .None
+    let space: Option<u32> = .None
+    let share: Option<f64> = .None
+    for r in rules {
+        if !matches(r.app, app) || !matches(r.title, title) || !matches(r.class, class) { continue }
+        if floating.is_none() { floating = r.floating }
+        if ignore.is_none() { ignore = r.ignore }
+        if space.is_none() { space = r.space }
+        if share.is_none() { share = r.share }
+    }
+    let exe = std.text.ascii_lower_str(app)
+    let launcher = false
+    for name in LAUNCHERS {
+        if exe == name { launcher = true }
+    }
+    Verdict { floating: floating ?? (class == DIALOG), ignore: ignore ?? launcher, space, share }
+}

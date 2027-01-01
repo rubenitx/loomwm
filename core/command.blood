@@ -1,0 +1,120 @@
+/// Everything loomwm can be told to do, by a shortcut, the search, the command line or the mouse.
+namespace loom
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    /// Focus the window that way; past the edge, the next monitor or workspace.
+    Focus(Way)
+    /// Take the focused window that way, same rule at the edges.
+    Carry(Way)
+    FocusFirst
+    FocusLast
+    /// Show workspace `n`.
+    Space(u32)
+    /// Send the focused window to workspace `n` and go with it.
+    SendTo(u32)
+    SpaceNext
+    SpacePrevious
+    /// Back to the workspace you came from.
+    SpaceBack
+    MonitorNext
+    CarryMonitorNext
+    /// Share the column with the neighbour on that side.
+    Stack
+    Unstack
+    WidthNext
+    WidthPrevious
+    Wider
+    Narrower
+    Taller
+    Shorter
+    /// One window as wide as the monitor.
+    Wide
+    /// Over everything, islands included.
+    Fullscreen
+    Center
+    EvenOut
+    /// Strip or mosaic for this workspace.
+    Mosaic
+    Float
+    /// Put the window away in the pocket, or bring out the one inside.
+    Pocket
+    Close
+    Overview
+    Search
+    Settings
+    Welcome
+    Pause
+    Reload
+    Quit
+}
+
+/// The name used in the settings file, the command line and the shortcuts page.
+const NAMES: [(str, Command); 38] = [
+    ("focus-left", .Focus(.Left)), ("focus-right", .Focus(.Right)), ("focus-up", .Focus(.Up)), ("focus-down", .Focus(.Down))
+    ("move-left", .Carry(.Left)), ("move-right", .Carry(.Right)), ("move-up", .Carry(.Up)), ("move-down", .Carry(.Down))
+    ("focus-first", .FocusFirst), ("focus-last", .FocusLast)
+    ("workspace-next", .SpaceNext), ("workspace-previous", .SpacePrevious), ("workspace-back", .SpaceBack)
+    ("monitor-next", .MonitorNext), ("move-to-monitor-next", .CarryMonitorNext)
+    ("stack", .Stack), ("unstack", .Unstack)
+    ("width-next", .WidthNext), ("width-previous", .WidthPrevious), ("wider", .Wider), ("narrower", .Narrower)
+    ("taller", .Taller), ("shorter", .Shorter), ("wide", .Wide), ("fullscreen", .Fullscreen)
+    ("center", .Center), ("even-out", .EvenOut), ("mosaic", .Mosaic), ("float", .Float), ("pocket", .Pocket)
+    ("close", .Close), ("overview", .Overview), ("search", .Search), ("settings", .Settings)
+    ("welcome", .Welcome), ("pause", .Pause), ("reload", .Reload), ("quit", .Quit)
+]
+
+pub const LAST_SPACE: u32 = 9
+
+pub fn Command.parse(text: str) -> Option<Command> {
+    let t = text.trim()
+    for (name, command) in NAMES {
+        if t == name { return .Some(command) }
+    }
+    if t.starts_with("workspace-") {
+        if number(t[10..]) is .Some(n) { return .Some(.Space(n)) }
+    }
+    if t.starts_with("move-to-workspace-") {
+        if number(t[18..]) is .Some(n) { return .Some(.SendTo(n)) }
+    }
+    .None
+}
+
+fn number(text: str) -> Option<u32> {
+    let n = std.num.parse_u64(text) ?? 0
+    if n >= 1 && n <= LAST_SPACE.to_u64() { .Some(n.to_u32()) } else { .None }
+}
+
+pub fn Command.name(c: Command) -> str {
+    for (name, command) in NAMES {
+        if command == c { return name.clone() }
+    }
+    match c {
+        .Space(n) => "workspace-$n"
+        .SendTo(n) => "move-to-workspace-$n"
+        _ => ""
+    }
+}
+
+/// Every command, in the order the settings show them.
+pub fn Command.every() -> Vec<Command> {
+    let out: Vec<Command> = []
+    for (_, command) in NAMES { out.push(command) }
+    for n in 1..=LAST_SPACE { out.push(.Space(n)) }
+    for n in 1..=LAST_SPACE { out.push(.SendTo(n)) }
+    out
+}
+
+test "every command survives its name" {
+    let all = Command.every()
+    assert all.len() == 56
+    for c in all { assert Command.parse(c.name()) == .Some(c) }
+}
+
+test "unknown names and workspaces out of range are refused" {
+    assert Command.parse("fly").is_none()
+    assert Command.parse("workspace-0").is_none()
+    assert Command.parse("workspace-10").is_none()
+    assert Command.parse("workspace-").is_none()
+    assert Command.parse(" move-to-workspace-9 ") == .Some(.SendTo(9))
+}

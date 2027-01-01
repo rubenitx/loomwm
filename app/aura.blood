@@ -1,0 +1,78 @@
+/// How you know which window has the keyboard: its edge takes the light of its program and, for
+/// those who want more, light spills around it.
+namespace app
+
+pub struct Aura {
+    priv hwnd: u64
+    priv ui: win.Layer
+    priv root: win.Layer
+    priv target: u64
+    /// The window marked now.
+    priv on: u64 = 0
+    priv light: u32 = 0
+    /// Where the glow is, and whether it can be seen.
+    priv at: loom.Rect = loom.Rect {}
+    priv lit: bool = false
+}
+
+/// How far the glow reaches, in logical pixels.
+const SPREAD: f32 = 16.0
+/// `DWMWA_BORDER_COLOR`, and the value that gives a window its usual edge back.
+const EDGE_COLOR: u32 = 34
+const USUAL: u32 = 0xFFFF_FFFF
+
+pub fn Aura.open(k: Kit) -> Aura needs { win.Os, std.Unsafe } {
+    let hwnd = win.create(.Glow, "loomwm light", 0, 0, 1, 1)
+    let root = k.c.layer()
+    let ui = k.c.layer()
+    root.add_top(ui)
+    Aura { hwnd, ui, root, target: k.attach(hwnd, root) }
+}
+
+/// Marks `id`, which is seen at `at`, and nothing else. `id` 0 marks nothing.
+pub fn Aura.mark(mut a: Aura, mut k: Kit, id: u64, light: u32, at: loom.Rect, scale: f32, how: loom.FocusMark) needs { win.Os, std.Unsafe } {
+    let goal: u64 = if how is .Off { 0 } else { id }
+    if goal != a.on || light != a.light {
+        if a.on != 0 && a.on != goal { edge(a.on, USUAL) }
+        // COLORREF: blue above, red below.
+        if goal != 0 { edge(goal, ((light & 0xFF) << 16) | (light & 0xFF00) | ((light >> 16) & 0xFF)) }
+    }
+    let spills = how is .Aura && goal != 0
+    if spills && (goal != a.on || at != a.at || light != a.light || !a.lit) {
+        let reach = (SPREAD * scale).to_f64() * 2.6
+        let out = std.f64.ceil(reach).to_i32() + 1
+        let art = k.glow(8.0 * scale.to_f64(), 400.0, (SPREAD * scale).to_f64())
+        let (w, h) = ((at.w + out * 2).to_f32(), (at.h + out * 2).to_f32())
+        a.ui.resize(w, h)
+        wash(k, a.ui, light, art.nine)
+        a.ui.fade_to(0.0)
+        // Just under its window, so only what spills is seen.
+        let _ = win.User.set_window_pos(a.hwnd, goal.to_i64(), at.x - out, at.y - out, at.w + out * 2, at.h + out * 2, win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER)
+        win.show(a.hwnd)
+        win.play(a.ui.object, k.c.names.opacity, k.c.scalar([win.Cue { at: 1.0, x: 0.9, y: 0.0 }], 0.28))
+        k.flush()
+    } else if !spills && a.lit {
+        win.hide(a.hwnd)
+    }
+    a.lit = spills
+    a.at = at
+    a.on = goal
+    a.light = light
+}
+
+/// Takes the glow away while its window is on the move.
+pub fn Aura.dim(mut a: Aura) needs { win.Os } {
+    if !a.lit { return }
+    a.lit = false
+    win.hide(a.hwnd)
+}
+
+pub fn Aura.close(mut a: Aura) needs { win.Os, std.Unsafe } {
+    if a.on != 0 { edge(a.on, USUAL) }
+    win.release(a.target)
+    a.ui.free()
+    a.root.free()
+    let _ = win.User.destroy_window(a.hwnd)
+}
+
+fn edge(hwnd: u64, color: u32) needs { win.Dwm } { let _ = win.Dwm.set_attribute(hwnd, EDGE_COLOR, win.Word { value: color }, 4) }

@@ -1,0 +1,217 @@
+/// Giving every node its place: sizes come up from the content, places go down from the window.
+namespace glass
+
+/// How wide and tall a text is when set in `face`, in lines no wider than `max_w`. `scale` is the
+/// monitor's, because letters are fitted to its pixels.
+pub service Ruler {
+    fn text(text: str, face: Face, max_w: f32, scale: f32) -> (f32, f32);
+}
+
+/// A ruler for tests: every letter is half its size wide.
+pub layer Ruler.Plain: Ruler {
+    fn text(text: str, face: Face, max_w: f32, _scale: f32) -> (f32, f32) {
+        let w = text.len().to_f32() * face.size * 0.5
+        let line = face.size * 1.25
+        if face.wrap && w > max_w { (max_w, line * std.f32.ceil(w / max_w)) } else { (std.num.min(w, max_w), line) }
+    }
+}
+
+/// Lays out the whole view in a window of `w` x `h` and returns it.
+pub fn View.laid<M>(move v: View<M>, w: f32, h: f32, scale: f32 = 1.0) -> View<M> needs { Ruler } {
+    if v.nodes.is_empty() { return move v }
+    let kids = children(v)
+    measure(mut v, kids, 0, w, h, scale)
+    let f = v.nodes[0].frame
+    v.nodes[0].area = Area {
+        x: 0.0, y: 0.0
+        w: if f.w is .Hug { v.nodes[0].wants.w } else { settled(f.w, w, w) }
+        h: if f.h is .Hug { v.nodes[0].wants.h } else { settled(f.h, h, h) }
+    }
+    arrange(mut v, kids, 0)
+    move v
+}
+
+fn children<M>(v: View<M>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = Vec.with_capacity<Vec<u64>>(v.nodes.len())
+    for _ in 0..v.nodes.len() { out.push([]) }
+    for i in 1..v.nodes.len() { out[v.nodes[i].parent].push(i) }
+    out
+}
+
+fn settled(s: Size, full: f32, hug: f32) -> f32 {
+    match s {
+        .Hug => hug
+        .Fixed(n) => n
+        .Fill(_) => full
+    }
+}
+
+/// What each node asks for, given the most its parent could give.
+fn measure<M>(mut v: View<M>, kids: Vec<Vec<u64>>, i: u64, max_w: f32, max_h: f32, scale: f32) needs { Ruler } {
+    let f = v.nodes[i].frame
+    let room_w = match f.w {
+        .Fixed(n) => n
+        _ => std.num.min(max_w, f.max_w)
+    }
+    let pad_w = f.pad.left + f.pad.right
+    let pad_h = f.pad.top + f.pad.bottom
+    let inner_w = std.num.max(room_w - pad_w, 0.0)
+    let along: f32 = 0.0
+    let across: f32 = 0.0
+    let count: f32 = 0.0
+    if v.nodes[i].kind is .Text { text, face, .. } {
+        let (w, h) = Ruler.text(text, face, inner_w, scale)
+        along = w
+        across = h
+    } else {
+        // In a row, the children that fill share what the others leave, so those go last.
+        let row = v.nodes[i].flow is .Row
+        let shares: f32 = 0.0
+        for k in kids[i] {
+            if v.nodes[k].frame.at.is_some() { continue }
+            count += 1.0
+            if v.nodes[k].frame.w is .Fill(s) { shares += s }
+        }
+        let gaps = std.num.max(count - 1.0, 0.0) * f.gap
+        let left = std.num.max(inner_w - gaps, 0.0)
+        for pass in 0..2u64 {
+            for k in kids[i] {
+                let out = v.nodes[k].frame.at.is_some()
+                let share: f32 = if v.nodes[k].frame.w is .Fill(s) { s } else { 0.0 }
+                if (row && !out && share > 0.0) != (pass == 1) { continue }
+                let most = if !row || out { inner_w } else if pass == 1 { left * share / shares } else { left }
+                measure(mut v, kids, k, most, max_h, scale)
+                let n = v.nodes[k].wants
+                if out { continue }
+                match v.nodes[i].flow {
+                    .Row => {
+                        along += n.w
+                        across = std.num.max(across, n.h)
+                        if pass == 0 { left = std.num.max(left - n.w, 0.0) }
+                    }
+                    .Column => {
+                        along = std.num.max(along, n.w)
+                        across += n.h
+                    }
+                    .Stack => {
+                        along = std.num.max(along, n.w)
+                        across = std.num.max(across, n.h)
+                    }
+                }
+            }
+        }
+        if v.nodes[i].flow is .Row { along += gaps }
+        if v.nodes[i].flow is .Column { across += gaps }
+    }
+    let w = match f.w {
+        .Fixed(n) => n
+        _ => std.num.clamp(along + pad_w, std.num.min(f.min_w, f.max_w), f.max_w)
+    }
+    let h = match f.h {
+        .Fixed(n) => n
+        _ => std.num.min(across + pad_h, f.max_h)
+    }
+    v.nodes[i].wants = Area { w, h, ..Area {} }
+}
+
+/// Hands each child its place inside a parent whose size is final.
+fn arrange<M>(mut v: View<M>, kids: Vec<Vec<u64>>, i: u64) {
+    let f = v.nodes[i].frame
+    let a = v.nodes[i].area
+    let iw = std.num.max(a.w - f.pad.left - f.pad.right, 0.0)
+    let ih = std.num.max(a.h - f.pad.top - f.pad.bottom, 0.0)
+    let flow = v.nodes[i].flow
+    let used: f32 = 0.0
+    let shares: f32 = 0.0
+    let count: f32 = 0.0
+    for k in kids[i] {
+        let n = v.nodes[k]
+        if n.frame.at.is_some() { continue }
+        count += 1.0
+        let size = if flow is .Row { n.frame.w } else { n.frame.h }
+        match size {
+            .Fill(s) => shares += s
+            _ => used += if flow is .Row { n.wants.w } else { n.wants.h }
+        }
+    }
+    let gaps = std.num.max(count - 1.0, 0.0) * f.gap
+    let room = if flow is .Row { iw } else { ih }
+    let spare = if f.scroll { 0.0 } else { std.num.max(room - used - gaps, 0.0) }
+    let free = if shares > 0.0 { 0.0 } else { spare }
+    let between = if f.justify is .Between && count > 1.0 { free / (count - 1.0) } else { 0.0 }
+    let cursor: f32 = match f.justify {
+        .Center => free / 2.0
+        .End => free
+        _ => 0.0
+    }
+    if f.scroll { cursor -= f.offset }
+    for k in kids[i] {
+        let n = v.nodes[k].frame
+        let want = v.nodes[k].wants
+        if n.at is .Some((x, y)) {
+            v.nodes[k].area = Area { x, y, w: settled(n.w, iw, want.w), h: settled(n.h, ih, want.h) }
+            arrange(mut v, kids, k)
+            continue
+        }
+        let w: f32 = match n.w {
+            .Fill(s) => if flow is .Row { spare * s / shares } else { std.num.min(iw, n.max_w) }
+            _ => if f.align is .Stretch && flow is .Column && n.w is .Hug { std.num.min(iw, n.max_w) } else { want.w }
+        }
+        let h: f32 = match n.h {
+            .Fill(s) => if flow is .Column && !f.scroll { spare * s / shares } else { ih }
+            _ => if f.align is .Stretch && flow is .Row && n.h is .Hug { ih } else { want.h }
+        }
+        let (x, y): (f32, f32) = match flow {
+            .Row => (cursor, aligned(f.align, ih, h))
+            .Column => (aligned(f.align, iw, w), cursor)
+            .Stack => (
+                match f.justify {
+                    .Center => (iw - w) / 2.0
+                    .End => iw - w
+                    _ => 0.0
+                },
+                aligned(f.align, ih, h),
+            )
+        }
+        v.nodes[k].area = Area { x: f.pad.left + x, y: f.pad.top + y, w, h }
+        cursor += f.gap + between + (match flow { .Row => w, .Column => h, .Stack => 0.0 })
+        arrange(mut v, kids, k)
+    }
+}
+
+fn aligned(a: Align, room: f32, size: f32) -> f32 {
+    match a {
+        .Center => (room - size) / 2.0
+        .End => room - size
+        _ => 0.0
+    }
+}
+
+/// A node's place in the window rather than in its parent.
+pub fn View.place_of<M>(v: View<M>, i: u64) -> Area {
+    let a = v.nodes[i].area
+    let at = i
+    while v.nodes[at].parent != at {
+        at = v.nodes[at].parent
+        a.x += v.nodes[at].area.x
+        a.y += v.nodes[at].area.y
+    }
+    a
+}
+
+pub fn View.find<M>(v: View<M>, key: u64) -> Option<u64> {
+    for i in 0..v.nodes.len() {
+        if v.nodes[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+/// The topmost clickable node under a point of the window.
+pub fn View.under<M>(v: View<M>, x: f32, y: f32) -> Option<u64> {
+    let n = v.nodes.len()
+    for back in 0..n {
+        let i = n - 1 - back
+        if (v.nodes[i].press.is_some() || v.nodes[i].hot.is_some()) && v.place_of(i).contains(x, y) { return .Some(i) }
+    }
+    .None
+}

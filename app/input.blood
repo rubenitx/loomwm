@@ -1,0 +1,149 @@
+/// Keyboard and mouse beyond the shortcuts: what the input thread is told to do, what we do with
+/// what it says, and dragging windows with `mod` held.
+namespace app
+
+/// The input thread, and the window being dragged.
+pub struct Hands {
+    priv ears: Option<win.Listener> = .None
+    priv drag: Option<Drag> = .None
+}
+
+@derive(Copy)
+struct Drag {
+    id: u64
+    /// Where the button went down, and where the window was then.
+    from: (i32, i32)
+    start: loom.Rect
+    resize: bool
+    /// When to look at the pointer again.
+    next: u64 = 0
+}
+
+const LEAST_WIDE: i32 = 200
+const LEAST_TALL: i32 = 120
+/// Nanoseconds between two looks at the pointer while dragging.
+const FRAME: u64 = 16_000_000
+
+/// Where a dragged window is with the pointer at `to`, having been taken at `from`: moved along,
+/// or stretched from the corner nearest to where it was taken, the opposite one staying put.
+pub fn dragged(start: loom.Rect, from: (i32, i32), to: (i32, i32), resize: bool) -> loom.Rect {
+    let dx = to.0 - from.0
+    let dy = to.1 - from.1
+    if !resize { return loom.Rect { x: start.x + dx, y: start.y + dy, ..start } }
+    let left = from.0 < start.center_x()
+    let top = from.1 < start.center_y()
+    let w = std.num.max(start.w + (if left { -dx } else { dx }), LEAST_WIDE)
+    let h = std.num.max(start.h + (if top { -dy } else { dy }), LEAST_TALL)
+    loom.Rect { x: if left { start.right() - w } else { start.x }, y: if top { start.bottom() - h } else { start.y }, w, h }
+}
+
+/// What the input thread has to do for these settings; nothing when it is not needed at all.
+fn wants(s: loom.Settings, control: u64) -> Option<win.Wants> {
+    let taps: u8 = 0
+    for t in s.input.double_tap { taps = taps | t.mods }
+    if s.mod_key == 0 && taps == 0 && !s.input.natural_scroll && s.input.remap.is_empty() { return .None }
+    let w = win.Wants { control, mods: s.mod_key, taps, natural_scroll: s.input.natural_scroll }
+    for r in s.input.remap { w.remap.push((r.from, r.to)) }
+    .Some(move w)
+}
+
+/// When the dragged window wants to be looked at again.
+pub fn Hands.due(h: Hands) -> Option<u64> { if h.drag is .Some(d) { .Some(d.next) } else { .None } }
+
+/// The window in the air, if one is being moved.
+pub fn Hands.carrying(h: Hands) -> Option<u64> { if h.drag is .Some(d) { if d.resize { .None } else { .Some(d.id) } } else { .None } }
+
+/// Which windows a `mod` click can take hold of.
+pub fn Hands.watch(h: Hands, s: loom.Scene) needs { std.Unsafe } {
+    let ids: Vec<u64> = []
+    for seat in s.seats { if seat.shown { ids.push(seat.id) } }
+    if h.ears is .Some(l) { l.watch(ids) }
+}
+
+/// Lets go of everything: no hooks, no thread, no key held down by us.
+pub fn Hands.stop(mut h: Hands) needs { win.Os, std.Unsafe } {
+    h.drag = .None
+    let taken = std.mem.replace(mut h.ears, .None)
+    if move taken is .Some(l) { l.stop() }
+}
+
+/// Starts over with the settings as they are now: call it whenever they, or pause, change.
+fn Running.listen_input(mut r: Running) needs { win.Os, std.Unsafe, std.sys.Stdio } {
+    if r.hands.drag is .Some(d) { r.desk.put_back(d.id) }
+    r.hands.stop()
+    if r.paused { return }
+    let .Some(w) = wants(r.desk.settings, r.control) else { return }
+    if win.start_input(w) is .Some(l) {
+        r.hands.ears = .Some(move l)
+        r.hands.watch(r.desk.scene)
+    } else {
+        std.sys.Stdio.eprintln("loomwm: no room for the input block; key remaps, double taps, the wheel and mod-dragging are off")
+    }
+}
+
+fn Running.input_note(mut r: Running, what: win.Heard, x: i32, y: i32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.paused { return }
+    match what {
+        .DoubleTap(mods) => {
+            let command: Option<loom.Command> = .None
+            for t in r.desk.settings.input.double_tap { if t.mods == mods { command = .Some(t.command) } }
+            if command is .Some(c) { r.obey(c, now) }
+        }
+        .Grab { window, resize } => {
+            if r.desk.far { return }
+            if r.desk.grab(window) is .Some(start) { r.hands.drag = .Some(Drag { id: window, from: (x, y), start, resize }) }
+        }
+        .Drop | .Cancel => {
+            r.hint.close(r.kit)
+            let .Some(d) = r.hands.drag else { return }
+            r.hands.drag = .None
+            if what == .Cancel {
+                r.desk.put_back(d.id)
+            } else {
+                r.desk.drop_held(d.id, dragged(d.start, d.from, (x, y), d.resize), d.resize, x, y)
+            }
+            r.follow(now)
+        }
+        .Step { forward, shift } => {
+            let c: loom.Command = if shift {
+                if forward { .SpaceNext } else { .SpacePrevious }
+            } else {
+                .Focus(if forward { .Right } else { .Left })
+            }
+            r.obey(c, now)
+        }
+        .WinUp => r.soon(now + SECOND * 25 / 100, .LookOver)
+        .Rehooked => note(r, "Windows had dropped an input hook; installed again")
+        .Nothing => {}
+    }
+}
+
+/// At most one move of the real window per frame.
+fn Running.drag_beat(mut r: Running, now: u64) needs { win.Os } {
+    let .Some(d) = r.hands.drag else { return }
+    if now < d.next { return }
+    let p = win.Point {}
+    let _ = win.User.cursor_pos(mut p)
+    r.desk.drag_to(d.id, dragged(d.start, d.from, (p.x, p.y), d.resize))
+    r.hands.drag = .Some(Drag { next: now + FRAME, ..d })
+}
+
+// ---------------------------------------------------------------- tests
+
+const WINDOW: loom.Rect = loom.Rect { x: 100, y: 100, w: 800, h: 600 }
+
+test "moving keeps the size and follows the pointer" {
+    assert app.dragged(WINDOW, (300, 200), (350, 180), false) == loom.Rect.of(150, 80, 800, 600)
+}
+
+test "resizing pulls the nearest corner and leaves the opposite one where it is" {
+    assert app.dragged(WINDOW, (850, 650), (900, 670), true) == loom.Rect.of(100, 100, 850, 620)
+    assert app.dragged(WINDOW, (150, 150), (170, 180), true) == loom.Rect.of(120, 130, 780, 570)
+    assert app.dragged(WINDOW, (850, 150), (870, 130), true) == loom.Rect.of(100, 80, 820, 620)
+    assert app.dragged(WINDOW, (150, 650), (130, 660), true) == loom.Rect.of(80, 100, 820, 610)
+}
+
+test "resizing stops at the smallest size" {
+    assert app.dragged(WINDOW, (850, 650), (0, 0), true) == loom.Rect.of(100, 100, 200, 120)
+    assert app.dragged(WINDOW, (150, 150), (2000, 2000), true) == loom.Rect.of(700, 580, 200, 120)
+}

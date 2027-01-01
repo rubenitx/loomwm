@@ -1,0 +1,568 @@
+/// The settings at work: opening them, what each click and key does, and taking changes into use.
+namespace app
+
+/// Something to do in a moment.
+@derive(Copy, Eq, Show)
+enum Later {
+    /// Writes the settings file and lives by it.
+    Commit
+    /// Somebody has touched the file.
+    Reread
+    /// What the island was saying has been there long enough.
+    Hush
+    /// The volume has been on the island long enough.
+    Quiet
+    /// A key drawn in the welcome comes up again.
+    Unstrike
+    /// The welcome, once the icons it is going to show have been read.
+    Greet
+    /// Looks whether every window is where it was put.
+    LookOver
+    /// The title of the window in hand has changed again a moment ago.
+    Retitle
+    /// An island has folded: over a program in full screen the islands go away again.
+    Cover
+    /// Writes the desk down, once it has been still for a while.
+    Remember
+    /// The panel under the clock looks again at what it shows.
+    Pulse
+    /// The model shows what a shortcut does.
+    Try(loom.Command)
+}
+
+fn same_kind(a: Later, b: Later) -> bool {
+    match (a, b) {
+        (.Try(_), .Try(_)) => true
+        _ => a == b
+    }
+}
+
+/// Plans something, in place of the same thing planned before.
+fn Running.soon(mut r: Running, due: u64, what: Later) {
+    r.forget(what)
+    r.later.push((due, what))
+}
+
+fn Running.forget(mut r: Running, what: Later) { r.later.retain { x => !same_kind(x.1, what) } }
+
+fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let waiting = std.mem.replace(mut r.later, [])
+    let due: Vec<Later> = []
+    for (at, what) in waiting {
+        if at > now { r.later.push((at, what)) } else { due.push(what) }
+    }
+    for what in due {
+        match what {
+            .Commit => {
+                if !r.store.write() { r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now) }
+                let (s, _) = loom.Settings.load(r.store.text)
+                r.adopt(move s, now)
+            }
+            .Reread => r.read_settings(now)
+            .Hush => {
+                r.saying = ""
+                r.draw_islands(now)
+            }
+            .Quiet => {
+                r.loud = .None
+                r.draw_islands(now)
+            }
+            .Cover => r.cover_strands()
+            .Pulse => r.look_around(now)
+            .Retitle => r.title_changed(now)
+            .Greet => if r.desk.unread.is_empty() { r.obey(.Welcome, now) } else { r.soon(now + SECOND / 5, .Greet) }
+            .LookOver => {
+                if r.desk.stop_watching(now) is .Some(until) { r.soon(until, .LookOver) }
+                if !r.dragging && !r.desk.far && r.desk.look_over(now) { r.refresh(now) }
+            }
+            .Remember => r.keep_desk()
+            .Unstrike => {
+                let held = mods_held()
+                if r.tour() is .Some(t) { r.with_panel() { p => p.tour = .Some(Tour { struck: 0, held, ..t }) } }
+                r.draw_islands(now)
+            }
+            .Try(c) => {
+                r.with_panel() { p => p.model.run(c) }
+                r.draw_islands(now)
+            }
+        }
+    }
+}
+
+/// Changes the open settings, if they are open.
+fn Running.with_panel(mut r: Running, change: (mut Panel) -> ()) {
+    let taken = std.mem.replace(mut r.panel, .None)
+    if move taken is .Some(p) {
+        change(mut p)
+        r.panel = .Some(move p)
+    }
+}
+
+/// Says something on the islands for a while.
+fn Running.tell(mut r: Running, text: str, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.saying = text.clone()
+    r.soon(now + 4 * SECOND, .Hush)
+    r.draw_islands(now)
+}
+
+/// Reads the file again and says what is wrong with it, if anything is.
+fn Running.read_settings(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if !r.store.read() {
+        if r.store.shut { r.tell_shut(now) }
+        return
+    }
+    let (s, problems) = loom.Settings.load(r.store.text)
+    if !problems.is_empty() {
+        let p = problems[0]
+        let broken = p.path.is_empty()
+        r.tell(if broken { "settings.toml · ${p.message}" } else { "${p.path} · ${p.message}" }, now)
+        // Half a file, or one being edited: better the settings we had than the usual ones.
+        if broken { return }
+    }
+    r.adopt(move s, now)
+    r.renew_panel(now)
+}
+
+/// The file is there and cannot be read: what we have goes on.
+fn Running.tell_shut(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.tell(r.lang.say("settings.toml no se puede leer: guárdalo como UTF-8", "settings.toml cannot be read: save it as UTF-8"), now)
+}
+
+/// Lives by new settings, wherever they came from.
+fn Running.adopt(mut r: Running, move s: loom.Settings, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let keys = s.shortcuts != r.desk.settings.shortcuts
+    let rules = s.rules != r.desk.settings.rules
+    let was = r.desk.settings.input
+    let input = s.mod_key != r.desk.settings.mod_key || s.input.remap != was.remap || s.input.double_tap != was.double_tap || s.input.natural_scroll != was.natural_scroll
+    r.desk.world.configure(s.layout.clone())
+    r.kit.pace = s.look.motion.to_f32()
+    r.desk.settings = move s
+    if keys { r.bind_keys() }
+    if rules { r.desk.judge_again() }
+    if input { r.listen_input() }
+    r.dress_taskbar(r.desk.settings.taskbar)
+    r.refresh(now)
+}
+
+// ---------------------------------------------------------------- opening and closing
+
+fn Running.start_panel(mut r: Running, page: Page, tour: Option<Tour>, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.fold(now)
+    if r.store.text.trim().is_empty() { r.store.text = first_file(r.lang) }
+    r.kit.read_wall()
+    r.kit.read_logo()
+    r.open_on = r.desk.world.focused_monitor() ?? 0
+    let p = Panel {
+        page, tour, model: Model.new(r.desk.world.monitors, r.desk.settings.layout, r.desk.faces(), 4)
+        settings: r.desk.settings.clone(), lang: r.lang, theme: r.theme()
+        programs: r.desk.lines(), autostart: win.starts_with_windows(), taken: r.taken.clone(), can_clear: win.taskbar_can_clear()
+    }
+    for m in r.desk.world.monitors {
+        if m.id == r.open_on { p.fit((m.bounds.w.to_f64() / m.scale).to_f32(), (m.bounds.h.to_f64() / m.scale).to_f32()) }
+    }
+    r.panel = .Some(move p)
+    r.draw_islands(now)
+    r.take_keyboard()
+}
+
+/// Folds it back into the island; `back` returns the keyboard to the window you were in.
+fn Running.end_panel(mut r: Running, back: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.panel.is_none() { return }
+    r.stop_recording()
+    r.panel = .None
+    r.forget(.Try(.Quit))
+    r.draw_islands(now)
+    r.soon(now + r.kit.span(0.4), .Cover)
+    win.hide(r.typing)
+    if back { r.desk.focus_real(true) }
+}
+
+/// Folds whatever is open, to open something else.
+fn Running.fold(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.desk.far { r.look_from_afar(false, now) }
+    r.end_search(false, now)
+    r.end_panel(false, now)
+    r.end_status(false, now)
+}
+
+/// Our typing window gets the keyboard, and the island it is for is there even over a program in full
+/// screen.
+fn Running.take_keyboard(mut r: Running) needs { win.Os } {
+    r.cover_strands()
+    win.show(r.typing)
+    let _ = win.User.send_input(1, [win.Input { kind: 0 }], 40)
+    let _ = win.User.set_foreground(r.typing)
+}
+
+/// Brings it up to date after something changed somewhere else.
+fn Running.renew_panel(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.panel.is_none() { return }
+    let settings = r.desk.settings.clone()
+    let lines = r.desk.lines()
+    let theme = r.theme()
+    let taken = r.taken.clone()
+    r.with_panel() { p =>
+        p.taken = taken.clone()
+        p.model.world.configure(settings.layout.clone())
+        p.settings = settings.clone()
+        p.programs = lines.clone()
+        p.theme = theme
+    }
+    r.draw_islands(now)
+}
+
+// ---------------------------------------------------------------- what things do
+
+/// A new text for the settings file. The picture changes now; your windows, when you stop for a
+/// moment.
+fn Running.rewrite(mut r: Running, move text: Option<str>, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let .Some(new) = move text else {
+        r.tell(r.lang.say("settings.toml no se puede leer: ábrelo y corrígelo", "settings.toml cannot be read: open it and fix it"), now)
+        return
+    }
+    if new == r.store.text { return }
+    let (s, _) = loom.Settings.load(new)
+    r.store.text = move new
+    let theme = theme_for(s.look, r.light_system)
+    r.with_panel() { p =>
+        p.model.world.configure(s.layout.clone())
+        p.theme = theme
+        p.settings = s.clone()
+    }
+    r.soon(now + SECOND * 14 / 100, .Commit)
+    r.draw_islands(now)
+}
+
+/// A click inside the settings.
+fn Running.act(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    match t {
+        .Show(page) => r.turn_to(page, now)
+        .Close => r.end_panel(true, now)
+        .Put { path, raw } => r.rewrite(loom.write_setting(r.store.text, path, raw), now)
+        .Record(c) => {
+            let again = false
+            if r.panel is .Some(p) { again = p.recording == .Some(c) }
+            r.stop_recording()
+            if again { r.draw_islands(now) } else { r.record(c, now) }
+        }
+        .Try(c) => {
+            // Back to the start first, so the same shortcut always does the same.
+            if r.panel is .Some(p) { if p.recording.is_some() { return } }
+            r.with_panel() { p => p.model.rewind() }
+            r.soon(now + SECOND * 32 / 100, .Try(c))
+            r.draw_islands(now)
+        }
+        .PickKey(vk) => {
+            r.with_panel() { p => p.picking = if p.picking == vk { 0 } else { vk } }
+            r.draw_islands(now)
+        }
+        .Remap { from, to } => r.rewrite(loom.write_remap(r.store.text, from, to), now)
+        .Treat { app, manner } => {
+            r.with_panel() { p =>
+                for i in 0..p.programs.len() {
+                    if p.programs[i].app == app { p.programs[i].manner = manner }
+                }
+            }
+            r.rewrite(loom.write_manner(r.store.text, app, manner), now)
+        }
+        .Autostart(on) => {
+            win.start_with_windows(on)
+            let is = win.starts_with_windows()
+            r.with_panel() { p => p.autostart = is }
+            r.draw_islands(now)
+        }
+        .OpenFile => {
+            if !r.store.shut { let _ = r.store.write() }
+            r.end_panel(false, now)
+            if !win.open_target(r.store.path) { let _ = win.open_with("notepad.exe", r.store.path) }
+        }
+        .Do(c) => r.obey(c, now)
+        .Next(by) => r.step_tour(by, now)
+        .Slid { what: .Gap, to } => r.rewrite(loom.write_setting(r.store.text, "layout.gap", "$to"), now)
+        .Slid { what: .Volume, to } => r.make_loud(to.to_f32() / 100.0, now)
+        .Mute => {
+            let (_, muted) = win.volume_of(r.speakers)
+            win.mute(r.speakers, !muted)
+            r.look_around(now)
+        }
+        .Month(by) => {
+            r.with_status() { s => s.turn += by }
+            r.draw_islands(now)
+        }
+        .Wheel { island, up } => {
+            if island == MIDDLE { r.obey(if up { .Focus(.Left) } else { .Focus(.Right) }, now) }
+            if island == RIGHT { r.nudge_volume(if up { 0.02 } else { -0.02 }, now) }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------- the welcome
+
+fn Running.tour(r: Running) -> Option<Tour> { if r.panel is .Some(p) { p.tour } else { .None } }
+
+fn Running.step_tour(mut r: Running, by: i32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let .Some(t) = r.tour() else { return }
+    if t.step is .Done && by > 0 {
+        r.end_panel(true, now)
+        return
+    }
+    r.with_panel() { p =>
+        p.tour = .Some(Tour { step: t.step.beside(by), held: t.held })
+        p.model.rewind()
+        p.model.searching = false
+    }
+    r.draw_islands(now)
+}
+
+/// A shortcut pressed during the welcome acts on the model. False for those that are not for it.
+fn Running.practise(mut r: Running, c: loom.Command, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
+    let .Some(t) = r.tour() else { return false }
+    if c is .Quit | .Settings | .Welcome { return false }
+    let vk: u8 = if chord_of(r.desk.settings, c) is .Some(x) { x.vk() } else { 0 }
+    let asked = t.step.asks().contains(c)
+    r.with_panel() { p =>
+        if c is .Search { p.model.searching = !p.model.searching } else { p.model.run(c) }
+        p.tour = .Some(Tour { done: t.done || asked, struck: vk, held: p.settings.mod_key, step: t.step })
+    }
+    r.soon(now + SECOND * 18 / 100, .Unstrike)
+    r.draw_islands(now)
+    true
+}
+
+/// A key during the welcome.
+fn Running.typed_in_tour(mut r: Running, t: Tour, m: win.Msg, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let held = mods_held()
+    if held != t.held {
+        r.with_panel() { p => p.tour = .Some(Tour { held, ..t }) }
+        r.draw_islands(now)
+    }
+    if m.message != win.WM_KEYDOWN { return }
+    match m.wparam {
+        0x1B => r.end_panel(true, now)
+        0x0D | 0x27 => r.step_tour(1, now)
+        0x25 => r.step_tour(-1, now)
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------- the panel under the clock
+
+fn Running.start_status(mut r: Running, monitor: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.fold(now)
+    r.open_on = monitor
+    win.release(r.speakers)
+    r.speakers = win.speakers()
+    let (year, month, day) = win.today()
+    r.load = win.processor_times()
+    r.status = .Some(Status { year, month, day })
+    r.look_around(now)
+    // The use of the processor is the difference between two moments, so the first one comes soon.
+    r.soon(now + SECOND * 35 / 100, .Pulse)
+    r.take_keyboard()
+}
+
+fn Running.end_status(mut r: Running, back: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.status.is_none() { return }
+    r.status = .None
+    r.forget(.Pulse)
+    r.draw_islands(now)
+    r.soon(now + r.kit.span(0.4), .Cover)
+    win.hide(r.typing)
+    if back { r.desk.focus_real(true) }
+}
+
+fn Running.with_status(mut r: Running, change: (mut Status) -> ()) {
+    let taken = std.mem.replace(mut r.status, .None)
+    if move taken is .Some(s) {
+        change(mut s)
+        r.status = .Some(move s)
+    }
+}
+
+/// Reads again what the panel shows, and comes back in a second.
+fn Running.look_around(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.status.is_none() { return }
+    let (all, idle) = win.processor_times()
+    let (all0, idle0) = r.load
+    let passed = all.saturating_sub(all0)
+    let busy: f32 = if passed == 0 { 0.0 } else { (1.0 - idle.saturating_sub(idle0).to_f64() / passed.to_f64()).to_f32() }
+    r.load = (all, idle)
+    let (level, muted) = win.volume_of(r.speakers)
+    let memory = win.memory_used().to_f32() / 100.0
+    let sound = r.speakers != 0
+    r.with_status() { s =>
+        if passed != 0 { s.busy = std.num.clamp(busy, 0.0, 1.0) }
+        s.memory = memory
+        s.volume = if sound { .Some(level) } else { .None }
+        s.muted = muted
+    }
+    r.soon(now + SECOND, .Pulse)
+    r.draw_islands(now)
+}
+
+/// Sets the volume and lets it be heard.
+fn Running.make_loud(mut r: Running, level: f32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    win.set_volume(r.speakers, level)
+    if level > 0.0 { win.mute(r.speakers, false) }
+    r.look_around(now)
+}
+
+/// The wheel over the clock: a little louder or quieter, shown there for a moment.
+fn Running.nudge_volume(mut r: Running, by: f32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.loud.is_none() {
+        win.release(r.speakers)
+        r.speakers = win.speakers()
+    }
+    if r.speakers == 0 { return }
+    let (level, _) = win.volume_of(r.speakers)
+    r.make_loud(level + by, now)
+    let (after, muted) = win.volume_of(r.speakers)
+    r.loud = .Some((after, muted))
+    r.soon(now + SECOND * 14 / 10, .Quiet)
+    r.draw_islands(now)
+}
+
+/// A message for the window that types while the panel under the clock is open.
+fn Running.typed_in_status(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
+    if m.message == win.WM_MOUSEWHEEL {
+        r.nudge_volume(if (m.wparam >> 16).to_i16() > 0 { 0.02 } else { -0.02 }, now)
+        return true
+    }
+    if m.message != win.WM_KEYDOWN { return m.message == win.WM_CHAR || m.message == win.WM_SYSKEYDOWN }
+    match m.wparam {
+        0x1B => r.end_status(true, now)
+        0x25 => r.act(.Month(-1), now)
+        0x27 => r.act(.Month(1), now)
+        0x26 => r.nudge_volume(0.05, now)
+        0x28 => r.nudge_volume(-0.05, now)
+        _ => {}
+    }
+    true
+}
+
+fn Running.turn_to(mut r: Running, page: Page, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.stop_recording()
+    r.with_panel() { p =>
+        p.page = page
+        p.scroll = 0.0
+        p.picking = 0
+    }
+    r.draw_islands(now)
+}
+
+/// The next keys are not a shortcut of ours but the new one, so for a moment we have none.
+fn Running.record(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.with_panel() { p => p.recording = .Some(c) }
+    r.forget(.Try(c))
+    r.free_keys()
+    r.draw_islands(now)
+}
+
+fn Running.stop_recording(mut r: Running) needs { win.Os } {
+    let was = false
+    if r.panel is .Some(p) { was = p.recording.is_some() }
+    r.with_panel() { p => p.recording = .None }
+    if was { r.bind_keys() }
+}
+
+// ---------------------------------------------------------------- its keyboard
+
+fn held(vk: i32) -> bool needs { win.User } { (win.User.key_state(vk).to_i32() & 0x8000) != 0 }
+
+fn mods_held() -> u8 needs { win.User } {
+    let m: u8 = 0
+    if held(0x12) { m = m | loom.MOD_ALT }
+    if held(0x11) { m = m | loom.MOD_CTRL }
+    if held(0x10) { m = m | loom.MOD_SHIFT }
+    if held(0x5B) || held(0x5C) { m = m | loom.MOD_WIN }
+    m
+}
+
+/// Which of the two keys it was, for the modifiers Windows reports as one. `bits` is the message's
+/// `lparam`.
+fn sided(vk: u64, bits: i64) -> u8 {
+    let far = ((bits >> 24) & 1) == 1
+    match vk {
+        0x10 => if ((bits >> 16) & 0xFF) == 0x36 { 0xA1 } else { 0xA0 }
+        0x11 => if far { 0xA3 } else { 0xA2 }
+        0x12 => if far { 0xA5 } else { 0xA4 }
+        _ => vk.to_u8()
+    }
+}
+
+/// A message for the window that types while the settings are open.
+fn Running.typed_in_panel(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.tour() is .Some(t) {
+        r.typed_in_tour(t, m, now)
+        return m.message == win.WM_KEYDOWN || m.message == win.WM_KEYUP || m.message == win.WM_SYSKEYDOWN || m.message == win.WM_SYSKEYUP || m.message == win.WM_CHAR
+    }
+    if m.message == win.WM_MOUSEWHEEL {
+        r.scroll_panel((m.wparam >> 16).to_i16().to_f32() * -0.9, now)
+        return true
+    }
+    if m.message != win.WM_KEYDOWN && m.message != win.WM_SYSKEYDOWN { return m.message == win.WM_CHAR }
+    let page = Page.Strip
+    let picking: u8 = 0
+    let recording: Option<loom.Command> = .None
+    if r.panel is .Some(p) {
+        page = p.page
+        picking = p.picking
+        recording = p.recording
+    }
+    if picking != 0 {
+        r.picked(picking, sided(m.wparam, m.lparam), now)
+        return true
+    }
+    if recording is .Some(c) {
+        r.recorded(c, m.wparam.to_u8(), now)
+        return true
+    }
+    match m.wparam {
+        0x1B => r.end_panel(true, now)
+        0x25 => r.turn_to(page.beside(-1), now)
+        0x27 => r.turn_to(page.beside(1), now)
+        0x26 => r.scroll_panel(-60.0, now)
+        0x28 => r.scroll_panel(60.0, now)
+        0x21 => r.scroll_panel(-260.0, now)
+        0x22 => r.scroll_panel(260.0, now)
+        _ => {}
+    }
+    true
+}
+
+/// The key that `from` will act as.
+fn Running.picked(mut r: Running, from: u8, to: u8, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.with_panel() { p => p.picking = 0 }
+    r.draw_islands(now)
+    if to != 0x1B { r.rewrite(loom.write_remap(r.store.text, from, to), now) }
+}
+
+/// A key pressed while a shortcut is being chosen for `c`.
+fn Running.recorded(mut r: Running, c: loom.Command, vk: u8, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    // A modifier by itself is only the beginning.
+    if (vk >= 0x10 && vk <= 0x12) || vk == 0x5B || vk == 0x5C { return }
+    let chord = loom.Chord { mods: mods_held(), key: vk }
+    let bare = chord.mods == 0
+    if bare && vk == 0x1B {
+        r.stop_recording()
+        r.draw_islands(now)
+    } else if bare && (vk == 0x08 || vk == 0x2E) {
+        r.stop_recording()
+        r.rewrite(loom.write_shortcut(r.store.text, c, .None), now)
+    } else if chord.usable() {
+        r.stop_recording()
+        r.rewrite(loom.write_shortcut(r.store.text, c, .Some(chord)), now)
+    }
+}
+
+fn Running.scroll_panel(mut r: Running, by: f32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.with_panel() { p => p.scroll = std.num.clamp(p.scroll + by, 0.0, p.most_scroll()) }
+    r.draw_islands(now)
+}
+
+test "left and right modifiers are told apart" {
+    assert sided(0x11, 0x011D_0001) == 0xA3 && sided(0x11, 0x001D_0001) == 0xA2
+    assert sided(0x10, 0x0036_0001) == 0xA1 && sided(0x10, 0x002A_0001) == 0xA0
+    assert sided(0x12, 0x0138_0001) == 0xA5 && sided(0x14, 0x003A_0001) == 0x14
+}

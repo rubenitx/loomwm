@@ -1,0 +1,21 @@
+/// loomwm itself: the window manager and its islands.
+Package {
+    name: "app"
+    version: "0.2.0"
+    entry: "app.main"
+    windows: Windows { icon: "loomwm.ico", product: "loomwm", description: "loomwm" }
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
+    ffi: Ffi {
+        symbols: ["@indirect"]
+        // No console window when it is started from the Start menu.
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    deps: [
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "loom" }
+        Dep { name: "glass" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+}

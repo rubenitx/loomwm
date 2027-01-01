@@ -1,0 +1,475 @@
+/// The stage: one click-through window per monitor that, while things move, shows the desktop and
+/// every window on it as live images. The real windows are put in their final place underneath,
+/// once, so programs never notice the journey.
+namespace app
+
+/// A window's part in a transition. Rects are where it is *seen*, in screen pixels.
+@derive(Copy, Eq, Show)
+pub struct Move {
+    pub id: u64
+    /// `None` when it was not there.
+    pub from: Option<loom.Rect>
+    /// `None` when it goes away.
+    pub to: Option<loom.Rect>
+    pub focused: bool = false
+    /// How small it is drawn there; its rect keeps the real size and the drawn corner.
+    pub zoom: f32 = 1.0
+}
+
+@derive(Copy)
+struct Actor {
+    id: u64
+    holder: win.Layer
+    shade: win.Layer
+    body: win.Layer
+    clip: win.Clip
+    /// The live image: its visual and the system's handle for it.
+    image: u64
+    thumb: u64
+    /// Size the image was made at, which Windows never lets change, and the one it is being drawn at:
+    /// the size the window has painted itself at.
+    made: win.Point
+    drawn: win.Point
+    place: glass.Track
+    size: glass.Track
+    fade: glass.Track
+    grow: glass.Track
+    focused: bool
+    /// On its way out.
+    leaving: bool = false
+    /// Not ours to move: it stays put, and steps aside in the overview.
+    fixed: bool = false
+}
+
+@derive(Copy, Eq, Show)
+enum Phase {
+    Down
+    Moving
+    /// Everything has arrived; waiting for programs to paint at their new size.
+    Settling
+}
+
+pub struct Stage {
+    pub monitor: u64
+    pub bounds: loom.Rect
+    priv scale: f32
+    priv hwnd: u64
+    priv root: win.Layer
+    priv target: u64
+    priv wall: Option<Actor> = .None
+    /// From back to front: the haze, the cards, the windows and what is written over them.
+    priv haze: win.Layer
+    priv deck: win.Layer
+    priv floor: win.Layer
+    priv front: win.Layer
+    priv actors: Vec<Actor> = []
+    /// Workspaces seen from afar; `id` is their number.
+    priv cards: Vec<Actor> = []
+    priv marks: Option<Surface<u32>> = .None
+    priv phase: Phase = .Down
+    priv until: u64 = 0
+    /// Stays up after everything has arrived: the overview is open.
+    priv held: bool = false
+    /// Ready but not shown yet.
+    priv rising: bool = false
+    priv shared: u64
+}
+
+/// How windows travel. Critically damped: fast out, no wobble.
+pub const TRAVEL: motion.Spring = motion.Spring { duration: 0.30, bounce: 0.0 }
+const CORNER: f32 = 8.0
+
+/// `DwmpCreateSharedThumbnailVisual`, which the shell uses for its own switcher. 0 if missing.
+fn live_entry() -> u64 needs { win.Dyn } {
+    let dwm = win.Dyn.load(win.wide("dwmapi.dll"), 0, 0x800)
+    if dwm == 0 { 0 } else { win.Dyn.find(dwm, 147) }
+}
+
+pub fn Stage.open(k: Kit, monitor: u64, bounds: loom.Rect, scale: f32) -> Option<Stage> needs { win.Os, std.Unsafe } {
+    let shared = live_entry()
+    if !k.has_stage() || shared == 0 { return .None }
+    let hwnd = win.create(.Curtain, "loomwm stage", bounds.x, bounds.y, bounds.w, bounds.h)
+    if hwnd == 0 { return .None }
+    let root = k.c.layer()
+    let target = k.attach(hwnd, root)
+    let s = Stage { monitor, bounds, scale, hwnd, root, target, shared, haze: k.c.layer(), deck: k.c.layer(), floor: k.c.layer(), front: k.c.layer() }
+    s.haze.resize(bounds.w.to_f32(), bounds.h.to_f32())
+    s.haze.fade_to(0.0)
+    for l in [s.haze, s.deck, s.floor, s.front] { root.add_top(l) }
+    .Some(move s)
+}
+
+pub fn Stage.close(mut s: Stage, k: Kit) needs { win.Os, std.Unsafe } {
+    s.clear(k)
+    win.release(s.target)
+    for l in [s.haze, s.deck, s.floor, s.front, s.root] { l.free() }
+    let _ = win.User.destroy_window(s.hwnd)
+}
+
+pub fn Stage.is_up(s: Stage) -> bool { s.phase != .Down }
+
+/// How long it can wait to be looked at again, in nanoseconds.
+pub fn Stage.patience(s: Stage) -> u64 { if s.phase is .Moving { 16_000_000 } else if s.held { 250_000_000 } else { 16_000_000 } }
+
+/// Whether a window has a part in the play, even out of sight.
+pub fn Stage.has(s: Stage, id: u64) -> bool {
+    for a in s.actors { if a.id == id { return true } }
+    false
+}
+
+/// Where a window is seen right now if it is on the move.
+pub fn Stage.seen(s: Stage, id: u64, now: u64) -> Option<loom.Rect> {
+    for a in s.actors {
+        if a.id == id && !a.leaving {
+            let (x, y) = a.place.place(now)
+            let (w, h) = a.size.place(now)
+            return .Some(loom.Rect.of(x.round().to_i32() + s.bounds.x, y.round().to_i32() + s.bounds.y, w.round().to_i32(), h.round().to_i32()))
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------- actors
+
+/// Puts the live image of a window in a layer of its own.
+/// `part` picks a piece of the window instead of all of it.
+fn Stage.cast(s: Stage, mut k: Kit, id: u64, at: loom.Rect, focused: bool, bare: bool, part: Option<win.RectL>) -> Option<Actor> needs { win.Os, std.Unsafe } {
+    let image: u64 = 0
+    let thumb: u64 = 0
+    let first = win.RectL { left: 0, top: 0, right: std.num.max(at.w, 1), bottom: std.num.max(at.h, 1) }
+    let props = if part is .Some(p) { win.ThumbnailProps { flags: 1 | 2 | 4 | 8, to: first, from: p } } else { win.ThumbnailProps { flags: 1 | 4 | 8, to: first } }
+    let made = win.Com.shared_thumbnail(s.shared, s.hwnd, id, 2, props, k.device(), mut image, mut thumb)
+    if made < 0 || image == 0 { return .None }
+    let visual = win.query(image, win.abi.VISUAL)
+    win.release(image)
+    let holder = k.c.layer()
+    let shade = win.Layer {}
+    let x = (at.x - s.bounds.x).to_f32()
+    let y = (at.y - s.bounds.y).to_f32()
+    let w = at.w.to_f32()
+    let h = at.h.to_f32()
+    holder.place(x, y)
+    holder.resize(w, h)
+    if !bare {
+        let r = CORNER.to_f64() * s.scale.to_f64()
+        let art = k.shadow(if focused { .High } else { .Window }, r, 400.0, s.scale.to_f64())
+        shade = k.c.layer()
+        shade.fill_parent(art.reach)
+        shade.paint_with(k.c.masked(k.c.color(0xFF000000), art.nine))
+        holder.add_top(shade)
+    }
+    let body = k.c.layer()
+    body.fill_parent(0.0)
+    let clip = k.c.clip(body, w, h, if bare { 0.0 } else { CORNER * s.scale })
+    let _ = win.set(body.kids, win.abi.VISUAL_COLLECTION_INSERT_AT_TOP, visual)
+    holder.add_top(body)
+    let a = Actor {
+        id, holder, shade, body, clip, image: visual, thumb, made: win.Point { x: first.right, y: first.bottom }, drawn: win.Point { x: first.right, y: first.bottom }
+        place: glass.Track.still(x, y), size: glass.Track.still(w, h), fade: glass.Track.still(1.0, 0.0), grow: glass.Track.still(1.0, 0.0)
+        focused
+    }
+    if part.is_none() { let _ = follow_paint(mut a, false) }
+    .Some(a)
+}
+
+/// Keeps the image at the size the program has really painted, never stretched. Seen from afar it is
+/// stretched to its place instead: a window out of sight does not paint, and its old size would leave
+/// a hole.
+fn follow_paint(mut a: Actor, far: bool) -> bool needs { win.Dwm, win.Com, std.Unsafe } {
+    let size = win.Point {}
+    if win.Dwm.thumbnail_size(a.thumb, mut size) < 0 || size.x <= 0 || size.y <= 0 { return false }
+    if far && !a.fixed {
+        let (w, h) = a.size.goal()
+        size = win.Point { x: w.to_i32(), y: h.to_i32() }
+    }
+    if size == a.drawn { return false }
+    a.drawn = size
+    let _ = win.set_v3(a.image, win.abi.VISUAL_PUT_SCALE, size.x.to_f32() / a.made.x.to_f32(), size.y.to_f32() / a.made.y.to_f32(), 1.0)
+    true
+}
+
+fn strike(a: Actor) needs { win.Os, std.Unsafe } {
+    let _ = win.Dwm.unregister_thumbnail(a.thumb)
+    win.release(a.image)
+    a.clip.free()
+    a.body.free()
+    a.shade.free()
+    a.holder.free()
+}
+
+fn Stage.clear(mut s: Stage, k: Kit) needs { win.Os, std.Unsafe } {
+    for l in [s.deck, s.floor] { let _ = win.call(l.kids, win.abi.VISUAL_COLLECTION_REMOVE_ALL) }
+    for a in s.actors { strike(a) }
+    for a in s.cards { strike(a) }
+    if s.wall is .Some(w) {
+        s.root.take_out(w.holder)
+        strike(w)
+    }
+    let marks = std.mem.replace(mut s.marks, .None)
+    if move marks is .Some(m) { m.close(k) }
+    s.actors.clear()
+    s.cards.clear()
+    s.wall = .None
+    s.held = false
+    s.haze.fade_to(0.0)
+    s.phase = .Down
+    k.flush()
+}
+
+// ---------------------------------------------------------------- the play
+
+/// Sets, or changes, where everything goes. `others` are the windows we do not manage, back to
+/// front, which stay where they are. Nothing is seen until [[Stage.curtain]]. Returns false when
+/// nothing could be shown.
+pub fn Stage.play(mut s: Stage, mut k: Kit, moves: Vec<Move>, others: Vec<(u64, loom.Rect)>, spring: motion.Spring, now: u64) -> bool needs { win.Os, std.Unsafe } {
+    let fresh = s.phase is .Down
+    if fresh {
+        let .Some(w) = s.desktop(mut k, s.bounds, true) else { return false }
+        s.root.add_bottom(w.holder)
+        s.wall = .Some(w)
+        for (id, at) in others {
+            if s.cast(mut k, id, at, false, false, .None) is .Some(a) {
+                s.floor.add_top(a.holder)
+                s.actors.push(Actor { fixed: true, ..a })
+            }
+        }
+    }
+    let span: f32 = 0.05
+    for m in moves {
+        let found: Option<u64> = .None
+        for i in 0..s.actors.len() {
+            if s.actors[i].id == m.id { found = .Some(i) }
+        }
+        let i: u64 = if found is .Some(at) { at } else {
+            let start = m.from ?? m.to ?? loom.Rect {}
+            let .Some(a) = s.cast(mut k, m.id, start, m.focused, false, .None) else { continue }
+            s.floor.add_top(a.holder)
+            if m.from.is_none() {
+                // New here: it opens from its middle.
+                let (x, y) = a.place.goal()
+                let (w, h) = a.size.goal()
+                let small = m.zoom * 0.92
+                let inset = (m.zoom - small) / 2.0
+                a.holder.fade_to(0.0)
+                a.holder.scale(small)
+                a.holder.place(x + w * inset, y + h * inset)
+                a.place = glass.Track.still(x + w * inset, y + h * inset)
+                a.grow = glass.Track.still(small, 0.0)
+                let up = a.fade.come(0.0, 0.0, 1.0, 0.0, k.paced(motion.Spring { duration: 0.22, bounce: 0.0 }), 0.004, now)
+                win.play(a.holder.object, k.c.names.opacity, k.c.scalar(cues(up), a.fade.span))
+            }
+            s.actors.push(a)
+            s.actors.len() - 1
+        }
+        let a = s.actors[i]
+        if m.to is .Some(r) {
+            a.leaving = false
+            s.send(k, mut a, r, m.zoom, spring, now)
+        } else {
+            a.leaving = true
+            let down = a.fade.go(0.0, 0.0, k.paced(motion.Spring { duration: 0.18, bounce: 0.0 }), 0.004, now)
+            if !down.is_empty() { win.play(a.holder.object, k.c.names.opacity, k.c.scalar(cues(down), a.fade.span)) }
+            span = std.num.max(span, a.fade.span)
+        }
+        span = std.num.max(span, std.num.max(a.place.span, std.num.max(a.size.span, a.grow.span)))
+        s.actors[i] = a
+    }
+    s.rising = s.rising || fresh
+    s.phase = .Moving
+    s.until = now + (span.to_f64() * 1_000_000_000.0).to_u64() + 8_000_000
+    true
+}
+
+/// Everything set so far starts moving, in the same frame.
+pub fn Stage.curtain(mut s: Stage, k: Kit) needs { win.Os, std.Unsafe } {
+    k.flush()
+    if !s.rising { return }
+    s.rising = false
+    lift_over_windows(s.hwnd)
+    win.show(s.hwnd)
+    // One frame for the stage to be what you see; only then may the real windows jump.
+    let _ = win.Dwm.flush()
+}
+
+fn Stage.send(s: Stage, k: Kit, mut a: Actor, to: loom.Rect, zoom: f32, spring: motion.Spring, now: u64) needs { win.Os, std.Unsafe } {
+    let x = (to.x - s.bounds.x).to_f32()
+    let y = (to.y - s.bounds.y).to_f32()
+    let way = a.place.go(x, y, spring, 0.3, now)
+    if !way.is_empty() { win.play(a.holder.object, k.c.names.offset, k.c.triple(cues(way), 0.0, a.place.span)) }
+    let w = to.w.to_f32()
+    let h = to.h.to_f32()
+    let grown = a.size.go(w, h, spring, 0.3, now)
+    if !grown.is_empty() {
+        win.play(a.holder.object, k.c.names.size, k.c.pair(cues(grown), a.size.span))
+        win.play(a.clip.object, k.c.names.right, k.c.scalar(cues(grown), a.size.span))
+        win.play(a.clip.object, k.c.names.bottom, k.c.scalar(second(grown), a.size.span))
+    }
+    let nearer = a.grow.go(zoom, 0.0, spring, 0.0004, now)
+    if !nearer.is_empty() { win.play(a.holder.object, k.c.names.scale, k.c.triple(scale_cues(nearer), 1.0, a.grow.span)) }
+}
+
+/// Takes a window wherever the mouse goes, above the others. `first` lifts it.
+pub fn Stage.hold(mut s: Stage, k: Kit, id: u64, x: i32, y: i32, first: bool, now: u64) needs { win.Os, std.Unsafe } {
+    for i in 0..s.actors.len() {
+        if s.actors[i].id != id { continue }
+        let a = s.actors[i]
+        if first {
+            s.floor.take_out(a.holder)
+            s.floor.add_top(a.holder)
+            fade_by(k, a.holder, [win.Cue { at: 1.0, x: 0.86, y: 0.0 }], 0.12)
+        }
+        let (w, h) = a.size.goal()
+        let zoom = a.grow.goal().0
+        s.send(k, mut a, loom.Rect.of(x, y, w.to_i32(), h.to_i32()), zoom, motion.Spring { duration: 0.11, bounce: 0.0 }, now)
+        s.actors[i] = a
+    }
+}
+
+/// Lets go of what [[Stage.hold]] held.
+pub fn Stage.unhand(s: Stage, k: Kit, id: u64) needs { win.Os, std.Unsafe } {
+    for a in s.actors { if a.id == id { fade_by(k, a.holder, [win.Cue { at: 1.0, x: 1.0, y: 0.0 }], 0.18) } }
+}
+
+/// The wallpaper and its icons. They live in one window that spans every monitor; `at` is where
+/// this monitor's piece of it goes.
+fn Stage.desktop(s: Stage, mut k: Kit, at: loom.Rect, bare: bool) -> Option<Actor> needs { win.Os, std.Unsafe } {
+    let desk = win.User.find_window(win.wide("Progman"), 0)
+    let all = win.RectL {}
+    if desk == 0 || win.User.get_window_rect(desk, mut all) == 0 { return .None }
+    let x = s.bounds.x - all.left
+    let y = s.bounds.y - all.top
+    s.cast(mut k, desk, at, false, bare, .Some(win.RectL { left: x, top: y, right: x + s.bounds.w, bottom: y + s.bounds.h }))
+}
+
+fn fade_by(k: Kit, l: win.Layer, way: [win.Cue], seconds: f32) needs { win.Com, std.Unsafe } {
+    win.play(l.object, k.c.names.opacity, k.c.scalar(way, std.num.max(seconds * k.pace, 0.004)))
+}
+
+/// Shows the overview, or moves it: the cards go to their places while [[Stage.play]] takes the
+/// windows to theirs. `from` is what is written at the very start.
+pub fn Stage.step_back(mut s: Stage, mut k: Kit, p: Plan, move from: glass.View<u32>, move marks: glass.View<u32>, spring: motion.Spring, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    let opening = !s.held
+    s.held = true
+    for a in s.actors { if opening && a.fixed { fade_by(k, a.holder, [win.Cue { at: 1.0, x: 0.0, y: 0.0 }], 0.16) } }
+    if opening {
+        s.haze.paint_with(k.picture(HAZE))
+        fade_by(k, s.haze, [win.Cue { at: 1.0, x: 1.0, y: 0.0 }], 0.22)
+        if s.marks.is_none() { s.marks = .Some(Surface.within<u32>(k, s.front, s.scale)) }
+        s.write(mut k, move from, now)
+    }
+    let here: u64 = 0
+    for i in 0..p.cards.len() { if p.cards[i].here { here = i } }
+    let kept: Vec<Actor> = []
+    for i in 0..p.cards.len() {
+        let number = p.cards[i].number.to_u64()
+        let rect = p.cards[i].rect
+        if p.cards[i].fresh { continue }
+        let found: Option<Actor> = .None
+        for a in s.cards { if a.id == number { found = .Some(a) } }
+        let a: Actor = if found is .Some(x) { x } else {
+            let row = i.to_i32() - here.to_i32()
+            let start = if opening { loom.Rect { y: s.bounds.y + row * s.bounds.h, ..s.bounds } } else { loom.Rect { x: rect.x, y: rect.y, ..s.bounds } }
+            let .Some(made) = s.desktop(mut k, start, false) else { continue }
+            made.id = number
+            made.clip.round(16.0 * s.scale / p.zoom)
+            if !opening {
+                made.holder.scale(p.zoom)
+                made.grow = glass.Track.still(p.zoom, 0.0)
+                made.holder.fade_to(0.0)
+                fade_by(k, made.holder, [win.Cue { at: 1.0, x: 1.0, y: 0.0 }], 0.2)
+            }
+            s.deck.add_top(made.holder)
+            made
+        }
+        s.send(k, mut a, loom.Rect { x: rect.x, y: rect.y, ..s.bounds }, p.zoom, spring, now)
+        kept.push(a)
+    }
+    for a in s.cards {
+        let stays = false
+        for b in kept { if b.id == a.id { stays = true } }
+        if !stays {
+            s.deck.take_out(a.holder)
+            strike(a)
+        }
+    }
+    s.cards = move kept
+    s.write(mut k, move marks, now)
+}
+
+/// Replaces what is written over the windows.
+pub fn Stage.write(mut s: Stage, mut k: Kit, move marks: glass.View<u32>, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    let taken = std.mem.replace(mut s.marks, .None)
+    if move taken is .Some(m) {
+        m.show(mut k, move marks, s.bounds.w, s.bounds.h, now)
+        s.marks = .Some(move m)
+    }
+}
+
+/// Ends the overview: the camera comes back to the workspace on show.
+pub fn Stage.step_in(mut s: Stage, mut k: Kit, here: u32, move marks: glass.View<u32>, spring: motion.Spring, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    if !s.held { return }
+    s.held = false
+    for a in s.actors { if a.fixed { fade_by(k, a.holder, [win.Cue { at: 0.4, x: 0.0, y: 0.0 }, win.Cue { at: 1.0, x: 1.0, y: 0.0 }], 0.26) } }
+    fade_by(k, s.haze, [win.Cue { at: 0.35, x: 1.0, y: 0.0 }, win.Cue { at: 1.0, x: 0.0, y: 0.0 }], 0.30)
+    let mine: u64 = 0
+    for i in 0..s.cards.len() { if s.cards[i].id == here.to_u64() { mine = i } }
+    for i in 0..s.cards.len() {
+        let a = s.cards[i]
+        let row = i.to_i32() - mine.to_i32()
+        s.send(k, mut a, loom.Rect { y: s.bounds.y + row * s.bounds.h, ..s.bounds }, 1.0, spring, now)
+        s.cards[i] = a
+    }
+    s.write(mut k, move marks, now)
+}
+
+/// Above every normal window and below everything that is always on top: the taskbar, our islands
+/// and whatever you pinned there.
+fn lift_over_windows(hwnd: u64) needs { win.User } {
+    let last: u64 = 0
+    for h in win.top_windows() {
+        if h == hwnd || win.User.is_window_visible(h) == 0 { continue }
+        if (win.User.get_window_long(h, win.GWL_EXSTYLE) & win.EX_TOPMOST.to_i64()) == 0 { break }
+        last = h
+    }
+    let after = if last == 0 { win.HWND_TOPMOST } else { last.to_i64() }
+    let _ = win.User.set_window_pos(hwnd, after, 0, 0, 0, 0, win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER)
+}
+
+/// Keeps the play going. Returns when to call again, or `None` once the curtain is down.
+/// `arrived` runs when everything is in place, before the curtain comes down.
+pub fn Stage.tick(mut s: Stage, mut k: Kit, now: u64, arrived: () -> ()) -> Option<u64> needs { win.Os, std.Unsafe } {
+    if s.phase is .Down { return .None }
+    let taken = std.mem.replace(mut s.marks, .None)
+    if move taken is .Some(m) {
+        let _ = m.tick(mut k, now)
+        s.marks = .Some(move m)
+    }
+    let pending = false
+    let grew = false
+    for i in 0..s.actors.len() {
+        let a = s.actors[i]
+        if follow_paint(mut a, s.held) {
+            s.actors[i] = a
+            grew = true
+        }
+        let (w, h) = a.size.goal()
+        if !a.leaving && ((a.drawn.x - w.to_i32()).abs() > 2 || (a.drawn.y - h.to_i32()).abs() > 2) { pending = true }
+    }
+    if grew { k.flush() }
+    if now < s.until { return .Some(std.num.min(s.until, now + 16_000_000)) }
+    match s.phase {
+        .Moving => {
+            s.phase = .Settling
+            s.until = now + 30_000_000
+            arrived()
+            if pending { s.until = now + 180_000_000 }
+            .Some(now + 16_000_000)
+        }
+        _ => {
+            if s.held { return .Some(now + 100_000_000) }
+            win.hide(s.hwnd)
+            s.clear(k)
+            .None
+        }
+    }
+}

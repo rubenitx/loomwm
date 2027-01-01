@@ -1,0 +1,66 @@
+/// Where a window being dragged would land, lit on the screen while it is in the air.
+namespace app
+
+pub struct Hint {
+    priv hwnd: u64 = 0
+    priv monitor: u64 = 0
+    priv bounds: loom.Rect = loom.Rect {}
+    priv scale: f32 = 1.0
+    priv ui: Option<Surface<u32>> = .None
+    priv at: Option<loom.Rect> = .None
+}
+
+/// Lights `at` on its monitor, or nothing.
+pub fn Hint.show(mut h: Hint, mut k: Kit, at: Option<loom.Rect>, light: u32, m: loom.Monitor, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    if at == h.at && (at.is_none() || m.id == h.monitor) { return }
+    if at.is_some() && m.id != h.monitor { h.close(k) }
+    if at.is_some() && h.hwnd == 0 {
+        h.hwnd = win.create(.Picture, "loomwm landing", m.bounds.x, m.bounds.y, m.bounds.w, m.bounds.h)
+        h.monitor = m.id
+        h.bounds = m.bounds
+        h.scale = m.scale.to_f32()
+        h.ui = .Some(Surface.open<u32>(k, h.hwnd, h.scale))
+        win.show(h.hwnd)
+    }
+    h.at = at
+    let taken = std.mem.replace(mut h.ui, .None)
+    if move taken is .Some(ui) {
+        ui.show(mut k, landing_view(at, h.bounds, h.scale, light), h.bounds.w, h.bounds.h, now)
+        h.ui = .Some(move ui)
+    }
+}
+
+/// What the picture needs between messages.
+pub fn Hint.tick(mut h: Hint, mut k: Kit, now: u64) -> Option<u64> needs { win.Os, std.Unsafe } {
+    let next: Option<u64> = .None
+    let taken = std.mem.replace(mut h.ui, .None)
+    if move taken is .Some(ui) {
+        next = ui.tick(mut k, now)
+        h.ui = .Some(move ui)
+    }
+    next
+}
+
+pub fn Hint.close(mut h: Hint, k: Kit) needs { win.Os, std.Unsafe } {
+    let taken = std.mem.replace(mut h.ui, .None)
+    if move taken is .Some(ui) { ui.close(k) }
+    if h.hwnd != 0 { let _ = win.User.destroy_window(h.hwnd) }
+    h.hwnd = 0
+    h.monitor = 0
+    h.at = .None
+}
+
+fn landing_view(at: Option<loom.Rect>, bounds: loom.Rect, scale: f32, light: u32) -> glass.View<u32> {
+    let v = glass.View.new<u32>()
+    v.stack("hint", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {}) { v =>
+        v.enters(.Cut)
+        let .Some(r) = at else { return }
+        let w = std.num.max(r.w.to_f32() / scale, 6.0)
+        let x = (r.center_x() - bounds.x).to_f32() / scale - w / 2.0
+        let thin = w < 30.0
+        v.stack("landing", glass.Frame { at: .Some((x, (r.y - bounds.y).to_f32() / scale)), w: .Fixed(w), h: .Fixed(r.h.to_f32() / scale) }, glass.Look { top: if thin { light } else { glass.with_alpha(light, 0.16) }, radius: if thin { w / 2.0 } else { 10.0 }, rim: 0.6, glow: light }) { v =>
+            v.springs(motion.Spring { duration: 0.22, bounce: 0.0 })
+        }
+    }
+    v
+}

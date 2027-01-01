@@ -1,0 +1,189 @@
+/// The mouse: dragging a tiled window to another place, and resizes done by hand.
+namespace loom
+
+/// Where a dragged tiled window would go. `column` and `row` count the strip as it is during the drag.
+@derive(Copy, Eq, Show)
+pub enum Landing {
+    /// Its own column, inserted at `column`.
+    Beside { space: u32, column: u64 }
+    /// Into `column` at `row`; in a mosaic, swapped with the window there.
+    Onto { space: u32, column: u64, row: u64 }
+    Nowhere
+}
+
+/// The landing under the cursor.
+pub fn World.drop_at(w: World, id: u64, x: i32, y: i32) -> Landing {
+    let .Some(m) = monitor_at(w, x, y) else { return .Nowhere }
+    w.drop_in(id, w.shown[m], x, y)
+}
+
+/// The landing at a point of a workspace, on show or not: the outer quarters of a column are beside
+/// it, its middle onto it.
+pub fn World.drop_in(w: World, id: u64, space: u32, x: i32, y: i32) -> Landing {
+    let .Some(from) = locate(w, id) else { return .Nowhere }
+    if !w.spaces[from].strip.contains(id) { return .Nowhere }
+    let .Some(s) = space_index(w, space) else { return .Nowhere }
+    let slots = tiled_slots(w, s)
+    if slots.is_empty() { return .Beside { space, column: 0 } }
+    if w.spaces[s].mosaic {
+        for slot in slots {
+            if slot.id != id && slot.rect.contains(x, y) { return .Onto { space, column: slot.column, row: slot.row } }
+        }
+        return .Nowhere
+    }
+    let half_gap = stage_of(w, s).gap / 2
+    let columns = w.spaces[s].strip.columns.len()
+    for slot in slots {
+        if slot.row != 0 || x >= slot.rect.right() + half_gap { continue }
+        let edge = slot.rect.w / 4
+        if x < slot.rect.x + edge { return .Beside { space, column: slot.column } }
+        if x >= slot.rect.right() - edge { return .Beside { space, column: slot.column + 1 } }
+        let row: u64 = 0
+        for other in slots {
+            if other.column == slot.column && other.rect.center_y() < y { row += 1 }
+        }
+        return .Onto { space, column: slot.column, row }
+    }
+    .Beside { space, column: columns }
+}
+
+/// What to light to show a landing: the gap a column would open in, or the column that would be
+/// shared. In screen coordinates, as if its workspace were on show.
+pub fn World.landing_mark(w: World, to: Landing) -> Option<Rect> {
+    let (space, column, beside): (u32, u64, bool) = match to {
+        .Beside { space, column } => (space, column, true)
+        .Onto { space, column, .. } => (space, column, false)
+        .Nowhere => return .None
+    }
+    let .Some(s) = space_index(w, space) else { return .None }
+    let stage = stage_of(w, s)
+    let inner = Rect { x: stage.area.x + stage.gap, y: stage.area.y + stage.gap, w: stage.inner_w(), h: stage.inner_h() }
+    let slots = tiled_slots(w, s)
+    if slots.is_empty() { return .Some(inner) }
+    let end: i32 = inner.x
+    for slot in slots {
+        if slot.column == column {
+            if beside { return .Some(Rect { x: slot.rect.x - stage.gap, w: std.num.max(stage.gap, 6), ..inner }) }
+            return .Some(Rect { x: slot.rect.x, w: slot.rect.w, ..inner })
+        }
+        end = std.num.max(end, slot.rect.right())
+    }
+    .Some(Rect { x: end, w: std.num.max(stage.gap, 6), ..inner })
+}
+
+/// Drops a tiled window on a landing from [[World.drop_at]]. False when nothing changed.
+pub fn World.land(mut w: World, id: u64, to: Landing) -> bool {
+    let .Some(s) = locate(w, id) else { return false }
+    if !w.spaces[s].strip.contains(id) { return false }
+    let before = w.scene()
+    let from = current_number(w)
+    match to {
+        .Beside { space, column } => land_beside(mut w, id, space, column)
+        .Onto { space, column, row } => land_onto(mut w, id, space, column, row)
+        .Nowhere => return false
+    }
+    finish(mut w, from)
+    w.scene() != before
+}
+
+/// Lifts a tiled window for landing on `space`; `column` shifts left when its own column, before
+/// the target, goes away with it.
+fn lift(mut w: World, id: u64, space: u32, mut column: u64) -> Option<Taken> {
+    let .Some(s) = locate(w, id) else { return .None }
+    if w.spaces[s].number == space {
+        if w.spaces[s].strip.find(id) is .Some((c, _)) {
+            if w.spaces[s].strip.columns[c].tiles.len() == 1 && c < column { column -= 1 }
+        }
+    }
+    take_window(mut w, id)
+}
+
+fn land_beside(mut w: World, id: u64, space: u32, column: u64) {
+    if space_index(w, space).is_none() { return }
+    let at = column
+    let .Some(t) = lift(mut w, id, space, mut at) else { return }
+    let s = space_index(w, space) ?? 0
+    at = std.num.min(at, w.spaces[s].strip.columns.len())
+    w.spaces[s].strip.insert_column(at, Column { tiles: [Tile { id }], share: t.share, wide: t.wide })
+    show_space(mut w, space)
+    focus_in(mut w, space_index(w, space) ?? 0, id)
+}
+
+fn land_onto(mut w: World, id: u64, space: u32, column: u64, row: u64) {
+    let .Some(target) = space_index(w, space) else { return }
+    if w.spaces[target].mosaic {
+        let other: u64 = 0
+        let found = false
+        for slot in tiled_slots(w, target) {
+            if slot.column == column && slot.row == row {
+                other = slot.id
+                found = true
+            }
+        }
+        if !found { return }
+        swap_tiles(mut w, id, other)
+    } else {
+        let at = column
+        let above = row
+        if w.spaces[target].strip.find(id) is .Some((c, r)) {
+            if c == column {
+                if w.spaces[target].strip.columns[c].tiles.len() == 1 { return }
+                if r < above { above -= 1 }
+            }
+        }
+        if lift(mut w, id, space, mut at).is_none() { return }
+        let s = space_index(w, space) ?? 0
+        let count = w.spaces[s].strip.columns.len()
+        if at >= count {
+            w.spaces[s].strip.insert_column(count, Column { tiles: [Tile { id }], share: w.layout.default_share })
+        } else {
+            place(mut w.spaces[s].strip.columns[at].tiles, above, Tile { id })
+        }
+    }
+    show_space(mut w, space)
+    focus_in(mut w, space_index(w, space) ?? 0, id)
+}
+
+/// After the user moved or resized a window by hand. A floating one keeps that rect and follows
+/// its centre to another monitor; a tiled one takes the size and its neighbours follow.
+pub fn World.resized(mut w: World, id: u64, rect: Rect) -> bool {
+    let .Some(s) = locate(w, id) else { return false }
+    if w.spaces[s].full == .Some(id) { return false }
+    let before = w.scene()
+    let from = current_number(w)
+    if float_index(w.spaces[s], id) is .Some(i) {
+        w.spaces[s].floats[i].rect = rect
+        if monitor_at(w, rect.center_x(), rect.center_y()) is .Some(m) {
+            if w.monitors[m].id != w.spaces[s].host {
+                let number = w.shown[m]
+                let _ = take_window(mut w, id)
+                let to = ensure_space(mut w, number, m)
+                w.spaces[to].floats.push(Float { id, rect })
+                w.spaces[to].floating_focus = true
+                reveal_window(mut w, id)
+            }
+        }
+    } else if w.spaces[s].mosaic {
+        resize_lead(mut w, s, id, rect)
+    } else {
+        let stage = stage_of(w, s)
+        let _ = w.spaces[s].strip.resized(id, rect.w, rect.h, stage)
+    }
+    finish(mut w, from)
+    w.scene() != before
+}
+
+/// In a mosaic the first window leads: its size, or what the second of two leaves, sets the split.
+fn resize_lead(mut w: World, s: u64, id: u64, rect: Rect) {
+    let slots = tiled_slots(w, s)
+    let stage = stage_of(w, s)
+    let sideways = stage.inner_w() >= stage.inner_h()
+    let usable = std.num.max((if sideways { stage.inner_w() } else { stage.inner_h() }) - stage.gap, 1)
+    let size = if sideways { rect.w } else { rect.h }
+    let part = size.to_f64() / usable.to_f64()
+    if slots[0].id != id {
+        if slots.len() != 2 { return }
+        part = 1.0 - part
+    }
+    w.spaces[s].strip.columns[0].share = std.num.clamp(part, 0.2, 0.8)
+}

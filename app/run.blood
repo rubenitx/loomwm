@@ -1,0 +1,944 @@
+/// The main loop: one thread, asleep until something happens.
+namespace app
+
+/// What the program touches outside itself.
+pub layer Outside = { win.Os, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs }
+
+struct Running {
+    desk: Desk
+    kit: Kit
+    strands: Vec<Strand> = []
+    /// Our message window.
+    control: u64
+    shell_message: u32
+    /// Windows that appeared but were not ready to be looked at: when to look again, and how often we did.
+    newcomers: Vec<(u64, u64, u32)> = []
+    hooks: Vec<u64> = []
+    hotkeys: Vec<loom.Command> = []
+    log: bool
+    paused: bool = false
+    leaving: bool = false
+    /// When the clock on the islands changes.
+    minute: u64 = 0
+    /// Windows over each monitor that take mouse and keyboard while the overview is open.
+    lenses: Vec<(u64, u64)> = []
+    /// The out-of-focus wallpaper has to be made again.
+    stale_haze: bool = true
+    lang: loom.Lang
+    /// The search, the monitor where an island is open and the window that takes the keyboard for it.
+    search: Option<Search> = .None
+    open_on: u64 = 0
+    typing: u64
+    start_menu: Vec<win.StartItem> = []
+    stale_menu: bool = true
+    /// Windows by how recently they had the focus.
+    recent: Vec<u64> = []
+    /// Icons of programs on the results list, still to be read.
+    wanted: Vec<(u64, str)> = []
+    store: Store
+    /// The desk file.
+    memory: Store
+    /// The settings, while they are open.
+    panel: Option<Panel> = .None
+    later: Vec<(u64, Later)> = []
+    /// What the island on the left is saying instead of the window's name.
+    saying: str = ""
+    /// Whether the system is set to light.
+    light_system: bool = false
+    /// The panel under the clock, while it is open, and what it needs: the volume control and the
+    /// processor times of the last look.
+    status: Option<Status> = .None
+    speakers: u64 = 0
+    load: (u64, u64)
+    /// The volume, for a moment after it has changed.
+    loud: Option<(f32, bool)> = .None
+    /// The mark on the window that has the keyboard.
+    aura: Aura
+    /// Windows arranged windows by itself before we came, and we have asked it not to.
+    hushed: bool = false
+    /// What we have done to the taskbar, and how it was before we hid it.
+    bar_style: loom.TaskbarStyle = .Standard
+    bar_before: Option<u32> = .None
+    /// Somebody is moving or resizing a window by its own title or edges; `carried` is the one being
+    /// moved, 0 when none is, and `next_look` when to look again where it would land.
+    dragging: bool = false
+    carried: u64 = 0
+    next_look: u64 = 0
+    hint: Hint = Hint {}
+    /// Until when we say who has the keyboard: the window you were in has just gone.
+    hold: u64 = 0
+    /// Windows whose program is asking for you.
+    calls: Vec<u64> = []
+    /// The window whose icon the pointer is over.
+    peek: u64 = 0
+    /// The title on the islands, and when they can show the next one.
+    titled: str = ""
+    next_title: u64 = 0
+    /// Sent by the shell when its taskbar is new: it has forgotten us.
+    taskbar_message: u32
+    /// Commands whose shortcut another program has already.
+    taken: Vec<loom.Command> = []
+    guard: Guard
+    /// Key remaps, double taps, the wheel and `mod` dragging.
+    hands: Hands = Hands {}
+}
+
+/// Posted to the control window by `loomc`: `wparam` is the index in [[loom.Command.every]].
+pub const WM_COMMAND_INDEX: u32 = win.WM_COMMAND_INDEX
+/// Asks for a description of everything, for `loomc state`, tests and bug reports.
+pub const WM_DUMP: u32 = win.WM_DUMP
+const SECOND: u64 = 1_000_000_000
+
+fn note(r: Running, text: str) needs { std.sys.Stdio } { if r.log { std.sys.Stdio.eprintln(text) } }
+
+pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, std.Unsafe, glass.Ruler } {
+    let control = win.create(.Touch, "loomwm control", 0, 0, 1, 1)
+    if control == 0 { return 4 }
+    let (settings, problems) = loom.Settings.load(store.text)
+    let r = Running {
+        store: move store, light_system: win.system_is_light(), load: (0, 0)
+        desk: Desk.new(move settings, loom.Lang.from_locale(win.locale_name())), aura: Aura.open(kit), kit: move kit, control, log
+        lang: loom.Lang.from_locale(win.locale_name()), typing: win.create(.Panel, "loomwm search", 0, 0, 1, 1)
+        shell_message: win.User.register_message(win.wide("SHELLHOOK")), taskbar_message: win.User.register_message(win.wide("TaskbarCreated"))
+        guard: Guard.start(), memory: desk_file()
+    }
+    r.kit.pace = r.desk.settings.look.motion.to_f32()
+    let _ = win.User.register_shell_hook(control)
+    for (lo, hi) in [(win.EVENT_FOREGROUND, win.EVENT_FOREGROUND), (win.EVENT_DRAG_START, win.EVENT_DRAG_END), (win.EVENT_MINIMIZE_START, win.EVENT_MINIMIZE_END), (win.EVENT_CLOAKED, win.EVENT_UNCLOAKED)] {
+        r.hooks.push(win.listen(lo, hi, 0))
+    }
+    r.bind_keys()
+    r.screens_changed()
+    // The strip is reserved already: dying while adopting must still release it.
+    r.guard.note(r.places())
+    r.dress_taskbar(r.desk.settings.taskbar)
+    r.hush_windows(true)
+    // Two crashes in a row: the desk as it was might be what brings us down.
+    r.desk.adopt_all(if history_of(std.os.args()).len() > 1 { "" } else { r.memory.text })
+    r.listen_input()
+    r.refresh(win.now_ns())
+    if r.store.fresh {
+        r.soon(win.now_ns() + SECOND * 8 / 10, .Greet)
+    } else if r.store.shut {
+        r.tell_shut(win.now_ns())
+    } else if !problems.is_empty() {
+        r.tell("settings.toml · ${problems[0].path} ${problems[0].message}", win.now_ns())
+    }
+    let m = win.Msg {}
+    while !r.leaving {
+        r.rest()
+        let burst: u32 = 0
+        while burst < 64 && win.User.peek_message(mut m, 0, 0, 0, 1) != 0 {
+            r.hear(m)
+            burst += 1
+        }
+        r.beat(win.now_ns())
+    }
+    r.finish()
+    0
+}
+
+/// Sleeps until there is a message or something of ours is due.
+fn Running.rest(mut r: Running) needs { win.Os, std.Unsafe } {
+    let now = win.now_ns()
+    let next = r.minute
+    for s in r.desk.stages { if s.is_up() { next = std.num.min(next, now + s.patience()) } }
+    for (due, _, _) in r.newcomers { next = std.num.min(next, due) }
+    for (due, _) in r.later { next = std.num.min(next, due) }
+    if r.hands.due() is .Some(due) { next = std.num.min(next, due) }
+    if r.carried != 0 { next = std.num.min(next, r.next_look) }
+    if r.hint.tick(mut r.kit, now) is .Some(due) { next = std.num.min(next, due) }
+    for s in mut r.strands { if s.tick(mut r.kit, now) is .Some(due) { next = std.num.min(next, due) } }
+    if !r.desk.unread.is_empty() || !r.wanted.is_empty() || r.stale_haze || r.stale_menu { next = now }
+    let ms: u32 = if next <= now { 0 } else { ((next - now) / 1_000_000).to_u32() + 1 }
+    let watch: Vec<u64> = [r.store.watch]
+    // 0x04FF: any input; 4: also what was already waiting. 0: the folder of the settings has changed.
+    let woken = win.User.wait_for_input(if r.store.watch == 0 { 0 } else { 1 }, watch, ms, 0x04FF, 4)
+    if woken == 0 && r.store.watch != 0 {
+        let _ = win.Kernel.watch_on(r.store.watch)
+        r.soon(win.now_ns() + SECOND / 10, .Reread)
+    }
+}
+
+/// What is due between messages.
+fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.drag_beat(now)
+    r.show_landing(now)
+    let arrived = false
+    let down = false
+    for i in 0..r.desk.stages.len() {
+        let was = r.desk.stages[i].is_up()
+        let _ = r.desk.stages[i].tick(mut r.kit, now) { => arrived = true }
+        if was && !r.desk.stages[i].is_up() { down = true }
+    }
+    if arrived {
+        r.desk.place_real(true)
+    }
+    if down { r.mark_focus() }
+    if !r.later.is_empty() { r.do_later(now) }
+    let waiting = std.mem.replace(mut r.newcomers, [])
+    let changed = false
+    for (due, id, tries) in waiting {
+        if due > now {
+            r.newcomers.push((due, id, tries))
+        } else if r.desk.appeared(id) {
+            changed = true
+        } else if tries < 5 && win.User.is_window(id) != 0 && !r.desk.manages(id) {
+            r.newcomers.push((now + 60_000_000 * (1u64 << tries), id, tries + 1))
+        }
+    }
+    if changed {
+        r.refresh(now)
+    } else if r.desk.unread.try_pop() is .Some(program) {
+        // One icon at a time, between messages, so reading them is never felt.
+        if r.desk.read_icon(mut r.kit, program) && r.desk.unread.is_empty() { r.draw_islands(now) }
+    } else if now >= r.minute {
+        r.draw_islands(now)
+    } else if r.stale_haze {
+        r.stale_haze = false
+        r.kit.read_haze()
+    } else if r.wanted.try_pop() is .Some((key, target)) {
+        if win.icon_of(target, 48) is .Some(px) {
+            r.kit.keep_picture(key, px.bgra, px.w, px.h)
+            if r.wanted.is_empty() { r.search_again(now, false) }
+        }
+    } else if r.stale_menu {
+        r.stale_menu = false
+        r.start_menu = win.start_items()
+    }
+}
+
+/// Makes screen, keyboard and islands match the model, after something happened.
+fn Running.refresh(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } { r.settle(false, now) }
+
+/// The same after the user asked for it, which also takes the keyboard from somebody else's window.
+fn Running.follow(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } { r.settle(true, now) }
+
+fn Running.settle(mut r: Running, insist: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.desk.arrange(mut r.kit, now)
+    r.hands.watch(r.desk.scene)
+    r.cover_strands()
+    r.mark_focus()
+    r.soon(now + SECOND * 7 / 10, .LookOver)
+    r.guard.note(r.places())
+    r.soon(now + 2 * SECOND, .Remember)
+    if !r.desk.far && !r.is_open() { r.desk.focus_real(insist) }
+    if r.desk.scene.focus is .Some(id) {
+        r.recent.retain { x => x != id }
+        loom.place(mut r.recent, 0, id)
+        r.calls.retain { x => x != id }
+    }
+    r.draw_islands(now)
+}
+
+/// While a window is in the air, lights the place it would take.
+fn Running.show_landing(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let held = r.hands.carrying()
+    let id = held ?? r.carried
+    if id == 0 || (held.is_none() && now < r.next_look) { return }
+    r.next_look = now + SECOND / 40
+    let p = win.Point {}
+    let _ = win.User.cursor_pos(mut p)
+    let landing = r.desk.world.drop_at(id, p.x, p.y)
+    let light = r.desk.light_of(id)
+    for m in r.desk.world.monitors {
+        if m.bounds.contains(p.x, p.y) {
+            r.hint.show(mut r.kit, r.desk.world.landing_mark(landing), light, m, now)
+            return
+        }
+    }
+}
+
+/// The islands step aside on the monitors that a program has taken whole, unless one of them is open.
+fn Running.cover_strands(mut r: Running) needs { win.Os } {
+    for i in 0..r.strands.len() {
+        let monitor = r.strands[i].monitor
+        let full = r.strands[i].covered
+        for s in r.desk.scene.seats { if s.kind is .Fullscreen && s.shown && s.monitor == monitor { full = true } }
+        r.strands[i].step_aside(full && !r.desk.far && !(r.is_open() && r.open_on == monitor))
+    }
+}
+
+/// Two arranging the same windows is one too many: while we do it, Windows does not.
+fn Running.hush_windows(mut r: Running, hush: bool) needs { win.Os } {
+    if hush && !r.hushed && win.windows_arranges() {
+        win.let_windows_arrange(false)
+        r.hushed = true
+    } else if !hush && r.hushed {
+        win.let_windows_arrange(true)
+        r.hushed = false
+    }
+}
+
+/// Leaves the taskbar as `to` says, and as it was when that is the usual way.
+fn Running.dress_taskbar(mut r: Running, to: loom.TaskbarStyle) needs { win.Os, std.Unsafe } {
+    if to == r.bar_style { return }
+    if r.bar_style is .Transparent { win.clear_taskbars(false) }
+    if r.bar_before is .Some(state) {
+        win.set_taskbar_state(state)
+        r.bar_before = .None
+    }
+    if to is .Transparent { win.clear_taskbars(true) }
+    if to is .Hidden {
+        r.bar_before = .Some(win.taskbar_state())
+        win.set_taskbar_state(1)
+    }
+    r.bar_style = to
+}
+
+/// Lights the window you are in. While things move the stage is in front, so the glow waits.
+fn Running.mark_focus(mut r: Running) needs { win.Os, std.Unsafe } {
+    let moving = r.desk.far
+    for s in r.desk.stages { if s.is_up() { moving = true } }
+    let how = r.desk.settings.look.focus
+    let id: u64 = 0
+    let at = loom.Rect {}
+    let scale: f32 = 1.0
+    let light = glass.PLAIN_LIGHT
+    for s in r.desk.scene.seats {
+        if r.desk.scene.focus != .Some(s.id) || s.kind is .Fullscreen { continue }
+        id = s.id
+        at = s.rect
+        light = r.desk.light_of(s.id)
+        for m in r.desk.world.monitors { if m.id == s.monitor { scale = m.scale.to_f32() } }
+    }
+    if moving { r.aura.dim() }
+    r.aura.mark(mut r.kit, id, light, at, scale, if moving && how is .Aura { .Thread } else { how })
+}
+
+/// Opens or closes the overview.
+fn Running.look_from_afar(mut r: Running, far: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.desk.far == far || (far && !r.kit.has_stage()) { return }
+    r.desk.far = far
+    r.desk.hover = .None
+    for (monitor, h) in r.lenses {
+        if far { win.show(h) } else { win.hide(h) }
+        if far && r.desk.world.focused_monitor() == .Some(monitor) {
+            let _ = win.User.send_input(1, [win.Input { kind: 0 }], 40)
+            let _ = win.User.set_foreground(h)
+        }
+    }
+    if far { for s in r.strands { s.raise() } }
+    r.follow(now)
+}
+
+/// Whether an island is open and has the keyboard.
+fn Running.is_open(r: Running) -> bool { r.search.is_some() || r.panel.is_some() || r.status.is_some() }
+
+fn theme_for(look: loom.Look, light_system: bool) -> glass.Theme {
+    let light = match look.appearance { .Auto => light_system, .Light => true, .Dark => false }
+    if light { glass.PORCELAIN } else { glass.OBSIDIAN }
+}
+
+fn Running.theme(r: Running) -> glass.Theme { theme_for(r.desk.settings.look, r.light_system) }
+
+fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.minute = now + win.until_next_minute().to_u64() * SECOND + SECOND / 20
+    let clock = win.time_text()
+    let date = if r.lang is .Es { short_date(win.today()) } else { win.date_text() }
+    let battery = win.battery()
+    for i in 0..r.strands.len() {
+        let b = bar_of(r.desk, r.strands[i].monitor, r.peek, r.calls)
+        b.clock = clock.clone()
+        b.date = date.clone()
+        b.battery = battery
+        b.lang = r.lang
+        b.theme = r.theme()
+        b.light = glass.shine(b.light, b.theme)
+        b.saying = r.saying.clone()
+        b.paused = r.paused
+        b.wide = r.strands[i].bounds.w.to_f32() / r.strands[i].scale
+        b.groups = fitted(std.mem.replace(mut b.groups, []), b.shown, b.wide * 0.5)
+        b.loud = r.loud
+        if r.desk.world.focused_monitor() == .Some(r.strands[i].monitor) { r.titled = b.title.clone() }
+        let open: Option<(u64, u64)> = .None
+        if r.is_open() && r.open_on == r.strands[i].monitor {
+            b.search = r.search.clone()
+            b.panel = r.panel.clone()
+            b.status = r.status.clone()
+            open = .Some((r.typing, if r.status.is_some() { RIGHT } else { MIDDLE }))
+        }
+        r.strands[i].show(mut r.kit, b, open, now)
+    }
+}
+
+/// What the islands of a monitor say.
+fn bar_of(d: Desk, monitor: u64, peek: u64, calls: Vec<u64>) -> Bar needs { win.User } {
+    let shown = d.world.shown_on(monitor) ?? 1
+    let here = d.world.focused_monitor() == .Some(monitor)
+    let groups: Vec<Group> = []
+    let bounds = d.bounds_of(monitor)
+    for s in d.world.spaces {
+        if s.host != monitor { continue }
+        let cells: Vec<Cell> = []
+        for seat in d.scene.seats {
+            if seat.space != s.number { continue }
+            cells.push(Cell { window: seat.id, icon: d.icon_of(seat.id), seen: seat.rect.touches(bounds), focused: s.number == shown && s.focused() == .Some(seat.id), calls: calls.contains(seat.id) })
+        }
+        if cells.is_empty() && s.number != shown && s.name.is_none() { continue }
+        groups.push(Group { number: s.number, name: s.name.clone() ?? "", cells })
+    }
+    let b = Bar { groups, shown, shows: d.settings.island }
+    let focus = if here { d.scene.focus } else { space_named(d, shown) }
+    // Pointing at an icon asks what it is.
+    let named: Option<u64> = .None
+    for g in b.groups { for c in g.cells { if c.window == peek { named = .Some(peek) } } }
+    let about = if named.is_some() { named } else { focus }
+    if about is .Some(id) {
+        if d.program_of(id) is .Some(p) {
+            b.app_name = p.name.clone()
+            b.light = match d.settings.look.light { .App => p.light, .Color(c) => 0xFF00_0000 | c }
+        }
+        b.title = tidy_title(win.title_of(id), b.app_name)
+        b.window = id
+    }
+    b
+}
+
+fn space_named(d: Desk, number: u32) -> Option<u64> {
+    for s in d.world.spaces { if s.number == number { return s.focused() } }
+    .None
+}
+
+/// The title without the program's own name at its end, which is already on the island, and without the
+/// sign at its start that terminals turn round while something is at work.
+fn tidy_title(raw: str, app_name: str) -> str {
+    // Edge writes its own name with an invisible space in it.
+    let title = raw.replace("\u{200B}", "")
+    let at = title.find(" ") ?? 0
+    if at > 0 && turns(title[..at]) { title = title[at + 1..].clone() }
+    for mark in [" - ", " — ", " – ", " | "] {
+        let tail = "$mark$app_name"
+        if !app_name.is_empty() && title.ends_with(tail) { return title[..title.len() - tail.len()].clone() }
+    }
+    if title == app_name { "" } else { title.clone() }
+}
+
+/// Whether it is one of the signs that programs turn round while they work: dots of braille, quarters
+/// of a circle, little stars.
+fn turns(sign: str) -> bool {
+    let n: u64 = 0
+    for c in sign.chars() {
+        let u: u32 = c
+        if !((u >= 0x2800 && u <= 0x28FF) || (u >= 0x25D0 && u <= 0x25D3) || (u >= 0x2722 && u <= 0x274B) || u == 0xB7) { return false }
+        n += 1
+    }
+    n == 1
+}
+
+test "a title is what the window is about" {
+    assert tidy_title("On looms - Microsoft\u{200B} Edge", "Microsoft Edge") == "On looms"
+    assert tidy_title("Paint", "Paint") == "" && tidy_title("● main.rs - Code", "Code") == "● main.rs"
+    for sign in ["⠋", "⠙", "✳", "✻", "◐", "·"] { assert tidy_title("$sign Building", "WezTerm") == "Building" }
+    assert tidy_title("⠋", "WezTerm") == "⠋" && tidy_title("a b", "WezTerm") == "a b"
+}
+
+// ---------------------------------------------------------------- messages
+
+fn Running.hear(mut r: Running, m: win.Msg) needs { Outside, std.Unsafe, glass.Ruler } {
+    // Windows repeats a paint request until somebody answers it, and would never let us sleep.
+    if m.message == win.WM_PAINT {
+        let _ = win.User.dispatch_message(m)
+        return
+    }
+    let now = win.now_ns()
+    if m.message == win.WM_EVENT && m.hwnd == 0 {
+        r.happened(m.lparam.to_u32(), m.wparam, now)
+        return
+    }
+    if m.message == win.WM_HOTKEY {
+        if m.wparam < r.hotkeys.len() {
+            // Alt or Win alone, let go after a shortcut, would open a menu.
+            if !r.paused && (r.desk.settings.shortcuts[m.wparam].chord.mods & (loom.MOD_ALT | loom.MOD_WIN)) != 0 { win.mask_modifier() }
+            r.obey(r.hotkeys[m.wparam], now)
+        }
+        return
+    }
+    if m.hwnd == r.control {
+        if m.message == r.taskbar_message { r.start_over_bars(now) }
+        if m.message == r.shell_message { r.shell(m.wparam.to_u32(), m.lparam.to_u64(), now) }
+        if m.message == WM_COMMAND_INDEX {
+            let all = loom.Command.every()
+            if m.wparam < all.len() {
+                note(r, "command ${all[m.wparam].name()}")
+                r.obey(all[m.wparam], now)
+            }
+        }
+        if m.message == WM_DUMP {
+            let text = r.describe()
+            if m.wparam == 0 { std.sys.Stdio.eprintln(text.trim_end()) } else { win.send_text(m.wparam, text) }
+        }
+        if m.message == win.WM_INPUT_NOTE { r.input_note(win.heard(m.wparam, m.lparam), m.x, m.y, now) }
+        if m.message == win.WM_RELAY + win.WM_DISPLAYCHANGE || m.message == win.WM_RELAY + win.WM_SETTINGCHANGE || m.message == win.WM_RELAY + win.WM_DPICHANGED {
+            r.stale_haze = true
+            let light = win.system_is_light()
+            if light != r.light_system {
+                r.light_system = light
+                r.renew_panel(now)
+                r.draw_islands(now)
+            }
+            if r.screens_changed() { r.refresh(now) }
+        }
+        if m.message == win.WM_RELAY + win.WM_ENDSESSION && m.wparam != 0 { r.leaving = true }
+        if m.message == win.WM_RELAY + win.WM_POWERBROADCAST { r.draw_islands(now) }
+        return
+    }
+    if m.hwnd == r.typing && r.typed(m, now) { return }
+    for i in 0..r.strands.len() {
+        if r.strands[i].fullscreen_news(m) is .Some(away) {
+            r.strands[i].covered = away
+            r.cover_strands()
+            r.soon(now + SECOND * 15 / 100, .LookOver)
+            return
+        }
+        if r.strands[i].owns(m.hwnd) {
+            let monitor = r.strands[i].monitor
+            if r.strands[i].mouse(mut r.kit, m, now) is .Some(t) {
+                if t is .Status { r.start_status(monitor, now) } else { r.tapped(t, now) }
+            }
+            return
+        }
+    }
+    for (_, h) in r.lenses {
+        if h == m.hwnd {
+            r.through_lens(m, now)
+            return
+        }
+    }
+    let _ = win.User.translate_message(m)
+    let _ = win.User.dispatch_message(m)
+}
+
+/// Mouse and keyboard in the overview.
+fn Running.through_lens(mut r: Running, m: win.Msg, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if !r.desk.far { return }
+    let shift = (win.User.key_state(0x10).to_i32() & 0x8000) != 0
+    match m.message {
+        // WM_KEYDOWN
+        0x0100 => match m.wparam {
+            0x25 => r.obey(if shift { .Carry(.Left) } else { .Focus(.Left) }, now)
+            0x26 => r.obey(if shift { .Carry(.Up) } else { .Focus(.Up) }, now)
+            0x27 => r.obey(if shift { .Carry(.Right) } else { .Focus(.Right) }, now)
+            0x28 => r.obey(if shift { .Carry(.Down) } else { .Focus(.Down) }, now)
+            0x24 => r.obey(.FocusFirst, now)
+            0x23 => r.obey(.FocusLast, now)
+            0x2E => r.obey(.Close, now)
+            0x0D | 0x1B | 0x20 => r.look_from_afar(false, now)
+            _ => if m.wparam >= 0x31 && m.wparam <= 0x39 { r.obey(.Space((m.wparam - 0x30).to_u32()), now) }
+        }
+        // WM_LBUTTONDOWN
+        0x0201 => {
+            r.desk.pick_up(m.x, m.y)
+            let _ = win.User.set_capture(m.hwnd)
+        }
+        // WM_MBUTTONUP closes, as on the tabs of a browser.
+        0x0208 => if r.desk.far_at(m.x, m.y).0 is .Some(id) { let _ = win.User.post_message(id, win.WM_CLOSE, 0, 0) }
+        // WM_MOUSEMOVE
+        0x0200 => {
+            if r.desk.carried.is_some() {
+                r.desk.carry(mut r.kit, m.x, m.y, now)
+                return
+            }
+            let (over, _) = r.desk.far_at(m.x, m.y)
+            if over != r.desk.hover {
+                r.desk.hover = over
+                r.desk.remark(mut r.kit, now)
+            }
+        }
+        // WM_MOUSEWHEEL
+        0x020A => r.obey(if (m.wparam >> 16).to_i16() > 0 { .Focus(.Up) } else { .Focus(.Down) }, now)
+        // WM_LBUTTONUP
+        0x0202 => {
+            let _ = win.User.release_capture()
+            let held: u64 = if r.desk.carried is .Some(c) { c.id } else { 0 }
+            if r.desk.put_down() {
+                for s in r.desk.stages { s.unhand(r.kit, held) }
+                r.desk.hover = .None
+                r.refresh(now)
+                return
+            }
+            let (over, card) = r.desk.far_at(m.x, m.y)
+            if over is .Some(id) {
+                let _ = r.desk.world.focused_by_os(id)
+            } else if card is .Some(n) {
+                let _ = r.desk.world.run(.Space(n))
+            }
+            r.look_from_afar(false, now)
+        }
+        _ => {}
+    }
+}
+
+fn Running.tapped(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    match t {
+        .Window(id) => {
+            let _ = r.desk.world.focused_by_os(id)
+            r.follow(now)
+        }
+        .Space(n) => r.obey(.Space(n), now)
+        .Shut(id) => { let _ = win.User.post_message(id, win.WM_CLOSE, 0, 0) }
+        .Peek(id) => if id != r.peek {
+            r.peek = id
+            r.draw_islands(now)
+        }
+        .Menu => r.obey(.Settings, now)
+        .Found(i) => r.choose(i, now)
+        _ => r.act(t, now)
+    }
+}
+
+// ---------------------------------------------------------------- the search
+
+fn Running.start_search(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.fold(now)
+    r.open_on = r.desk.world.focused_monitor() ?? 0
+    r.search = .Some(Search {})
+    r.search_again(now, true)
+    r.take_keyboard()
+}
+
+/// Closes it; `back` returns the keyboard to the window you were in.
+fn Running.end_search(mut r: Running, back: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.search.is_none() { return }
+    r.search = .None
+    r.wanted.clear()
+    r.stale_menu = true
+    r.draw_islands(now)
+    r.soon(now + r.kit.span(0.4), .Cover)
+    win.hide(r.typing)
+    if back { r.desk.focus_real(true) }
+}
+
+fn Running.entries(r: Running) -> Vec<Entry> needs { win.User } {
+    let out: Vec<Entry> = []
+    let windows: Vec<u64> = r.recent.clone()
+    for s in r.desk.scene.seats { if !windows.contains(s.id) { windows.push(s.id) } }
+    // The one you are in goes last, so that Enter alone takes you back to the one before.
+    if r.desk.scene.focus is .Some(id) {
+        windows.retain { x => x != id }
+        windows.push(id)
+    }
+    for id in windows {
+        if !r.desk.manages(id) { continue }
+        let name: str = ""
+        if r.desk.program_of(id) is .Some(p) { name = p.name.clone() }
+        out.push(Entry { hit: .Window(id), title: name.clone(), detail: tidy_title(win.title_of(id), name), icon: r.desk.icon_of(id) })
+    }
+    for i in 0..r.start_menu.len() {
+        let key = glass.name_key(r.start_menu[i].target)
+        out.push(Entry { hit: .Program(i), title: r.start_menu[i].name.clone(), detail: r.lang.say("Programa", "Program"), icon: if r.kit.has_picture(key) { key } else { 0 } })
+    }
+    for c in loom.Command.every() {
+        if c == .Search { continue }
+        let chord: Option<loom.Chord> = .None
+        for s in r.desk.settings.shortcuts { if s.command == c && chord.is_none() { chord = .Some(s.chord) } }
+        out.push(Entry { hit: .Do(c), title: r.lang.command(c), detail: r.lang.say("Acción", "Action"), chord })
+    }
+    out
+}
+
+/// Looks again, keeping the pick unless the text changed.
+fn Running.search_again(mut r: Running, now: u64, fresh: bool) needs { Outside, std.Unsafe, glass.Ruler } {
+    let entries = r.entries()
+    let taken = std.mem.replace(mut r.search, .None)
+    let .Some(s) = move taken else { return }
+    let pick = s.pick
+    s.look(entries)
+    if !fresh && pick < s.found.len() { s.pick = pick }
+    for f in s.found {
+        if f.hit is .Program(i) {
+            let key = glass.name_key(r.start_menu[i].target)
+            if !r.kit.has_picture(key) { r.wanted.push((key, r.start_menu[i].target.clone())) }
+        }
+    }
+    r.search = .Some(move s)
+    r.draw_islands(now)
+}
+
+/// A message for the window that types. False when it is only about the mouse.
+fn Running.typed(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
+    if m.message == win.WM_RELAY + win.WM_ACTIVATE {
+        if (m.wparam & 0xFFFF) == 0 {
+            r.end_search(false, now)
+            r.end_panel(false, now)
+            r.end_status(false, now)
+        }
+        return true
+    }
+    if r.panel.is_some() { return r.typed_in_panel(m, now) }
+    if r.status.is_some() { return r.typed_in_status(m, now) }
+    if m.message == win.WM_KEYDOWN {
+        let _ = win.User.translate_message(m)
+        let ctrl = (win.User.key_state(0x11).to_i32() & 0x8000) != 0
+        match m.wparam {
+            0x1B => r.end_search(true, now)
+            0x0D => if r.search is .Some(s) { r.choose(s.pick, now) }
+            0x26 => r.move_pick(-1, now)
+            0x28 | 0x09 => r.move_pick(1, now)
+            0x08 => {
+                let taken = std.mem.replace(mut r.search, .None)
+                if move taken is .Some(s) {
+                    if ctrl { s.erase_word() } else { s.erase() }
+                    r.search = .Some(move s)
+                }
+                r.search_again(now, true)
+            }
+            _ => {}
+        }
+        return true
+    }
+    if m.message == win.WM_CHAR {
+        if m.wparam >= 32 && m.wparam != 127 {
+            let taken = std.mem.replace(mut r.search, .None)
+            if move taken is .Some(s) {
+                s.text.push(std.utf16.utf16_to_utf8_lossy([m.wparam.to_u16()]))
+                r.search = .Some(move s)
+            }
+            r.search_again(now, true)
+        }
+        return true
+    }
+    false
+}
+
+fn Running.move_pick(mut r: Running, by: i32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let taken = std.mem.replace(mut r.search, .None)
+    if move taken is .Some(s) {
+        s.step(by)
+        r.search = .Some(move s)
+    }
+    r.draw_islands(now)
+}
+
+fn Running.choose(mut r: Running, i: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let hit: Option<Hit> = .None
+    if r.search is .Some(s) { if i < s.found.len() { hit = .Some(s.found[i].hit) } }
+    let .Some(h) = hit else { return }
+    match h {
+        .Window(id) => {
+            r.end_search(false, now)
+            let _ = r.desk.world.focused_by_os(id)
+            r.follow(now)
+        }
+        .Program(at) => {
+            let target = r.start_menu[at].target.clone()
+            r.end_search(false, now)
+            let _ = win.open_target(target)
+        }
+        .Do(c) => {
+            r.end_search(true, now)
+            r.obey(c, now)
+        }
+    }
+}
+
+fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.paused && c != .Pause && c != .Quit { return }
+    if r.practise(c, now) { return }
+    match r.desk.world.run(c) {
+        .None => {}
+        .Changed => r.follow(now)
+        .Ask(what) => match what {
+            .Quit => r.leaving = true
+            .Close => if r.desk.scene.focus is .Some(id) { let _ = win.User.post_message(id, win.WM_CLOSE, 0, 0) }
+            .Pause => {
+                r.paused = !r.paused
+                r.listen_input()
+                r.hush_windows(!r.paused)
+                r.draw_islands(now)
+            }
+            .Settings => if r.panel.is_some() && r.tour().is_none() { r.end_panel(true, now) } else { r.start_panel(.Strip, .None, now) }
+            .Welcome => r.start_panel(.General, .Some(Tour {}), now)
+            .Reload => r.read_settings(now)
+            .Overview => r.look_from_afar(!r.desk.far, now)
+            .Search => if r.search.is_some() { r.end_search(true, now) } else { r.start_search(now) }
+            _ => {}
+        }
+    }
+}
+
+/// Windows that come and go, as the taskbar hears about them.
+fn Running.shell(mut r: Running, code: u32, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.paused { return }
+    // Flashing: it wants you to go there.
+    if code == 0x8006 {
+        if r.desk.manages(id) && r.desk.scene.focus != .Some(id) && !r.calls.contains(id) {
+            r.calls.push(id)
+            r.draw_islands(now)
+        }
+        return
+    }
+    match code & 0x7FFF {
+        // Created
+        1 => r.came(id, now)
+        // Gone, or hidden by its program
+        2 => r.gone(id, now)
+        // Being maximised or minimised, with its button or a shortcut of Windows
+        5 => r.soon(now + SECOND * 25 / 100, .LookOver)
+        // Title or icon changed
+        6 => if r.desk.scene.focus == .Some(id) { r.title_changed(now) } else if !r.desk.manages(id) { if r.desk.appeared(id) { r.refresh(now) } }
+        _ => {}
+    }
+}
+
+/// A window is new, or back. Some are not themselves yet when we hear of them, and are looked at again.
+fn Running.came(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.desk.appeared(id) { r.refresh(now) } else if !r.desk.manages(id) { r.newcomers.push((now + 40_000_000, id, 0)) }
+}
+
+/// A window has gone, or is out of sight for a while. The one beside it gets the keyboard.
+fn Running.gone(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let mine = r.desk.scene.focus == .Some(id)
+    if !r.desk.left(id) { return }
+    r.calls.retain { x => x != id }
+    if mine { r.hold = now + SECOND / 4 }
+    r.refresh(now)
+}
+
+/// The title of the window in hand is another one. Some programs write there many times a second what
+/// they are doing, so it is read four times a second at most, and only drawn when it says something new.
+fn Running.title_changed(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if now < r.next_title {
+        r.soon(r.next_title, .Retitle)
+        return
+    }
+    r.next_title = now + SECOND / 4
+    let .Some(id) = r.desk.scene.focus else { return }
+    let name: str = if r.desk.program_of(id) is .Some(p) { p.name.clone() } else { "" }
+    if tidy_title(win.title_of(id), name) != r.titled { r.draw_islands(now) }
+}
+
+fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.paused { return }
+    match event {
+        // EVENT_FOREGROUND. By the time we hear it, the focus may have moved on again.
+        0x0003 => if win.User.foreground() == id {
+            // The window you were in has just gone and Windows gave the keyboard to any other. The one
+            // beside it is the one you want.
+            if r.desk.scene.focus is .Some(was) {
+                if was != id && !win.is_there(was) && r.desk.manages(was) {
+                    r.gone(was, now)
+                    return
+                }
+            }
+            // A dialog stands for the window it belongs to.
+            let owner = win.root_owner(id)
+            if owner != id && r.desk.manages(owner) {
+                if r.desk.scene.focus != .Some(owner) && r.desk.world.focused_by_os(owner) { r.refresh(now) }
+            } else if !r.desk.manages(id) && r.desk.appeared(id) { r.refresh(now) } else if r.desk.manages(id) && r.desk.scene.focus != .Some(id) {
+                // Its program may hand the keyboard to another window of its own after we have: unless a
+                // click did it, it goes back to the one beside.
+                if now < r.hold && !held(0x01) { r.desk.focus_real(false) } else if r.desk.world.focused_by_os(id) { r.refresh(now) }
+            }
+        }
+        // EVENT_MINIMIZE_START, EVENT_CLOAKED
+        0x0016 | 0x8017 => r.gone(id, now)
+        // EVENT_MINIMIZE_END, EVENT_UNCLOAKED
+        0x0017 | 0x8018 => r.came(id, now)
+        // EVENT_MOVED
+        0x800B => if r.desk.manages(id) { r.soon(now + SECOND * 15 / 100, .LookOver) }
+        // EVENT_DRAG_START
+        0x000A => {
+            r.dragging = true
+            r.carried = if r.desk.manages(id) && taken_whole(id) { id } else { 0 }
+            r.next_look = now + SECOND / 10
+            r.aura.dim()
+        }
+        // EVENT_DRAG_END
+        0x000B => {
+            let whole = r.carried == id
+            r.dragging = false
+            r.carried = 0
+            r.hint.close(r.kit)
+            if r.desk.dropped(id, whole) { r.refresh(now) } else { r.mark_focus() }
+        }
+        _ => {}
+    }
+}
+
+/// The shell has started again: our strips of screen and what we did to its taskbar are gone.
+fn Running.start_over_bars(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    for s in r.strands { s.reserve() }
+    let style = r.desk.settings.taskbar
+    r.bar_style = .Standard
+    r.bar_before = .None
+    r.dress_taskbar(style)
+    let _ = r.desk.read_screens(r.kit)
+    r.refresh(now)
+}
+
+/// Monitors, scale or work area may have changed.
+fn Running.screens_changed(mut r: Running) -> bool needs { win.Os, std.Unsafe } {
+    if !r.desk.read_screens(r.kit) { return false }
+    let same = r.strands.len() == r.desk.world.monitors.len()
+    for i in 0..r.strands.len() {
+        if same {
+            let m = r.desk.world.monitors[i]
+            let s = r.strands[i]
+            if s.monitor != m.id || s.bounds != m.bounds || s.scale != m.scale.to_f32() { same = false }
+        }
+    }
+    if same { return true }
+    for s in mut r.strands { s.close(r.kit) }
+    r.strands.clear()
+    for (_, h) in r.lenses { let _ = win.User.destroy_window(h) }
+    r.lenses.clear()
+    for m in r.desk.world.monitors {
+        r.strands.push(Strand.open(r.kit, m))
+        r.lenses.push((m.id, win.create(.Panel, "loomwm overview", m.bounds.x, m.bounds.y, m.bounds.w, m.bounds.h)))
+    }
+    // Reserving the top of each monitor has just changed its work area.
+    let _ = r.desk.read_screens(r.kit)
+    true
+}
+
+/// Lets go of every shortcut.
+fn Running.free_keys(mut r: Running) needs { win.Os } {
+    for i in 0..r.hotkeys.len() { let _ = win.User.unregister_hotkey(r.control, i.to_i32()) }
+    r.hotkeys.clear()
+}
+
+fn Running.bind_keys(mut r: Running) needs { win.Os } {
+    r.free_keys()
+    r.taken.clear()
+    for s in r.desk.settings.shortcuts {
+        // Win32 numbers them alt 1, ctrl 2, shift 4, win 8, like ours; 0x4000: once per press.
+        if win.User.register_hotkey(r.control, r.hotkeys.len().to_i32(), s.chord.mods.to_u32() | 0x4000, s.chord.vk().to_u32()) == 0 { r.taken.push(s.command) }
+        r.hotkeys.push(s.command)
+    }
+}
+
+/// A plain account of what we think is going on.
+fn Running.describe(r: Running) -> str needs { win.Os } {
+    let d = r.desk
+    let out: str = ""
+    for m in d.world.monitors { out.push("monitor ${m.name} ${m.bounds} work ${m.work} scale ${m.scale} shows ${d.world.shown_on(m.id) ?? 0}\n") }
+    for s in d.scene.seats {
+        let real = to_rect(win.frame_of(s.id))
+        let name = if d.program_of(s.id) is .Some(p) { p.name.clone() } else { "?" }
+        let mark = if d.scene.focus == .Some(s.id) { "*" } else { " " }
+        out.push("$mark w${s.space} ${s.kind} shown=${s.shown} want ${s.rect.x},${s.rect.y} ${s.rect.w}x${s.rect.h} real ${real.x},${real.y} ${real.w}x${real.h} $name | ${win.title_of(s.id)}\n")
+    }
+    out
+}
+
+fn Running.finish(mut r: Running) needs { win.Os, std.sys.Fs, std.Unsafe, glass.Ruler } {
+    r.hands.stop()
+    r.hint.close(r.kit)
+    for h in r.hooks { let _ = win.User.unhook_events(h) }
+    let _ = r.desk.stop_watching(std.u64.MAX)
+    let _ = win.User.deregister_shell_hook(r.control)
+    for s in mut r.strands { s.farewell(mut r.kit, win.now_ns()) }
+    r.keep_desk()
+    r.desk.give_back()
+    win.Kernel.sleep((r.kit.span(0.21) / 1_000_000).to_u32())
+    r.aura.close()
+    r.dress_taskbar(.Standard)
+    r.hush_windows(false)
+    for s in mut r.desk.stages { s.close(r.kit) }
+    for s in mut r.strands { s.close(r.kit) }
+    for (_, h) in r.lenses { let _ = win.User.destroy_window(h) }
+    let _ = win.User.destroy_window(r.typing)
+    let _ = win.User.destroy_window(r.control)
+    r.guard.goodbye()
+}

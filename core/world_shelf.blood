@@ -1,0 +1,147 @@
+/// Windows put aside for a while: minimised, hidden by their program, or on another virtual desktop.
+/// They leave the strip, and when they come back they take the place they had among the others.
+namespace loom
+
+pub struct Shelved {
+    pub id: u64
+    pub space: u32
+    pub share: f64
+    pub wide: bool
+    /// Where it floated, if it did.
+    pub floating: Option<Rect>
+    /// Its workspace from left to right when it left, those already put aside included.
+    pub line: Vec<u64>
+}
+
+fn shelf_index(w: World, id: u64) -> Option<u64> {
+    for i in 0..w.shelf.len() { if w.shelf[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn index_in(ids: Vec<u64>, id: u64) -> Option<u64> {
+    for i in 0..ids.len() { if ids[i] == id { return .Some(i) } }
+    .None
+}
+
+/// A workspace from left to right as it was before anything was put aside.
+fn line_of(w: World, number: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if space_index(w, number) is .Some(s) { out = w.spaces[s].strip.ids() }
+    for x in w.shelf {
+        if x.space == number && x.floating.is_none() { place(mut out, place_in(out, x.line, x.id), x.id) }
+    }
+    out
+}
+
+/// Where `id` goes among `present`, keeping the order of `line`: after the nearest one that was
+/// before it, or else before the nearest one that was after it.
+fn place_in(present: Vec<u64>, line: Vec<u64>, id: u64) -> u64 {
+    let at = index_in(line, id) ?? line.len()
+    for back in 1..=at {
+        if index_in(present, line[at - back]) is .Some(i) { return i + 1 }
+    }
+    for i in at + 1..line.len() {
+        if index_in(present, line[i]) is .Some(j) { return j }
+    }
+    present.len()
+}
+
+pub fn World.is_shelved(w: World, id: u64) -> bool { shelf_index(w, id).is_some() }
+
+/// Puts a window aside. False when it was not managed.
+pub fn World.shelve(mut w: World, id: u64) -> bool {
+    let .Some(s) = locate(w, id) else { return w.close(id) }
+    let number = w.spaces[s].number
+    let line = line_of(w, number)
+    let from = current_number(w)
+    let .Some(t) = take_window(mut w, id) else { return false }
+    // One that was out of the pocket does not go back into it by itself.
+    if w.pocket is .Some(p) { if p.id == id { w.pocket = .None } }
+    w.shelf.push(Shelved { id, space: number, share: t.share, wide: t.wide, floating: t.floating, line: move line })
+    learn(mut w, Least { id, w: 0, h: 0 })
+    finish(mut w, from)
+    true
+}
+
+/// Brings a window back to its place and focuses it. `o` says what is known of it now.
+pub fn World.unshelve(mut w: World, o: Opening) -> bool {
+    let .Some(i) = shelf_index(w, o.id) else { return false }
+    if w.monitors.is_empty() || is_managed(w, o.id) { return false }
+    let from = current_number(w)
+    let line = line_of(w, w.shelf[i].space)
+    let .Some(x) = w.shelf.try_remove(i) else { return false }
+    learn(mut w, Least { id: o.id, w: o.least_w, h: o.least_h })
+    let s = ensure_space(mut w, x.space, w.active)
+    if x.floating is .Some(rect) {
+        add_float(mut w, s, o.id, rect, true)
+    } else {
+        // Counted in columns: the place after the nearest one on its left that is there.
+        let at: u64 = 0
+        let mine = index_in(line, o.id) ?? 0
+        for before in 0..mine {
+            if w.spaces[s].strip.find(line[before]) is .Some((c, _)) { at = std.num.max(at, c + 1) }
+        }
+        w.spaces[s].strip.insert_column(at, Column { tiles: [Tile { id: o.id }], share: x.share, wide: x.wide })
+        w.spaces[s].floating_focus = false
+    }
+    reveal_window(mut w, o.id)
+    finish(mut w, from)
+    true
+}
+
+/// A window put aside is gone for good.
+pub fn World.forget_shelved(mut w: World, id: u64) { w.shelf.retain { x => x.id != id } }
+
+fn order(w: World) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for s in w.scene().seats { if s.kind is .Tiled { out.push(s.id) } }
+    out
+}
+
+fn four() -> World {
+    let w = World.new(Layout {})
+    w.set_monitors([Monitor { id: 7, name: "A", bounds: Rect.of(0, 0, 1920, 1080), work: Rect.of(0, 44, 1920, 988), primary: true }])
+    for id in 1..=4u64 { assert w.open(Opening { id }) }
+    w
+}
+
+test "everything minimised comes back in the order it had, whoever comes first" {
+    for back in [[1u64, 2, 3, 4], [4, 3, 2, 1], [3, 1, 4, 2]] {
+        let w = four()
+        for id in [2u64, 4, 1, 3] { assert w.shelve(id) }
+        assert order(w).is_empty()
+        for id in back { assert w.unshelve(Opening { id }) }
+        assert order(w) == [1, 2, 3, 4]
+    }
+}
+
+test "a window comes back beside its old neighbours, with its width, among newer ones" {
+    let w = four()
+    assert w.focused_by_os(2) && w.run(.WidthNext) == .Changed
+    let was: i32 = 0
+    for s in w.scene().seats { if s.id == 2 { was = s.rect.w } }
+    assert w.shelve(2) && w.focused_by_os(4) && w.open(Opening { id: 5 })
+    assert order(w) == [1, 3, 4, 5]
+    assert w.unshelve(Opening { id: 2 })
+    assert order(w) == [1, 2, 3, 4, 5] && w.scene().focus == .Some(2)
+    for s in w.scene().seats { if s.id == 2 { assert s.rect.w == was } }
+}
+
+test "a floating window floats where it did, and one that died is forgotten" {
+    let w = four()
+    assert w.run(.Float) == .Changed
+    let rect = Rect {}
+    for s in w.scene().seats { if s.id == 4 { rect = s.rect } }
+    assert w.shelve(4) && w.is_shelved(4) && w.unshelve(Opening { id: 4 })
+    for s in w.scene().seats { if s.id == 4 { assert s.kind is .Floating && s.rect == rect } }
+    assert w.shelve(4)
+    w.forget_shelved(4)
+    assert !w.is_shelved(4) && !w.unshelve(Opening { id: 4 })
+}
+
+test "a window put aside from another workspace returns to it" {
+    let w = four()
+    assert w.run(.SendTo(2)) == .Changed && w.run(.Space(1)) == .Changed
+    assert w.shelve(4) && w.unshelve(Opening { id: 4 })
+    for s in w.scene().seats { if s.id == 4 { assert s.space == 2 && s.shown } }
+}

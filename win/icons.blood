@@ -1,0 +1,125 @@
+/// App icons as pixels.
+namespace win
+
+@derive(Copy, Default)
+@repr(C)
+struct BitmapInfo {
+    kind: i32 = 0
+    width: i32 = 0
+    height: i32 = 0
+    stride: i32 = 0
+    planes: u16 = 0
+    bits: u16 = 0
+    data: u64 = 0
+}
+
+@derive(Copy)
+@repr(C)
+struct DibHeader {
+    size: u32 = 40
+    width: i32 = 0
+    height: i32 = 0
+    planes: u16 = 1
+    bits: u16 = 32
+    compression: u32 = 0
+    image: u32 = 0
+    ppm_x: i32 = 0
+    ppm_y: i32 = 0
+    used: u32 = 0
+    important: u32 = 0
+    colors: u32 = 0
+}
+
+@target(os: "windows")
+pub shareable extern service Shell {
+    fn item_from_path(@ptr path: [u16], bind: u64, iid: Guid, mut out: u64) -> i32 = "SHCreateItemFromParsingName"
+    fn desktop_picture(action: u32, cap: u32, @ptr mut path: [u16], flags: u32) -> i32 = "SystemParametersInfoW"
+}
+
+@target(os: "windows")
+pub shareable extern service Gdi {
+    fn object_info(object: u64, size: i32, mut info: BitmapInfo) -> i32 = "GetObjectW"
+    fn get_bits(dc: u64, bitmap: u64, first: u32, lines: u32, @ptr mut bits: [u8], mut header: DibHeader, usage: u32) -> i32 = "GetDIBits"
+    fn screen_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn delete(object: u64) -> i32 = "DeleteObject"
+}
+
+/// A picture, premultiplied BGRA, row by row.
+pub struct Pixels {
+    pub bgra: Vec<u8>
+    pub w: u32
+    pub h: u32
+}
+
+/// The icon Windows shows for a file, or for `shell:AppsFolder\ID` of a Store app.
+pub fn icon_of(path: str, side: u32) -> Option<Pixels> needs { Shell, Gdi, Com, std.Unsafe } {
+    // 4: the icon, never a preview of the document.
+    let .Some(p) = shell_picture(path, side, side, 4) else { return .None }
+    if p.w == p.h { .Some(move p) } else { .None }
+}
+
+/// A small copy of an image file, no larger than `w` x `h`.
+pub fn preview_of(path: str, w: u32, h: u32) -> Option<Pixels> needs { Shell, Gdi, Com, std.Unsafe } {
+    // 8: the picture itself, never the icon of its type.
+    shell_picture(path, w, h, 8)
+}
+
+fn shell_picture(path: str, w: u32, h: u32, flags: i32) -> Option<Pixels> needs { Shell, Gdi, Com, std.Unsafe } {
+    let item: u64 = 0
+    if Shell.item_from_path(wide(path), 0, guid(abi.SHELL_ITEM_IMAGE_FACTORY), mut item) < 0 { return .None }
+    let bitmap: u64 = 0
+    let size = w.to_u64() | (h.to_u64() << 32)
+    let hr = Com.pi_out(slot(item, abi.SHELL_ITEM_IMAGE_FACTORY_GET_IMAGE), item, size, flags, mut bitmap)
+    release(item)
+    if hr < 0 || bitmap == 0 { return .None }
+    let out = bitmap_pixels(bitmap)
+    let _ = Gdi.delete(bitmap)
+    out
+}
+
+fn bitmap_pixels(bitmap: u64) -> Option<Pixels> needs { Gdi } {
+    let info = BitmapInfo {}
+    if Gdi.object_info(bitmap, 32, mut info) == 0 || info.width <= 0 { return .None }
+    let lines = info.height.abs()
+    let bits: Vec<u8> = Vec.filled((info.width * lines * 4).to_u64(), 0)
+    // A negative height asks for the rows from the top.
+    let header = DibHeader { width: info.width, height: -lines }
+    let dc = Gdi.screen_dc(0)
+    let rows = Gdi.get_bits(dc, bitmap, 0, lines.to_u32(), mut bits, mut header, 0)
+    let _ = Gdi.release_dc(0, dc)
+    if rows == 0 { return .None }
+    premultiply(mut bits)
+    .Some(Pixels { bgra: move bits, w: info.width.to_u32(), h: lines.to_u32() })
+}
+
+/// Some icons come with plain alpha: a colour brighter than its alpha gives them away.
+fn premultiply(mut bits: Vec<u8>) {
+    let plain = false
+    let empty = true
+    let i: u64 = 0
+    while i + 3 < bits.len() {
+        let a = bits[i + 3]
+        if a != 0 { empty = false }
+        if bits[i] > a || bits[i + 1] > a || bits[i + 2] > a { plain = true }
+        i += 4
+    }
+    i = 0
+    while i + 3 < bits.len() {
+        if empty {
+            bits[i + 3] = 255
+        } else if plain {
+            let a = bits[i + 3].to_u32()
+            for c in 0..3u64 { bits[i + c] = ((bits[i + c].to_u32() * a + 127) / 255).to_u8() }
+        }
+        i += 4
+    }
+}
+
+/// The file of the desktop picture; empty when the desktop is a plain colour.
+pub fn wallpaper_path() -> str needs { Shell } {
+    let buf: Vec<u16> = Vec.filled(520, 0)
+    // 0x73: SPI_GETDESKWALLPAPER
+    if Shell.desktop_picture(0x73, 520, mut buf, 0) == 0 { return "" }
+    text_until_zero(buf)
+}

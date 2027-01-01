@@ -1,0 +1,11 @@
+/// The engine: geometry, the strip of columns, workspaces, monitors, commands, rules and settings.
+/// Pure Blood with no host access, so every rule is a test that runs anywhere.
+Package {
+    name: "loom"
+    version: "0.2.0"
+    caps: []
+    deps: [
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "toml", source: .Blood }
+    ]
+}

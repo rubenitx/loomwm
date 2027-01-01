@@ -1,0 +1,12 @@
+/// loomc: asks the running loomwm to do things, from a console or a script.
+Package {
+    name: "cli"
+    version: "0.2.0"
+    entry: "cli.main"
+    caps: [.Env, .Stdio]
+    ffi: Ffi { symbols: ["@indirect"] }
+    deps: [
+        Dep { name: "loom" }
+        Dep { name: "win", allow_ffi: true }
+    ]
+}

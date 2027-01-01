@@ -1,0 +1,68 @@
+/// The programs of the Start menu, and opening things.
+namespace win
+
+@target(os: "windows")
+pub shareable extern service Launch {
+    fn known_folder_item(id: Guid, flags: u32, token: u64, iid: Guid, mut out: u64) -> i32 = "SHGetKnownFolderItem"
+    fn open(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn open_args(hwnd: u64, verb: u64, @ptr file: [u16], @ptr args: [u16], dir: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn free(p: u64) = "CoTaskMemFree"
+}
+
+pub struct StartItem {
+    pub name: str
+    /// What opens it: `shell:AppsFolder\ID`.
+    pub target: str
+}
+
+const APPS_FOLDER: (u64, u64) = (0x1e87508d89c242f0, 0x8a7e645a0f50ca58)
+/// `BHID_EnumItems`
+const ENUM_ITEMS: (u64, u64) = (0x94f6051928504924, 0xaa5ad15e84868039)
+
+/// Everything the Start menu lists, Store apps included. Takes some tens of milliseconds.
+pub fn start_items() -> Vec<StartItem> needs { Launch, Com, std.Unsafe } {
+    let out: Vec<StartItem> = []
+    let folder: u64 = 0
+    if Launch.known_folder_item(guid(APPS_FOLDER), 0, 0, guid(abi.SHELL_ITEM), mut folder) < 0 { return out }
+    let list: u64 = 0
+    let _ = Com.bind_handler(slot(folder, abi.SHELL_ITEM_BIND_TO_HANDLER), folder, 0, guid(ENUM_ITEMS), guid(abi.ENUM_SHELL_ITEMS), mut list)
+    release(folder)
+    if list == 0 { return out }
+    while out.len() < 2000 {
+        let item: u64 = 0
+        let got: u32 = 0
+        if Com.next_item(slot(list, abi.ENUM_SHELL_ITEMS_NEXT), list, 1, mut item, mut got) != 0 || got == 0 { break }
+        let name = display_name(item, 0)
+        // 0x80018001: the name that finds it again inside its folder.
+        let id = display_name(item, 0x8001_8001)
+        release(item)
+        if !name.is_empty() && !id.is_empty() { out.push(StartItem { name, target: "shell:AppsFolder\\$id" }) }
+    }
+    release(list)
+    out
+}
+
+fn display_name(item: u64, kind: u32) -> str needs { Launch, Com, std.Unsafe } {
+    let text: u64 = 0
+    if Com.i_out(slot(item, abi.SHELL_ITEM_GET_DISPLAY_NAME), item, kind.to_i32(), mut text) < 0 || text == 0 { return "" }
+    let units: Vec<u16> = []
+    let p = std.ffi.Ptr.from_raw<u16>(text)
+    while units.len() < 1024 {
+        let u = p.read_at(units.len())
+        if u == 0 { break }
+        units.push(u)
+    }
+    Launch.free(text)
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+/// Opens a file with a given program.
+pub fn open_with(program: str, file: str) -> bool needs { Launch } {
+    Launch.open_args(0, 0, wide(program), wide("\"$file\""), 0, 1) > 32
+}
+
+/// Opens a program, a file or an address as if you had double-clicked it.
+pub fn open_target(target: str) -> bool needs { Launch } {
+    // Above 32 means it worked; 1: a normal window.
+    Launch.open(0, 0, wide(target), 0, 0, 1) > 32
+}

@@ -1,0 +1,213 @@
+/// Our own windows. Their window procedure keeps no state: what Windows *sends* is posted back to
+/// the same window, so the main loop sees everything in one place and nothing can re-enter it.
+namespace win
+
+/// Posted by the window procedure: `WM_RELAY + message` with the original parameters.
+pub const WM_RELAY: u32 = 0x8100
+
+pub const WM_DESTROY: u32 = 0x0002
+pub const WM_ACTIVATE: u32 = 0x0006
+pub const WM_KILLFOCUS: u32 = 0x0008
+pub const WM_PAINT: u32 = 0x000F
+pub const WM_CLOSE: u32 = 0x0010
+pub const WM_QUERYENDSESSION: u32 = 0x0011
+pub const WM_QUIT: u32 = 0x0012
+pub const WM_ERASEBKGND: u32 = 0x0014
+pub const WM_ENDSESSION: u32 = 0x0016
+pub const WM_SETTINGCHANGE: u32 = 0x001A
+pub const WM_SETCURSOR: u32 = 0x0020
+pub const WM_MOUSEACTIVATE: u32 = 0x0021
+pub const WM_DISPLAYCHANGE: u32 = 0x007E
+pub const WM_KEYDOWN: u32 = 0x0100
+pub const WM_KEYUP: u32 = 0x0101
+pub const WM_CHAR: u32 = 0x0102
+pub const WM_SYSKEYDOWN: u32 = 0x0104
+pub const WM_SYSKEYUP: u32 = 0x0105
+pub const WM_TIMER: u32 = 0x0113
+pub const WM_MOUSEMOVE: u32 = 0x0200
+pub const WM_LBUTTONDOWN: u32 = 0x0201
+pub const WM_LBUTTONUP: u32 = 0x0202
+pub const WM_RBUTTONUP: u32 = 0x0205
+pub const WM_MBUTTONUP: u32 = 0x0208
+pub const WM_MOUSEWHEEL: u32 = 0x020A
+pub const WM_MOUSEHWHEEL: u32 = 0x020E
+pub const WM_POWERBROADCAST: u32 = 0x0218
+pub const WM_MOUSELEAVE: u32 = 0x02A3
+pub const WM_DPICHANGED: u32 = 0x02E0
+pub const WM_HOTKEY: u32 = 0x0312
+
+pub const WS_POPUP: u32 = 0x8000_0000
+pub const EX_TOPMOST: u32 = 0x0000_0008
+pub const EX_TRANSPARENT: u32 = 0x0000_0020
+pub const EX_TOOLWINDOW: u32 = 0x0000_0080
+pub const EX_LAYERED: u32 = 0x0008_0000
+pub const EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000
+pub const EX_NOACTIVATE: u32 = 0x0800_0000
+
+pub const GWL_EXSTYLE: i32 = -20
+pub const GWL_STYLE: i32 = -16
+pub const GWL_USERDATA: i32 = -21
+
+pub const SWP_NOSIZE: u32 = 0x0001
+pub const SWP_NOMOVE: u32 = 0x0002
+pub const SWP_NOZORDER: u32 = 0x0004
+pub const SWP_NOACTIVATE: u32 = 0x0010
+pub const SWP_SHOWWINDOW: u32 = 0x0040
+pub const SWP_HIDEWINDOW: u32 = 0x0080
+pub const SWP_NOOWNERZORDER: u32 = 0x0200
+pub const SWP_NOSENDCHANGING: u32 = 0x0400
+pub const SWP_ASYNCWINDOWPOS: u32 = 0x4000
+
+pub const HWND_TOPMOST: i64 = -1
+pub const HWND_NOTOPMOST: i64 = -2
+
+/// Posted to the main thread for each thing that happens to other windows: `wparam` is the
+/// window, `lparam` the `EVENT_*` number.
+pub const WM_EVENT: u32 = 0x8001
+
+pub const EVENT_FOREGROUND: u32 = 0x0003
+pub const EVENT_DRAG_START: u32 = 0x000A
+pub const EVENT_DRAG_END: u32 = 0x000B
+pub const EVENT_MINIMIZE_START: u32 = 0x0016
+pub const EVENT_MINIMIZE_END: u32 = 0x0017
+pub const EVENT_MOVED: u32 = 0x800B
+pub const EVENT_CLOAKED: u32 = 0x8017
+pub const EVENT_UNCLOAKED: u32 = 0x8018
+
+@target(os: "windows")
+pub shareable extern service Entry {
+    @c_symbol("loom_wndproc") fn wndproc() -> std.ffi.CFn<u64>
+    @c_symbol("loom_win_event") fn win_event() -> std.ffi.CFn<u64>
+}
+
+/// Windows calls this on our own thread, between messages. Only whole windows matter to us.
+@c_fn("loom_win_event")
+fn win_event(_hook: u64, event: u32, hwnd: u64, object: i32, child: i32, _thread: u32, _time: u32) needs { User, Kernel } {
+    if object == 0 && child == 0 && hwnd != 0 {
+        let _ = User.post_thread_message(Kernel.current_thread(), WM_EVENT, hwnd, event.to_i64())
+    }
+}
+
+/// Listens to a range of events; `thread` 0 is everyone. Our own windows are left out.
+pub fn listen(lo: u32, hi: u32, thread: u32) -> u64 needs { User, Entry } {
+    User.hook_events(lo, hi, 0, std.ffi.CFn.raw(Entry.win_event()), 0, thread, 2)
+}
+
+/// Listens to one event of one process.
+pub fn listen_to(event: u32, pid: u32) -> u64 needs { User, Entry } {
+    User.hook_events(event, event, 0, std.ffi.CFn.raw(Entry.win_event()), pid, 0, 2)
+}
+
+/// Messages Windows sends straight to the procedure that the main loop has to know about.
+fn relayed(msg: u32) -> bool {
+    match msg {
+        0x0002 | 0x0006 | 0x0008 | 0x0010 | 0x0016 | 0x001A | 0x007E | 0x0218 | 0x02E0 => true
+        _ => false
+    }
+}
+
+@c_fn("loom_wndproc")
+fn wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 needs { User } {
+    if relayed(msg) { let _ = User.post_message(hwnd, WM_RELAY + msg, w, l) }
+    // Messages with a name instead of a number, like the one that says the taskbar is new.
+    if msg >= 0xC000 && User.in_send() != 0 { let _ = User.post_message(hwnd, msg, w, l) }
+    match msg {
+        // Close is a request; the loop decides.
+        0x0010 => 0
+        0x0011 => 1
+        0x0014 => 1
+        0x0020 => {
+            let cursor = User.get_window_long(hwnd, GWL_USERDATA)
+            if cursor == 0 || (l & 0xFFFF) != 1 { return User.def_window_proc(hwnd, msg, w, l) }
+            let _ = User.set_cursor(cursor.to_u64())
+            1
+        }
+        // A click on an island must not take the keyboard from the window you are working in.
+        0x0021 => if (User.get_window_long(hwnd, GWL_EXSTYLE) & EX_NOACTIVATE.to_i64()) != 0 { 3 } else { 1 }
+        _ => User.def_window_proc(hwnd, msg, w, l)
+    }
+}
+
+pub const CLASS_NAME: str = "loomwm"
+
+/// Registers the one class all our windows use. It lasts as long as the process.
+pub fn register_class() -> bool needs { User, Kernel, Entry, std.Unsafe } {
+    User.register_class(WndClassEx {
+        wndproc: std.ffi.CFn.raw(Entry.wndproc())
+        instance: Kernel.module_handle(0)
+        cursor: User.load_cursor(0, 32512)
+        class_name: pinned(CLASS_NAME)
+    }) != 0
+}
+
+/// UTF-16 text at a fixed address, for structs that keep a pointer to it. Never freed.
+fn pinned(s: str) -> u64 needs { Kernel, std.Unsafe } {
+    let units = wide(s)
+    let at = Kernel.local_alloc(0x40, units.len() * 2)
+    if at == 0 { return 0 }
+    let p = std.ffi.MutPtr.from_raw<u16>(at)
+    for i in 0..units.len() { p.write_at(i, units[i]) }
+    at
+}
+
+@derive(Copy, Eq, Show)
+pub enum Role {
+    /// Draws and lets every click through to whatever is below.
+    Picture
+    /// Catches the mouse over an island without ever taking the keyboard. Draws nothing.
+    Touch
+    /// A panel you type in: it takes the keyboard while it is open.
+    Panel
+    /// Light under somebody else's window: like a picture, but not above everything.
+    Glow
+    /// A picture that takes its own place among those on top each time it is raised.
+    Curtain
+}
+
+/// A window of ours with no frame and no redirection bitmap: the compositor is all it shows.
+pub fn create(role: Role, title: str, x: i32, y: i32, w: i32, h: i32) -> u64 needs { User, Kernel } {
+    let base = EX_NOREDIRECTIONBITMAP | EX_TOOLWINDOW | EX_TOPMOST
+    let ex = match role {
+        .Picture | .Curtain => base | EX_NOACTIVATE | EX_LAYERED | EX_TRANSPARENT
+        .Touch => base | EX_NOACTIVATE
+        .Panel => base
+        .Glow => EX_NOREDIRECTIONBITMAP | EX_TOOLWINDOW | EX_NOACTIVATE | EX_LAYERED | EX_TRANSPARENT
+    }
+    let hwnd = User.create_window(ex, wide(CLASS_NAME), wide(title), WS_POPUP, x, y, w, h, 0, 0, Kernel.module_handle(0), 0)
+    // Some of ours cover a whole monitor without being a program in full screen; the shell takes this
+    // for an answer.
+    if hwnd != 0 {
+        let _ = User.set_property(hwnd, wide("NonRudeHWND"), 1)
+        if (ex & EX_TOPMOST) != 0 {
+            if role != .Curtain { let _ = User.set_property(hwnd, wide(ON_TOP), 1) }
+            rank(hwnd, HWND_NOTOPMOST)
+        }
+    }
+    hwnd
+}
+
+/// Marks our windows that are on top while they are in sight.
+///
+/// Only then: a hidden one left on top sits right above the window you are in, and Windows, bringing
+/// everything back after "minimise all", puts that window on top too, where we no longer take it in.
+const ON_TOP: str = "loomwm on top"
+
+pub fn show(hwnd: u64) needs { User } {
+    let _ = User.show_window(hwnd, 4)
+    if User.get_property(hwnd, wide(ON_TOP)) != 0 { rank(hwnd, HWND_TOPMOST) }
+}
+
+pub fn hide(hwnd: u64) needs { User } {
+    let _ = User.show_window(hwnd, 0)
+    rank(hwnd, HWND_NOTOPMOST)
+}
+
+fn rank(hwnd: u64, after: i64) needs { User } {
+    let _ = User.set_window_pos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+}
+
+/// Moves one of our windows, keeping it on top if it is in sight and the focus where it is.
+pub fn move_to(hwnd: u64, x: i32, y: i32, w: i32, h: i32) needs { User } {
+    let stay: u32 = if User.is_window_visible(hwnd) == 0 { SWP_NOZORDER } else { 0 }
+    let _ = User.set_window_pos(hwnd, HWND_TOPMOST, x, y, w, h, stay | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING)
+}

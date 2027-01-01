@@ -1,0 +1,234 @@
+/// The settings file, `%APPDATA%\loomwm\settings.toml`: read at the start, written when something
+/// changes in the panel, and read again when somebody else writes it.
+namespace app
+
+pub struct Store {
+    pub path: str
+    /// What it says, with the changes that are still to be written.
+    pub text: str = ""
+    /// Signalled when something changes in its folder. 0 when Windows cannot tell us.
+    pub watch: u64 = 0
+    /// There was no file: it is the first time.
+    pub fresh: bool = false
+    /// There is one that cannot be read: somebody has it open, or it is not UTF-8.
+    pub shut: bool = false
+}
+
+pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs, win.Kernel } {
+    let folder = "${std.sys.Env.var("APPDATA") ?? "."}\\loomwm"
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let s = Store { path: "$folder\\settings.toml" }
+    // 1: names, 16: writes. All ones: it failed.
+    let watch = win.Kernel.watch_folder(win.wide(folder), 0, 1 | 16)
+    if watch != std.u64.MAX { s.watch = watch }
+    let _ = s.read()
+    s
+}
+
+/// Reads it again. True when it says something new.
+pub fn Store.read(mut s: Store) -> bool needs { std.sys.Fs } {
+    let found: Option<str> = try std.sys.Fs.read_text(s.path)
+    let there = found.is_some() || (std.sys.Fs.exists(s.path) ?? true)
+    s.fresh = !there
+    s.shut = there && found.is_none()
+    let .Some(read) = move found else { return false }
+    // Some editors sign what they write in UTF-8 with an invisible character at the start.
+    let text: str = if read.starts_with("\u{FEFF}") { read[3..].clone() } else { move read }
+    if text == s.text { return false }
+    s.text = move text
+    true
+}
+
+/// Writes it whole or not at all: first beside it, then in its place. One that could not be read is
+/// not lost: it stays there too, with another name.
+pub fn Store.write(mut s: Store) -> bool needs { std.sys.Fs } {
+    if s.shut {
+        if (try std.sys.Fs.rename(s.path, "${s.path}.old")) is .Err(_) { return false }
+        s.shut = false
+    }
+    let fresh = "${s.path}.new"
+    let bytes: [u8] = s.text
+    if (try std.sys.Fs.write(fresh, bytes.to_vec())) is .Err(_) { return false }
+    (try std.sys.Fs.rename(fresh, s.path)) is .Ok(_)
+}
+
+/// A first file with every option explained, each with the value it has anyway.
+pub fn first_file(l: loom.Lang) -> str { l.say(EXPLAINED_ES, EXPLAINED_EN) }
+
+const EXPLAINED_ES: str = r##"# Ajustes de loomwm. Todo es opcional: lo que falte vale lo de siempre.
+# Al guardar se aplica al momento. Con dibujos está en los ajustes: mod + /
+
+[keys]
+# Tu tecla, la que en los atajos se llama mod: "alt", "ctrl+alt", "win"...
+# mod = "alt"
+
+[shortcuts]
+# Cada uno es una combinación y lo que hace. "none" quita un atajo.
+# La lista de todo lo que se puede hacer: loomc list
+# "mod+left" = "focus-left"
+
+[layout]
+# Píxeles entre ventanas, de 0 a 200.
+# gap = 12
+# Parte de la pantalla que ocupa una ventana nueva, de 0.15 a 1.
+# default_width = 0.5
+# Por dónde pasa «siguiente ancho».
+# widths = [0.3333, 0.5, 0.6667, 1.0]
+# Una ventana sola ocupa toda la pantalla.
+# solo = true
+# Al moverte, la ventana activa queda cerca ("never"), en el centro si no cabía ("overflow") o siempre en el centro ("always").
+# centering = "never"
+
+[look]
+# "dark" es obsidiana, "light" porcelana y "auto" lo que tenga Windows.
+# appearance = "auto"
+# La luz: "app" toma el color de cada programa; también vale uno fijo, como "#ffc46b".
+# light = "app"
+# Cómo se marca la ventana activa: "thread", "aura" u "off".
+# focus = "thread"
+# El ritmo del movimiento: 0 es sin animaciones y 2 lo más lento.
+# motion = 1.0
+
+[island]
+# title = true
+# clock = true
+# battery = true
+
+[input]
+# La rueda del ratón al revés, como en el móvil.
+# natural_scroll = false
+# Una tecla que hace de otra, por ejemplo { capslock = "ctrl" }.
+# remap = {}
+# Un modificador pulsado dos veces, por ejemplo { ctrl = "search" }.
+# double_tap = {}
+
+[taskbar]
+# "hidden" la esconde hasta que llevas el ratón al borde. "transparent" deja ver el fondo (hasta Windows 11 21H2).
+# style = "default"
+
+# Un escritorio con nombre, y siempre en la misma pantalla:
+# [[workspace]]
+# number = 1
+# name = "Correo"
+
+# Un programa a su manera (floating, ignore, space o share):
+# [[rule]]
+# app = "mspaint.exe"
+# floating = true
+"##
+
+const EXPLAINED_EN: str = r##"# loomwm settings. Everything is optional: what is missing keeps its usual value.
+# Saving applies it at once. With pictures, it is all in the settings: mod + /
+
+[keys]
+# Your key, called mod in the shortcuts: "alt", "ctrl+alt", "win"...
+# mod = "alt"
+
+[shortcuts]
+# Each one is a combination and what it does. "none" removes a shortcut.
+# The list of everything that can be done: loomc list
+# "mod+left" = "focus-left"
+
+[layout]
+# Pixels between windows, from 0 to 200.
+# gap = 12
+# Share of the monitor a new window takes, from 0.15 to 1.
+# default_width = 0.5
+# The stops of "next width".
+# widths = [0.3333, 0.5, 0.6667, 1.0]
+# A window on its own fills the monitor.
+# solo = true
+# As you move, the active window lands near ("never"), in the centre if it did not fit ("overflow") or always in the centre ("always").
+# centering = "never"
+
+[look]
+# "dark" is obsidian, "light" is porcelain and "auto" is whatever Windows uses.
+# appearance = "auto"
+# The light: "app" takes the colour of each program; a fixed one works too, like "#ffc46b".
+# light = "app"
+# How the active window is marked: "thread", "aura" or "off".
+# focus = "thread"
+# The pace of motion: 0 is no animation and 2 the slowest.
+# motion = 1.0
+
+[island]
+# title = true
+# clock = true
+# battery = true
+
+[input]
+# The mouse wheel the other way round, like on a phone.
+# natural_scroll = false
+# A key that acts as another, for example { capslock = "ctrl" }.
+# remap = {}
+# A modifier pressed twice, for example { ctrl = "search" }.
+# double_tap = {}
+
+[taskbar]
+# "hidden" puts it away until you point at the edge. "transparent" lets the wallpaper through (up to Windows 11 21H2).
+# style = "default"
+
+# A workspace with a name, always on the same monitor:
+# [[workspace]]
+# number = 1
+# name = "Mail"
+
+# A program its own way (floating, ignore, space or share):
+# [[rule]]
+# app = "mspaint.exe"
+# floating = true
+"##
+
+/// The file with every example taken out of its comment.
+fn uncommented(text: str) -> str {
+    let out: str = ""
+    for line in text.split("\n") {
+        let code = line.starts_with("# ") && (line.contains(" = ") || line.contains("[[")) && !line.contains("...") && !line.ends_with(".")
+        out.push(if code { line[2..] } else { line })
+        out.push("\n")
+    }
+    out
+}
+
+test "the explained file changes nothing, and what it explains is what happens anyway" {
+    for l in [loom.Lang.Es, .En] {
+        let (plain, _) = loom.Settings.load("")
+        let (first, problems) = loom.Settings.load(first_file(l))
+        assert problems.is_empty() && first.shortcuts == plain.shortcuts && first.look == plain.look
+        let (shown, wrong) = loom.Settings.load(uncommented(first_file(l)))
+        assert wrong.is_empty()
+        assert shown.look == plain.look && shown.island == plain.island && shown.mod_key == plain.mod_key && shown.taskbar == plain.taskbar
+        assert shown.layout.gap == plain.layout.gap && shown.layout.widths == plain.layout.widths && shown.layout.default_share == plain.layout.default_share
+        assert shown.layout.solo_fills == plain.layout.solo_fills && shown.layout.centering == plain.layout.centering
+        assert shown.input.natural_scroll == plain.input.natural_scroll && shown.input.remap.is_empty()
+        // The two examples of tables are read as such.
+        assert shown.layout.pins.len() == 1 && shown.rules.len() == 1
+    }
+}
+
+test "a file that cannot be read is neither the first time nor lost" {
+    provide { std.sys.MemFs } {
+        let s = Store { path: "settings.toml" }
+        // UTF-16, as some editors and the old PowerShell write it.
+        let theirs: Vec<u8> = [0xFF, 0xFE, '[', 0, 'l', 0, 'o', 0, 'o', 0, 'k', 0, ']', 0]
+        assert (try std.sys.Fs.write("settings.toml", theirs.clone())) is .Ok(_)
+        assert !s.read() && !s.fresh && s.shut
+        s.text = "[look]\n"
+        assert s.write() && !s.shut
+        assert (std.sys.Fs.read("settings.toml.old") ?? []) == theirs
+        assert (std.sys.Fs.read_text("settings.toml") ?? "") == "[look]\n"
+    }
+}
+
+test "only a file that is not there is the first time" {
+    provide { std.sys.MemFs } {
+        let s = Store { path: "settings.toml" }
+        assert !s.read() && s.fresh && !s.shut
+        assert (try std.sys.Fs.write("settings.toml", [])) is .Ok(_)
+        assert !s.read() && !s.fresh && !s.shut
+        assert (try std.sys.Fs.write("settings.toml", b"[look]\n".to_vec())) is .Ok(_)
+        assert s.read() && !s.fresh && s.text == "[look]\n" && !s.read()
+        assert (try std.sys.Fs.write("settings.toml", std.bytes.of_str("\u{FEFF}[look]\n"))) is .Ok(_)
+        assert !s.read() && !s.shut && s.text == "[look]\n"
+    }
+}

@@ -751,17 +751,19 @@ fn Running.entries(r: Running) -> Vec<Entry> needs { win.User } {
         if !r.desk.manages(id) { continue }
         let name: str = ""
         if r.desk.program_of(id) is .Some(p) { name = p.name.clone() }
-        out.push(Entry { hit: .Window(id), title: name.clone(), detail: tidy_title(win.title_of(id), name), icon: r.desk.icon_of(id) })
+        let tag: str = ""
+        for s in r.desk.world.spaces { for seat in r.desk.scene.seats { if seat.id == id && seat.space == s.number { tag = space_tag(s.number, s.name.clone() ?? "") } } }
+        out.push(Entry { hit: .Window(id), title: name.clone(), detail: tidy_title(win.title_of(id), name), tag, icon: r.desk.icon_of(id) })
     }
     for i in 0..r.start_menu.len() {
         let key = glass.name_key(r.start_menu[i].target)
-        out.push(Entry { hit: .Program(i), title: r.start_menu[i].name.clone(), detail: r.lang.say("Programa", "Program"), icon: if r.kit.has_picture(key) { key } else { 0 } })
+        out.push(Entry { hit: .Program(i), title: r.start_menu[i].name.clone(), detail: "", tag: r.lang.say("Programa", "Program"), icon: if r.kit.has_picture(key) { key } else { 0 } })
     }
     for c in loom.Command.every() {
         if c == .Search { continue }
         let chord: Option<loom.Chord> = .None
         for s in r.desk.settings.shortcuts { if s.command == c && chord.is_none() { chord = .Some(s.chord) } }
-        out.push(Entry { hit: .Do(c), title: r.lang.command(c), detail: r.lang.say("Acción", "Action"), also: r.lang.also(c), chord })
+        out.push(Entry { hit: .Do(c), title: r.lang.command(c), detail: "", tag: r.lang.say("Acción", "Action"), also: r.lang.also(c), chord })
     }
     out
 }

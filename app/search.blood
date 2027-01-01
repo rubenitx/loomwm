@@ -16,9 +16,13 @@ pub struct Found {
     /// Number of its picture, 0 when it is drawn with a glyph instead.
     pub icon: u64 = 0
     pub chord: Option<loom.Chord> = .None
+    pub tag: str = ""
     pub score: i64 = 0
     /// See [[clearness]].
     pub clear: u8 = 0
+    /// Among the equally clear: 2 an open program called that, 1 a program or an action, 0 a window
+    /// that only has it in its title.
+    pub rank: u8 = 0
 }
 
 /// Something that can be found.
@@ -29,6 +33,8 @@ pub struct Entry {
     pub icon: u64 = 0
     /// Its shortcut, shown as keys.
     pub chord: Option<loom.Chord> = .None
+    /// What it is, said at the end of its row and never searched.
+    pub tag: str = ""
     /// Other words for it, which find it without being shown.
     pub also: str = ""
 }
@@ -97,7 +103,7 @@ pub fn Search.look(mut s: Search, entries: Vec<Entry>) {
     if query.is_empty() {
         for e in entries {
             if s.found.len() == MOST_FOUND { return }
-            if e.hit is .Window(_) { s.found.push(Found { hit: e.hit, title: e.title.clone(), detail: e.detail.clone(), icon: e.icon }) }
+            if e.hit is .Window(_) { s.found.push(Found { hit: e.hit, title: e.title.clone(), detail: e.detail.clone(), icon: e.icon, tag: e.tag.clone() }) }
         }
         return
     }
@@ -112,10 +118,11 @@ pub fn Search.look(mut s: Search, entries: Vec<Entry>) {
         let score = match e.hit { .Window(_) => std.num.max(title, all) * 2 + 12, .Program(_) => std.num.max(title * 2, all) + 4, .Do(_) => std.num.max(title, all) }
         // What is called that goes before what is only another word for it.
         let clear = std.num.max(clearness("${e.title} ${e.detail}", plain), std.num.min(clearness(e.also, plain), 2))
+        let rank: u8 = match e.hit { .Window(_) => if clear > 0 && clearness(e.title, plain) == clear { 2 } else { 0 }, _ => if clear > 0 { 1 } else { 0 } }
         let at: u64 = 0
-        for f in s.found { if f.clear > clear || (f.clear == clear && f.score >= score) { at += 1 } }
+        for f in s.found { if f.clear > clear || (f.clear == clear && (f.rank > rank || (f.rank == rank && f.score >= score))) { at += 1 } }
         if at >= MOST_FOUND { continue }
-        loom.place(mut s.found, at, Found { hit: e.hit, title: e.title.clone(), detail: e.detail.clone(), icon: e.icon, chord: e.chord, score, clear })
+        loom.place(mut s.found, at, Found { hit: e.hit, title: e.title.clone(), detail: e.detail.clone(), icon: e.icon, chord: e.chord, tag: e.tag.clone(), score, clear, rank })
         if s.found.len() > MOST_FOUND { s.found.truncate(MOST_FOUND) }
     }
     // Scattered letters are noise beside something that says it, and so is, among them, what barely
@@ -147,6 +154,9 @@ fn clearness(text: str, typed: str) -> u8 {
     for w in want.split(" ") { level = std.num.min(level, if words.contains(" $w") { 3 } else if have.contains(w) { 2 } else { 0 }) }
     if level == 0 && initials.contains(want) { 1 } else { level }
 }
+
+/// The workspace of a window, as its row says it.
+fn space_tag(number: u32, name: str) -> str { if name.is_empty() { "$number" } else { "$number ${short_name(name)}" } }
 
 /// So that "musica" finds "Música".
 fn without_accents(s: str) -> str {
@@ -232,7 +242,7 @@ pub fn search_view(mut v: glass.View<Tap>, s: Search, t: glass.Theme, lang: loom
             }
             v.text_in(f.title, glass.Face { size: 14.5, weight: 600 }, t.ink, glass.Frame { max_w: 300.0 })
             v.text_in(f.detail, glass.Face { size: 13.0, weight: 470 }, t.ink2, glass.Frame { w: .Fill(1.0) })
-            if f.chord is .Some(c) { keycaps(mut v, chord_keys(c, lang, signs), t) }
+            if f.chord is .Some(c) { keycaps(mut v, chord_keys(c, lang, signs), t) } else if !f.tag.is_empty() { v.text(f.tag, glass.Face { size: 12.0, weight: 500 }, t.ink3) }
         }
     }
 }
@@ -352,10 +362,11 @@ test "what is clearly there leaves scattered letters out" {
     s.text = "w2"
     s.look(list)
     assert s.found.map(|f| f.hit) == [Hit.Window(4), .Do(.Space(2))]
-    list.push(Entry { hit: .Do(.Pause), title: "Pausar loomwm", detail: "Acción" })
+    // An action called that goes before a window that only has it in its title.
+    list.push(Entry { hit: .Do(.Pause), title: "Pausar loomwm", detail: "" })
     s.text = "loomwm"
     s.look(list)
-    assert s.found[0].hit == .Window(2)
+    assert s.found.map(|f| f.hit) == [Hit.Do(.Pause), .Window(2)]
     // Titles are in any writing there is.
     list.push(Entry { hit: .Window(5), title: "Edge", detail: "🔔 (3) 日本語 – Ünïcode" })
     for (typed, found) in [("unicode", 5u64), ("日本", 5), ("🔔", 5)] {
@@ -371,9 +382,9 @@ test "what is clearly there leaves scattered letters out" {
 
 test "an action is found by the words people have for it, after what is called that" {
     let entries: Vec<Entry> = [
-        Entry { hit: .Do(.Settings), title: loom.Lang.Es.command(.Settings), detail: "Acción", also: loom.Lang.Es.also(.Settings) }
-        Entry { hit: .Do(.Wide), title: loom.Lang.Es.command(.Wide), detail: "Acción", also: loom.Lang.Es.also(.Wide) }
-        Entry { hit: .Program(0), title: "Configuración", detail: "Programa" }
+        Entry { hit: .Do(.Settings), title: loom.Lang.Es.command(.Settings), detail: "", tag: "Acción", also: loom.Lang.Es.also(.Settings) }
+        Entry { hit: .Do(.Wide), title: loom.Lang.Es.command(.Wide), detail: "", tag: "Acción", also: loom.Lang.Es.also(.Wide) }
+        Entry { hit: .Program(0), title: "Configuración", detail: "", tag: "Programa" }
     ]
     let s = Search { text: "configura" }
     s.look(entries)
@@ -381,6 +392,54 @@ test "an action is found by the words people have for it, after what is called t
     s.text = "maximizar"
     s.look(entries)
     assert s.found.len() == 1 && s.found[0].hit == .Do(.Wide)
+}
+
+test "among what says it as clearly, open programs of that name go first and mere titles last" {
+    let list: Vec<Entry> = [
+        Entry { hit: .Window(1), title: "Microsoft Edge", detail: "Cómo configurar Code" }
+        Entry { hit: .Program(0), title: "Control Panel", detail: "", tag: "Programa" }
+        Entry { hit: .Program(1), title: "Configuración", detail: "", tag: "Programa" }
+        Entry { hit: .Window(2), title: "Visual Studio Code", detail: "strip.blood" }
+    ]
+    let s = Search { text: "co" }
+    s.look(list)
+    assert s.found[0].hit == .Window(2) && s.found[s.found.len() - 1].hit == .Window(1)
+    s.text = "configura"
+    s.look(list)
+    assert s.found.map(|f| f.hit) == [Hit.Program(1), .Window(1)]
+    // What a row says it is does not find it.
+    s.text = "programa"
+    s.look(list)
+    assert s.found.is_empty()
+}
+
+test "each row says at its end what it is" {
+    assert space_tag(1, "Web") == "1 Web" && space_tag(4, "") == "4" && space_tag(2, "Contabilidad y facturas") == "2 Contabilidad…"
+    let c = loom.Chord.parse("mod+f", loom.MOD_ALT) ?? loom.Chord { mods: 0, key: 0 }
+    let list: Vec<Entry> = [
+        Entry { hit: .Window(1), title: "A thing", detail: "x", tag: "1 Web" }
+        Entry { hit: .Program(0), title: "A program", detail: "", tag: "Programa" }
+        Entry { hit: .Do(.Float), title: "A float", detail: "", tag: "Acción", chord: .Some(c) }
+    ]
+    let s = Search { text: "a" }
+    s.look(list)
+    provide { glass.Ruler.Plain } {
+        let v = glass.View.new<Tap>()
+        v.stack("root", glass.Frame { w: .Fixed(SEARCH_W), h: .Fixed(search_height(s)) }, glass.Look {}) { v => search_view(mut v, s, glass.OBSIDIAN, .Es, 0xFFFFFFFF) }
+        let laid = (move v).laid(SEARCH_W, search_height(s))
+        let said: u64 = 0
+        for i in 0..laid.nodes.len() {
+            if laid.nodes[i].kind is .Text { text, color, .. } {
+                // With keys of its own, an action shows them instead.
+                assert text != "Acción"
+                if text != "1 Web" && text != "Programa" { continue }
+                let at = laid.place_of(i)
+                assert color == glass.OBSIDIAN.ink3 && at.x + at.w == SEARCH_W - 19.0
+                said += 1
+            }
+        }
+        assert said == 2
+    }
 }
 
 test "the pick goes round and the text loses whole letters and words" {

@@ -83,6 +83,8 @@ pub struct Look {
     pub scale: f32 = 1.0
     /// Light spilled around the box.
     pub glow: u32 = 0
+    /// A line just inside its edge: where the keyboard is.
+    pub ring: u32 = 0
 }
 
 /// A face of our typeface.
@@ -143,6 +145,8 @@ pub struct Node<M> {
     pub slide: bool = false
     /// Does not give under the finger when pressed.
     pub firm: bool = false
+    /// What can be pressed in it are answers to one question.
+    pub one_of: bool = false
     pub enter: Entry = .Fade
     /// Seconds to wait before coming in, for one-after-another entrances.
     pub delay: f32 = 0.0
@@ -302,6 +306,31 @@ pub fn View.slides<M>(mut v: View<M>) {
 pub fn View.still<M>(mut v: View<M>) {
     let i = v.current()
     v.nodes[i].firm = true
+}
+
+/// The box is a question and what is pressed inside it, one of its answers.
+pub fn View.one_of<M>(mut v: View<M>) {
+    let i = v.current()
+    v.nodes[i].one_of = true
+}
+
+/// The boxes that can be pressed from node `from` on, in the order they are read.
+pub fn View.pressable<M>(v: View<M>, from: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in from..v.nodes.len() { if v.nodes[i].press.is_some() { out.push(i) } }
+    out
+}
+
+/// Draws a ring round the `nth` of them, which also looks as under the pointer.
+pub fn View.ring<M>(mut v: View<M>, from: u64, nth: u64, color: u32) {
+    let all = v.pressable(from)
+    if nth >= all.len() { return }
+    let i = all[nth]
+    let look = v.nodes[i].look
+    if v.nodes[i].hot is .Some(l) { look = l }
+    look.ring = color
+    v.nodes[i].look = look
+    v.nodes[i].hot = .Some(look)
 }
 
 /// Makes the last chip added send `msg` when clicked.

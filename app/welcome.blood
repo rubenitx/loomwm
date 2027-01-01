@@ -55,7 +55,10 @@ pub fn welcome_view(mut v: glass.View<Tap>, p: Panel, tour: Tour, saying: str = 
     let light = accent(p)
     v.springs_all(motion.Spring { duration: 0.38, bounce: 0.0 })
     let hero = std.num.max(p.h - 332.0, 120.0)
-    if tour.step is .Hello | .Done {
+    // With little room, choosing takes the picture's place: the islands themselves show the material.
+    let listed = p.compact() && tour.step is .Choose
+    if listed {
+    } else if tour.step is .Hello | .Done {
         let side = std.num.min(hero + 20.0, 380.0)
         v.stack("logo", glass.Frame { at: .Some(((p.w - side) / 2.0, 26.0)), w: .Fixed(side), h: .Fixed(side) }, glass.Look {}) { v =>
             v.enters(.Cut)
@@ -76,14 +79,24 @@ pub fn welcome_view(mut v: glass.View<Tap>, p: Panel, tour: Tour, saying: str = 
         }
     }
     let (title, text) = words(tour.step, l)
-    let y = hero + 48.0
+    let y: f32 = if listed { 22.0 } else { hero + 48.0 }
     v.column("words ${tour.step}", glass.Frame { at: .Some((0.0, y)), w: .Fixed(p.w), align: .Center, gap: 8.0 }, glass.Look {}) { v =>
         v.enters(.Slide(40.0), 0.04)
         v.text(title, glass.Face { size: 28.0, weight: 660 }, t.ink)
         v.text_in(text, glass.Face { size: 15.0, weight: 470, wrap: true }, t.ink2, glass.Frame { max_w: std.num.min(p.w - 120.0, 760.0) })
     }
     let below = y + 92.0
-    if tour.step is .Choose { chosen(mut v, p, below - 14.0, light) } else { struck_keys(mut v, p, tour, below + 4.0, light) }
+    if listed {
+        v.column("list", glass.Frame { at: .Some((SIDE, 112.0)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - 112.0 - 76.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
+            v.enters(.Fade)
+            chosen_left(mut v, p)
+            chosen_right(mut v, p, light)
+        }
+    } else if tour.step is .Choose {
+        chosen(mut v, p, below - 14.0, light)
+    } else {
+        struck_keys(mut v, p, tour, below + 4.0, light)
+    }
     footer(mut v, p, tour, light, saying)
 }
 
@@ -114,18 +127,23 @@ fn big_key(mut v: glass.View<Tap>, name: str, down: bool, t: glass.Theme, light:
 
 /// What most people want to choose at the start.
 fn chosen(mut v: glass.View<Tap>, p: Panel, y: f32, light: u32) {
-    let (l, t) = (p.lang, p.theme)
     v.row("options", glass.Frame { at: .Some((SIDE, y)), w: .Fixed(p.w - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
-        v.column("left", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v =>
-            if p.asks_mod() { option(mut v, l.say("Tu tecla", "Your key"), l.say("La de todos los atajos", "For every shortcut"), t) { v => mod_choices(mut v, p) } }
-            option(mut v, l.say("Material", "Material"), l.say("De las islas", "Of the islands"), t) { v => material_choices(mut v, p) }
-        }
-        v.column("right", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v =>
-            option(mut v, l.say("Arrancar con Windows", "Start with Windows"), l.say("Listo en cuanto entras", "Ready as soon as you sign in"), t) { v => switch(mut v, p.autostart, .Autostart(!p.autostart), t, light) }
-            let on = stands_for(p.settings, 0x14) == 0xA2
-            option(mut v, l.say("Bloq Mayús como Ctrl", "Caps Lock as Ctrl"), l.say("La tecla más cómoda, para lo que más usas", "The handiest key for what you use most"), t) { v => switch(mut v, on, .Remap { from: 0x14, to: if on { 0 } else { 0xA2 } }, t, light) }
-        }
+        v.column("left", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v => chosen_left(mut v, p) }
+        v.column("right", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v => chosen_right(mut v, p, light) }
     }
+}
+
+fn chosen_left(mut v: glass.View<Tap>, p: Panel) {
+    let (l, t) = (p.lang, p.theme)
+    if p.asks_mod() { option(mut v, l.say("Tu tecla", "Your key"), l.say("La de todos los atajos", "For every shortcut"), t) { v => mod_choices(mut v, p) } }
+    option(mut v, l.say("Material", "Material"), l.say("De las islas", "Of the islands"), t) { v => material_choices(mut v, p) }
+}
+
+fn chosen_right(mut v: glass.View<Tap>, p: Panel, light: u32) {
+    let (l, t) = (p.lang, p.theme)
+    option(mut v, l.say("Arrancar con Windows", "Start with Windows"), l.say("Listo en cuanto entras", "Ready as soon as you sign in"), t) { v => switch(mut v, p.autostart, .Autostart(!p.autostart), t, light) }
+    let on = stands_for(p.settings, 0x14) == 0xA2
+    option(mut v, l.say("Bloq Mayús como Ctrl", "Caps Lock as Ctrl"), l.say("La tecla más cómoda, para lo que más usas", "The handiest key for what you use most"), t) { v => switch(mut v, on, .Remap { from: 0x14, to: if on { 0 } else { 0xA2 } }, t, light) }
 }
 
 /// How far along you are, and the way on.

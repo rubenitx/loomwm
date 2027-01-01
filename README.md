@@ -46,6 +46,9 @@ With <kbd>Alt</kbd> held, the mouse moves windows (left button), resizes them (r
 Every shortcut can be changed in the settings, where you also see what each one does before using it. Letters always go with
 <kbd>Shift</kbd>, so menus, terminals and editors keep theirs.
 
+The settings, the welcome and the panel under the clock work from the keyboard too: <kbd>Tab</kbd> walks, <kbd>Enter</kbd>
+presses, <kbd>←</kbd> <kbd>→</kbd> change what is in hand.
+
 <table>
 <tr>
 <td width="50%"><img src="assets/media/overview.webp" alt="Every workspace at once, with live windows"><br>Every workspace, live. Carry windows from one to another.</td>

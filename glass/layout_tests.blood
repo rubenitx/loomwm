@@ -108,3 +108,39 @@ test "the pointer finds the topmost thing you can press" {
         assert out.under(25.0, 25.0) == .Some(1) && out.under(5.0, 5.0) == .Some(0) && out.under(200.0, 5.0).is_none()
     }
 }
+
+fn three_taps() -> glass.View<u32> {
+    let v = glass.View.new<u32>()
+    v.stack("root", glass.Frame { w: .Fixed(100.0), h: .Fixed(100.0) }, glass.Look {}) { v =>
+        v.row("one", glass.Frame {}, glass.Look { top: 1 }) { v =>
+            v.tap(1)
+            v.hot(glass.Look { top: 2 })
+        }
+        v.block("none", glass.Frame {}, glass.Look {})
+        v.row("choices", glass.Frame {}, glass.Look {}) { v =>
+            v.one_of()
+            v.row("two", glass.Frame {}, glass.Look {}) { v => v.tap(2) }
+            v.row("three", glass.Frame {}, glass.Look { top: 3 }) { v => v.tap(3) }
+        }
+    }
+    v
+}
+
+test "what can be pressed is walked in the order it is read" {
+    let v = three_taps()
+    let order = v.pressable(0)
+    assert order.len() == 3 && v.nodes[order[0]].press == .Some(1) && v.nodes[order[2]].press == .Some(3)
+    assert v.nodes[v.nodes[order[1]].parent].one_of && !v.nodes[v.nodes[order[0]].parent].one_of
+}
+
+test "the ring goes round one box, which also lights up as under the pointer" {
+    let v = three_taps()
+    v.ring(0, 0, 0xFFFF0000)
+    let order = v.pressable(0)
+    let first = v.nodes[order[0]]
+    assert first.look.top == 2 && first.look.ring == 0xFFFF0000 && first.hot == .Some(first.look)
+    assert v.nodes[order[1]].look.ring == 0 && v.nodes[order[2]].look.ring == 0
+    // One with no look of its own under the pointer keeps the one it has.
+    v.ring(0, 2, 0xFF00FF00)
+    assert v.nodes[order[2]].look.top == 3 && v.nodes[order[2]].look.ring == 0xFF00FF00
+}

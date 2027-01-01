@@ -8,6 +8,7 @@ pub struct Status {
     pub day: i32
     /// How many months away from today's the calendar is.
     pub turn: i32 = 0
+    pub hand: Option<u64> = .None
     /// 0 to 1, and nothing when there are no speakers.
     pub volume: Option<f32> = .None
     pub muted: bool = false
@@ -75,6 +76,12 @@ fn first_three(word: str) -> str {
 
 /// Fills the island on the right once it has opened.
 pub fn status_view(mut v: glass.View<Tap>, s: Status, b: Bar) {
+    let from = v.nodes.len()
+    status_parts(mut v, s, b)
+    if s.hand is .Some(h) { v.ring(from, h, glass.with_alpha(b.theme.ink, 0.9)) }
+}
+
+fn status_parts(mut v: glass.View<Tap>, s: Status, b: Bar) {
     let (l, t) = (b.lang, b.theme)
     v.springs_all(motion.Spring { duration: 0.32, bounce: 0.0 })
     v.column("now", glass.Frame { at: .Some((IN, 16.0)), gap: 0.0 }, glass.Look {}) { v =>
@@ -120,6 +127,14 @@ pub fn status_view(mut v: glass.View<Tap>, s: Status, b: Bar) {
             v.text(if charging { l.say("$percent % · cargando", "$percent% · charging") } else { l.say("$percent % de batería", "$percent% battery") }, glass.Face { size: 12.5, weight: 500 }, t.ink2)
         }
     }
+}
+
+/// The panel as it is laid out, for the keyboard: what can be pressed does not depend on the rest.
+pub fn Status.shown(s: Status, lang: loom.Lang) -> glass.View<Tap> needs { glass.Ruler } {
+    let v = glass.View.new<Tap>()
+    let b = Bar { groups: [], lang }
+    v.stack("root", glass.Frame { w: .Fixed(STATUS_W), h: .Fixed(STATUS_H) }, glass.Look {}) { v => status_view(mut v, s, b) }
+    (move v).laid(STATUS_W, STATUS_H)
 }
 
 /// How tall it has to be.
@@ -202,4 +217,22 @@ test "today reads as people say it" {
     let s = Status { year: 2027, month: 1, day: 1 }
     assert long_date(s, .Es) == "viernes, 1 de enero" && long_date(s, .En) == "Friday, January 1"
     assert short_date((2027, 1, 1)) == "vie 1 ene" && short_date((2026, 8, 12)) == "mié 12 ago"
+}
+
+test "C12 the panel under the clock is walked too, and its volume moved with the arrows" {
+    provide { glass.Ruler.Plain } {
+        let s = Status { year: 2027, month: 1, day: 1, volume: .Some(0.5) }
+        let v = s.shown(.Es)
+        let all = v.pressable(0)
+        assert all.len() == 6
+        for i in 0..all.len() {
+            if !(v.nodes[all[i]].press is .Some(.Slide { what: .Volume, .. })) { continue }
+            assert walked(v, .Some(i), 0x27, false, 50).1 is .Do(.Slid { what: .Volume, to: 55 })
+            assert walked(v, .Some(i), 0x25, false, 2).1 is .Do(.Slid { what: .Volume, to: 0 })
+        }
+        s.hand = .Some(2)
+        let rung: u64 = 0
+        for x in s.shown(.Es).nodes { if x.look.ring != 0 { rung += 1 } }
+        assert rung == 1
+    }
 }

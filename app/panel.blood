@@ -319,7 +319,9 @@ fn Running.step_tour(mut r: Running, by: i32, now: u64) needs { Outside, std.Uns
     r.with_panel() { p =>
         p.tour = .Some(Tour { step: t.step.beside(by), held: t.held })
         p.model.rewind()
+        p.scroll = 0.0
     }
+    r.hand_to({ t => t is .Next(1) }, now)
     r.draw_islands(now)
 }
 
@@ -345,7 +347,7 @@ fn Running.typed_in_tour(mut r: Running, t: Tour, m: win.Msg, now: u64) needs { 
         r.with_panel() { p => p.tour = .Some(Tour { held, ..t }) }
         r.draw_islands(now)
     }
-    if m.message != win.WM_KEYDOWN { return }
+    if m.message != win.WM_KEYDOWN || r.hand_key(m.wparam, now) { return }
     match m.wparam {
         0x1B => r.end_panel(true, now)
         0x0D | 0x27 => r.step_tour(1, now)
@@ -431,6 +433,44 @@ fn Running.nudge_volume(mut r: Running, by: f32, now: u64) needs { Outside, std.
     r.draw_islands(now)
 }
 
+/// Tab, Enter, Space and the arrows on the open settings. False when the key is not for what is in hand.
+fn Running.hand_key(mut r: Running, key: u64, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
+    let hand: Option<u64> = .None
+    let keyed: Keyed = .Pass
+    if r.panel is .Some(p) {
+        let (to, k) = walked(p.shown(), p.hand, key, held(0x10), p.settings.layout.gap)
+        hand = to
+        keyed = move k
+    }
+    if keyed is .Pass { return false }
+    r.put_hand(hand, now)
+    if move keyed is .Do(t) { r.act(t, now) }
+    true
+}
+
+/// The keyboard is now there, and the list follows it.
+fn Running.put_hand(mut r: Running, hand: Option<u64>, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let taken = std.mem.replace(mut r.panel, .None)
+    if move taken is .Some(p) {
+        p.hand = hand
+        p.reveal()
+        r.panel = .Some(move p)
+    }
+    r.draw_islands(now)
+}
+
+/// With a ring showing, moves it to the thing that answers to `what` on what is shown now.
+fn Running.hand_to(mut r: Running, what: (Tap) -> bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let hand: Option<u64> = .None
+    if r.panel is .Some(p) {
+        if p.hand.is_none() { return }
+        let v = p.shown()
+        let all = v.pressable(0)
+        for i in 0..all.len() { if v.nodes[all[i]].press is .Some(t) { if what(t) { hand = .Some(i) } } }
+    }
+    if hand.is_some() { r.put_hand(hand, now) }
+}
+
 /// A message for the window that types while the panel under the clock is open.
 fn Running.typed_in_status(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
     if m.message == win.WM_MOUSEWHEEL {
@@ -438,6 +478,7 @@ fn Running.typed_in_status(mut r: Running, m: win.Msg, now: u64) -> bool needs {
         return true
     }
     if m.message != win.WM_KEYDOWN { return m.message == win.WM_CHAR || m.message == win.WM_SYSKEYDOWN }
+    if r.status_key(m.wparam, now) { return true }
     match m.wparam {
         0x1B => r.end_status(true, now)
         0x25 => r.act(.Month(-1), now)
@@ -449,6 +490,23 @@ fn Running.typed_in_status(mut r: Running, m: win.Msg, now: u64) -> bool needs {
     true
 }
 
+/// The same on the panel under the clock.
+fn Running.status_key(mut r: Running, key: u64, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
+    let hand: Option<u64> = .None
+    let keyed: Keyed = .Pass
+    if r.status is .Some(s) {
+        let level = ((s.volume ?? 0.0) * 100.0).round().to_i32()
+        let (to, k) = walked(s.shown(r.lang), s.hand, key, held(0x10), level)
+        hand = to
+        keyed = move k
+    }
+    if keyed is .Pass { return false }
+    r.with_status() { s => s.hand = hand }
+    r.draw_islands(now)
+    if move keyed is .Do(t) { r.act(t, now) }
+    true
+}
+
 fn Running.turn_to(mut r: Running, page: Page, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.stop_recording()
     r.with_panel() { p =>
@@ -456,6 +514,7 @@ fn Running.turn_to(mut r: Running, page: Page, now: u64) needs { Outside, std.Un
         p.scroll = 0.0
         p.picking = 0
     }
+    r.hand_to({ t => t is .Show(to) && to == page }, now)
     r.draw_islands(now)
 }
 
@@ -501,13 +560,13 @@ fn sided(vk: u64, bits: i64) -> u8 {
 
 /// A message for the window that types while the settings are open.
 fn Running.typed_in_panel(mut r: Running, m: win.Msg, now: u64) -> bool needs { Outside, std.Unsafe, glass.Ruler } {
-    if r.tour() is .Some(t) {
-        r.typed_in_tour(t, m, now)
-        return m.message == win.WM_KEYDOWN || m.message == win.WM_KEYUP || m.message == win.WM_SYSKEYDOWN || m.message == win.WM_SYSKEYUP || m.message == win.WM_CHAR
-    }
     if m.message == win.WM_MOUSEWHEEL {
         r.scroll_panel((m.wparam >> 16).to_i16().to_f32() * -0.9, now)
         return true
+    }
+    if r.tour() is .Some(t) {
+        r.typed_in_tour(t, m, now)
+        return m.message == win.WM_KEYDOWN || m.message == win.WM_KEYUP || m.message == win.WM_SYSKEYDOWN || m.message == win.WM_SYSKEYUP || m.message == win.WM_CHAR
     }
     if m.message != win.WM_KEYDOWN && m.message != win.WM_SYSKEYDOWN { return m.message == win.WM_CHAR }
     let page = Page.Strip
@@ -526,6 +585,7 @@ fn Running.typed_in_panel(mut r: Running, m: win.Msg, now: u64) -> bool needs { 
         r.recorded(c, m.wparam.to_u8(), now)
         return true
     }
+    if r.hand_key(m.wparam, now) { return true }
     match m.wparam {
         0x1B => r.end_panel(true, now)
         0x25 => r.turn_to(page.beside(-1), now)
@@ -595,7 +655,9 @@ fn Running.recorded(mut r: Running, c: loom.Command, vk: u8, now: u64) needs { O
 }
 
 fn Running.scroll_panel(mut r: Running, by: f32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
-    r.with_panel() { p => p.scroll = std.num.clamp(p.scroll + by, 0.0, p.most_scroll()) }
+    let most: f32 = 0.0
+    if r.panel is .Some(p) { most = p.most_scroll() }
+    r.with_panel() { p => p.scroll = std.num.clamp(p.scroll + by, 0.0, most) }
     r.draw_islands(now)
 }
 

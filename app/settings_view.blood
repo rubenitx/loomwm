@@ -37,6 +37,8 @@ pub struct Panel {
     /// Whether the keyboard layout writes with AltGr.
     pub altgr: bool = false
     pub signs: Signs = Signs {}
+    /// Which of the things to press the keyboard is on; none until Tab is used.
+    pub hand: Option<u64> = .None
     pub version: str = "0.2.0"
 }
 
@@ -76,18 +78,95 @@ pub fn Panel.fit(mut p: Panel, wide: f32, tall: f32) {
     p.h = std.num.min(720.0, tall - ISLAND_TOP - 64.0)
 }
 
-/// How far the list of this page can go up.
-pub fn Panel.most_scroll(p: Panel) -> f32 {
-    let (rows, seen): (f32, f32) = match p.page {
-        .Shortcuts => {
-            let tall: f32 = 0.0
-            for (_, commands) in shortcut_groups(p.lang) { tall += GROUP_H + ((commands.len() + 1) / 2).to_f32() * LINE_H }
-            (tall, p.h - p.shortcuts_top() - 12.0)
-        }
-        .Programs => (p.programs.len().to_f32() * PROGRAM_H, p.h - 188.0)
-        _ => (0.0, 0.0)
+/// What a key does on an open island.
+pub enum Keyed {
+    /// Not ours: the island answers it as always.
+    Pass
+    Stay
+    Do(Tap)
+}
+
+/// What Tab, Enter, Space and the arrows do on an open island laid out as `v`, and where the keyboard
+/// is afterwards. `now` is where its slider is.
+pub fn walked(v: glass.View<Tap>, hand: Option<u64>, key: u64, shift: bool, now: i32) -> (Option<u64>, Keyed) {
+    let all = v.pressable(0)
+    let n = all.len()
+    if n == 0 { return (hand, .Pass) }
+    if key == 0x09 {
+        let to = if hand is .Some(h) { (std.num.min(h, n - 1) + (if shift { n - 1 } else { 1 })) % n } else if shift { n - 1 } else { 0 }
+        // What lights up under the pointer to promise the model's answer gets it here too.
+        if v.nodes[all[to]].press is .Some(.Record(c)) && v.nodes[all[to]].hot.is_some() { return (.Some(to), .Do(.Try(c))) }
+        return (.Some(to), .Stay)
     }
-    std.num.max(rows - seen + 20.0, 0.0)
+    let .Some(h) = hand else { return (hand, .Pass) }
+    if h >= n { return (hand, .Pass) }
+    let node = all[h]
+    if key != 0x0D && key != 0x20 && key != 0x25 && key != 0x27 { return (hand, .Pass) }
+    let by: i32 = if key == 0x25 { -1 } else { 1 }
+    let arrow = key == 0x25 || key == 0x27
+    if v.nodes[node].press is .Some(.Slide { what, lo, hi }) {
+        if !arrow { return (hand, .Stay) }
+        let step: i32 = if what is .Volume { 5 } else { 1 }
+        return (hand, .Do(.Slid { what, to: std.num.clamp(now + by * step, lo, hi) }))
+    }
+    let to = h
+    if arrow {
+        let question = v.nodes[node].parent
+        if !v.nodes[question].one_of { return (hand, .Pass) }
+        // The answer beside, unless this one is already at that end.
+        if by < 0 && h > 0 && v.nodes[all[h - 1]].parent == question { to = h - 1 }
+        if by > 0 && h + 1 < n && v.nodes[all[h + 1]].parent == question { to = h + 1 }
+        if to == h { return (hand, .Stay) }
+    }
+    if v.nodes[all[to]].press.clone() is .Some(t) { return (.Some(to), .Do(move t)) }
+    (hand, .Pass)
+}
+
+/// The open settings as they are laid out.
+pub fn Panel.shown(p: Panel, saying: str = "") -> glass.View<Tap> needs { glass.Ruler } {
+    let v = glass.View.new<Tap>()
+    v.stack("root", glass.Frame { w: .Fixed(p.w), h: .Fixed(p.h) }, glass.Look {}) { v => settings_view(mut v, p, saying) }
+    (move v).laid(p.w, p.h)
+}
+
+/// Scrolls the list so that what the keyboard is on is in sight.
+pub fn Panel.reveal(mut p: Panel) needs { glass.Ruler } {
+    let .Some(h) = p.hand else { return }
+    let v = p.shown()
+    let all = v.pressable(0)
+    if h >= all.len() { return }
+    let node = all[h]
+    let up = node
+    while v.nodes[up].parent != up {
+        up = v.nodes[up].parent
+        if !v.nodes[up].frame.scroll { continue }
+        let a = v.place_of(node)
+        let list = v.place_of(up)
+        let top = a.y - list.y
+        let from_start = top + v.nodes[up].frame.offset
+        let to = v.nodes[up].frame.offset
+        if top < 0.0 { to += top - 8.0 } else if top + a.h > list.h { to += top + a.h - list.h + 8.0 }
+        // Near the start, all the way up: what is above the first line is part of it.
+        if to < GROUP_H + 8.0 && from_start + a.h <= list.h { to = 0.0 }
+        p.scroll = std.num.clamp(to, 0.0, p.most_scroll())
+        return
+    }
+}
+
+/// Where two columns and everything around them do not fit.
+pub fn Panel.compact(p: Panel) -> bool { p.w < 1000.0 || p.h < 560.0 }
+
+/// How far the list of this page can go up.
+pub fn Panel.most_scroll(p: Panel) -> f32 needs { glass.Ruler } {
+    let v = p.shown()
+    for i in 0..v.nodes.len() {
+        if !v.nodes[i].frame.scroll { continue }
+        let end: f32 = 0.0
+        for x in v.nodes { if x.parent == i { end = std.num.max(end, x.area.y + x.area.h) } }
+        let over = end + v.nodes[i].frame.offset - v.nodes[i].area.h
+        return if over > 0.5 { over + 8.0 } else { 0.0 }
+    }
+    0.0
 }
 
 fn Panel.shortcuts_top(p: Panel) -> f32 { HERO_Y + p.hero() + 66.0 }
@@ -106,6 +185,12 @@ fn Panel.hero(p: Panel) -> f32 { std.num.max(p.h - (if p.page is .Shortcuts | .G
 
 /// Fills the middle island once it has opened.
 pub fn settings_view(mut v: glass.View<Tap>, p: Panel, saying: str = "") {
+    let from = v.nodes.len()
+    open_page(mut v, p, saying)
+    if p.hand is .Some(h) { v.ring(from, h, glass.with_alpha(p.theme.ink, 0.9)) }
+}
+
+fn open_page(mut v: glass.View<Tap>, p: Panel, saying: str) {
     let t = p.theme
     if p.tour is .Some(tour) {
         v.stack("welcome", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(p.w), h: .Fixed(p.h), centred: true }, glass.Look {}) { v =>
@@ -171,6 +256,7 @@ fn navigation(mut v: glass.View<Tap>, p: Panel) {
         v.row("pill", glass.Frame { h: .Fixed(42.0), pad: glass.Edges.xy(4.0, 0.0), gap: 2.0, align: .Center }, glass.Look { top: t.well, radius: 21.0, rim: t.rim * 0.5 }) { v =>
             v.enters(.Cut)
             v.springs_all(motion.Spring { duration: 0.36, bounce: 0.14 })
+            v.one_of()
             for i in 0..PAGES.len() {
                 let page = PAGES[i]
                 let on = page == p.page
@@ -216,6 +302,7 @@ fn switch(mut v: glass.View<Tap>, on: bool, tap: Tap, t: glass.Theme, light: u32
 /// A few answers, one of them lit: `options` are (what it says, what it writes).
 fn choices(mut v: glass.View<Tap>, path: str, options: Vec<(str, str)>, now: str, t: glass.Theme) {
     v.row("choices", glass.Frame { h: .Fixed(36.0), pad: glass.Edges.all(3.0) }, glass.Look { top: t.well, radius: 18.0, rim: t.rim * 0.35 }) { v =>
+        v.one_of()
         for i in 0..options.len() {
             let on = options[i].1 == now
             v.item(i, .Row, glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(14.0, 0.0), align: .Center }, glass.Look { top: if on { t.raised_hot } else { 0 }, radius: 15.0, rim: if on { t.rim * 0.5 } else { 0.0 } }) { v =>
@@ -233,7 +320,7 @@ pub const KNOB: f32 = 22.0
 
 /// A line with a knob at `at` (0 to 1) of it, to drag.
 fn track(mut v: glass.View<Tap>, what: Slider, at: f32, lo: i32, hi: i32, wide: f32, t: glass.Theme, light: u32) {
-    v.stack("track", glass.Frame { w: .Fixed(wide), h: .Fixed(28.0) }, glass.Look {}) { v =>
+    v.stack("track", glass.Frame { w: .Fixed(wide), h: .Fixed(28.0) }, glass.Look { radius: 14.0 }) { v =>
         v.tap(.Slide { what, lo, hi })
         v.slides()
         v.still()
@@ -260,13 +347,28 @@ fn button(mut v: glass.View<Tap>, key: str, says: str, t: glass.Theme, act: Tap)
     }
 }
 
-/// Two columns under the living picture, after this many lines of their own width.
-fn two_columns(mut v: glass.View<Tap>, p: Panel, after: f32, left: (mut glass.View<Tap>) -> (), right: (mut glass.View<Tap>) -> ()) {
-    v.row("options", glass.Frame { at: .Some((SIDE, HERO_Y + p.hero() + 32.0 + after * 72.0)), w: .Fixed(p.w - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
+/// What can be changed under the living picture: in two columns, after `lines` of what goes across
+/// them both; or, where two do not fit, one after another in a list that scrolls from `top`.
+fn options(mut v: glass.View<Tap>, p: Panel, top: f32, lines: f32, across: (mut glass.View<Tap>) -> (), left: (mut glass.View<Tap>) -> (), right: (mut glass.View<Tap>) -> ()) {
+    if p.compact() {
+        v.column("list", glass.Frame { at: .Some((SIDE, top)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - top - 12.0), gap: 6.0, scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
+            v.enters(.Fade)
+            across(mut v)
+            left(mut v)
+            right(mut v)
+        }
+        return
+    }
+    let y = HERO_Y + p.hero() + 32.0
+    if lines > 0.0 { v.row("across", glass.Frame { at: .Some((SIDE, y)), w: .Fixed(p.w - SIDE * 2.0) }, glass.Look {}) { v => across(mut v) } }
+    v.row("options", glass.Frame { at: .Some((SIDE, y + lines * 72.0)), w: .Fixed(p.w - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
         v.column("left", glass.Frame { w: .Fill(1.0), gap: 6.0 }, glass.Look {}) { v => left(mut v) }
         v.column("right", glass.Frame { w: .Fill(1.0), gap: 6.0 }, glass.Look {}) { v => right(mut v) }
     }
 }
+
+/// Where the list of a page starts when it is under the living picture.
+fn Panel.under_hero(p: Panel) -> f32 { HERO_Y + p.hero() + 16.0 }
 
 fn accent(p: Panel) -> u32 {
     let on = p.model.world.scene().focus ?? 0
@@ -279,7 +381,7 @@ fn strip_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
     let s = p.settings.layout
     let light = accent(p)
-    two_columns(mut v, p, 0.0, { v =>
+    options(mut v, p, p.under_hero(), 0.0, { v => }, { v =>
         option(mut v, l.say("Separación", "Spacing"), l.say("El aire entre ventanas", "The air between windows"), t) { v =>
             slider(mut v, .Gap, s.gap, 0, 40, "${s.gap} px", t, light)
         }
@@ -324,7 +426,7 @@ fn mod_choices(mut v: glass.View<Tap>, p: Panel) {
 fn island_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t, s) = (p.lang, p.theme, p.settings.island)
     let light = accent(p)
-    two_columns(mut v, p, 0.0, { v =>
+    options(mut v, p, p.under_hero(), 0.0, { v => }, { v =>
         option(mut v, l.say("Material", "Material"), l.say("Oscuras o claras", "Dark or light"), t) { v =>
             material_choices(mut v, p)
         }
@@ -341,9 +443,10 @@ fn light_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t, s) = (p.lang, p.theme, p.settings.look)
     let mark = match s.focus { .Thread => "\"thread\"", .Aura => "\"aura\"", .Off => "\"off\"" }
     let pace: str = if s.motion < 0.05 { "0.0" } else if s.motion < 0.9 { "0.7" } else if s.motion < 1.25 { "1.0" } else { "1.6" }
-    v.row("colour", glass.Frame { at: .Some((SIDE, HERO_Y + p.hero() + 32.0)), w: .Fixed(p.w - SIDE * 2.0) }, glass.Look {}) { v =>
+    options(mut v, p, p.under_hero(), 1.0, { v =>
         option(mut v, l.say("Color", "Colour"), l.say("El de cada programa, o el tuyo", "Each program's own, or yours"), t) { v =>
             v.row("swatches", glass.Frame { gap: 8.0, align: .Center }, glass.Look {}) { v =>
+                v.one_of()
                 let own = s.light is .App
                 v.chip("own", l.say("Automático", "Automatic"), glass.Face { size: 13.0, weight: if own { 620 } else { 520 } }, if own { t.ink } else { t.ink2 }, glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(12.0, 0.0) }, glass.Look { top: if own { t.raised_hot } else { t.well }, radius: 15.0 })
                 v.last_taps(.Put { path: "look.light", raw: "\"app\"" })
@@ -357,8 +460,7 @@ fn light_page(mut v: glass.View<Tap>, p: Panel) {
                 }
             }
         }
-    }
-    two_columns(mut v, p, 1.0, { v =>
+    }, { v =>
         option(mut v, l.say("Marca", "Mark"), l.say("Qué ventana tiene el teclado", "Which window has the keyboard"), t) { v =>
             choices(mut v, "look.focus", [(l.say("Hilo", "Thread"), "\"thread\""), ("Aura", "\"aura\""), (l.say("Nada", "None"), "\"off\"")], mark, t)
         }
@@ -410,17 +512,18 @@ fn shortcuts_page(mut v: glass.View<Tap>, p: Panel) {
     v.column("list", glass.Frame { at: .Some((SIDE, top)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - top - 12.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
         v.enters(.Fade)
         let line: u64 = 0
+        let across: u64 = if p.compact() { 1 } else { 2 }
         for (title, commands) in shortcut_groups(l) {
             v.item(line, .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(GROUP_H), pad: glass.Edges { left: 12.0, bottom: 7.0, ..glass.Edges {} }, align: .End }, glass.Look {}) { v =>
                 v.enters(.Cut)
                 v.text(title, glass.Face { size: 12.5, weight: 650 }, t.ink3)
             }
             line += 1
-            for row in 0..(commands.len() + 1) / 2 {
+            for row in 0..(commands.len() + across - 1) / across {
                 v.item(line, .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(LINE_H), gap: 56.0 }, glass.Look {}) { v =>
                     v.enters(.Cut)
-                    for side in 0..2u64 {
-                        let i = row * 2 + side
+                    for side in 0..across {
+                        let i = row * across + side
                         if i < commands.len() { shortcut_line(mut v, p, commands[i]) } else { v.block("none", glass.Frame { w: .Fill(1.0) }, glass.Look {}) }
                     }
                 }
@@ -473,6 +576,7 @@ fn programs_page(mut v: glass.View<Tap>, p: Panel) {
                     v.text(x.app, glass.Face { size: 12.5, weight: 460 }, t.ink3)
                 }
                 v.row("choices", glass.Frame { h: .Fixed(36.0), pad: glass.Edges.all(3.0) }, glass.Look { top: t.well, radius: 18.0, rim: t.rim * 0.35 }) { v =>
+                    v.one_of()
                     for kind in [loom.Manner.Tiled, .Floating, .Ignored] {
                         let on = kind == x.manner
                         let says = match kind { .Tiled => l.say("En la tira", "On the strip"), .Floating => l.say("Flota", "Floats"), .Ignored => l.say("Aparte", "Left alone") }
@@ -485,19 +589,26 @@ fn programs_page(mut v: glass.View<Tap>, p: Panel) {
     }
 }
 
+fn about(mut v: glass.View<Tap>, p: Panel, side: f32) {
+    let (l, t) = (p.lang, p.theme)
+    v.stack("logo", glass.Frame { w: .Fixed(side), h: .Fixed(side) }, glass.Look {}) { v =>
+        v.enters(.Pop(0.86))
+        v.image(LOGO, glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {})
+    }
+    v.text("loomwm", glass.Face { size: 28.0, weight: 660 }, t.ink)
+    v.text(l.say("Versión ${p.version} · hecho en Blood", "Version ${p.version} · made in Blood"), glass.Face { size: 13.5, weight: 480 }, t.ink2)
+}
+
 fn general_page(mut v: glass.View<Tap>, p: Panel) {
     let (l, t) = (p.lang, p.theme)
     let light = accent(p)
-    let side = std.num.clamp(p.hero() - 76.0, 40.0, 190.0)
-    v.column("about", glass.Frame { at: .Some((0.0, 84.0)), w: .Fixed(p.w), gap: 6.0, align: .Center }, glass.Look {}) { v =>
-        v.stack("logo", glass.Frame { w: .Fixed(side), h: .Fixed(side) }, glass.Look {}) { v =>
-            v.enters(.Pop(0.86))
-            v.image(LOGO, glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {})
-        }
-        v.text("loomwm", glass.Face { size: 28.0, weight: 660 }, t.ink)
-        v.text(l.say("Versión ${p.version} · hecho en Blood", "Version ${p.version} · made in Blood"), glass.Face { size: 13.5, weight: 480 }, t.ink2)
-    }
-    two_columns(mut v, p, 0.0, { v =>
+    let compact = p.compact()
+    let side: f32 = if compact { 64.0 } else { std.num.clamp(p.hero() - 76.0, 40.0, 190.0) }
+    if !compact { v.column("about", glass.Frame { at: .Some((0.0, 84.0)), w: .Fixed(p.w), gap: 6.0, align: .Center }, glass.Look {}) { v => about(mut v, p, side) } }
+    options(mut v, p, 66.0, 0.0, { v =>
+        // With little room it goes up with the rest.
+        if compact { v.column("about", glass.Frame { w: .Fill(1.0), gap: 6.0, align: .Center }, glass.Look {}) { v => about(mut v, p, side) } }
+    }, { v =>
         option(mut v, l.say("Arrancar con Windows", "Start with Windows"), l.say("Listo en cuanto entras", "Ready as soon as you sign in"), t) { v =>
             switch(mut v, p.autostart, .Autostart(!p.autostart), t, light)
         }
@@ -521,12 +632,6 @@ fn some_panel(text: str, w: f32, h: f32) -> Panel {
     Panel { w, h, model: Model.new([screen], settings.layout.clone(), []), settings, lang: .Es, theme: glass.OBSIDIAN }
 }
 
-fn laid_panel(p: Panel, saying: str = "") -> glass.View<Tap> needs { glass.Ruler } {
-    let v = glass.View.new<Tap>()
-    v.stack("root", glass.Frame { w: .Fixed(p.w), h: .Fixed(p.h) }, glass.Look {}) { v => settings_view(mut v, p, saying) }
-    (move v).laid(p.w, p.h)
-}
-
 /// Where a text ended up, and the box around it.
 fn where_said(v: glass.View<Tap>, what: str) -> Option<(u64, glass.Area)> {
     for i in 0..v.nodes.len() {
@@ -542,8 +647,8 @@ test "C4 what loomwm has to say is a chip at the bottom of the open panel" {
             for page in PAGES {
                 let p = some_panel("", w, h)
                 p.page = page
-                assert where_said(laid_panel(p), words).is_none()
-                let v = laid_panel(p, words)
+                assert where_said(p.shown(), words).is_none()
+                let v = p.shown(words)
                 assert where_said(v, words).is_some()
                 let (chip, a) = where_said(v, words) ?? (0, glass.Area {})
                 assert v.nodes[chip].enter == .Rise(12.0)
@@ -551,7 +656,7 @@ test "C4 what loomwm has to say is a chip at the bottom of the open panel" {
             }
         }
         // A long one stays inside.
-        let v = laid_panel(some_panel("", 821.0, 408.0), "settings.toml · línea 3: hay algo mal escrito y es una explicación verdaderamente larga que no cabe de un tirón en la pantalla")
+        let v = some_panel("", 821.0, 408.0).shown("settings.toml · línea 3: hay algo mal escrito y es una explicación verdaderamente larga que no cabe de un tirón en la pantalla")
         for i in 0..v.nodes.len() { let a = v.place_of(i); if v.nodes[i].kind is .Text { .. } { assert a.w <= 821.0 } }
     }
 }
@@ -561,7 +666,7 @@ test "C4 in the welcome the chip leaves the way back and the way on free" {
         for (w, h) in [(1040.0f32, 720.0f32), (821.0, 408.0)] {
             let p = some_panel("", w, h)
             p.tour = .Some(Tour { step: .Choose })
-            let v = laid_panel(p, "2 atajos los tiene otro programa")
+            let v = p.shown("2 atajos los tiene otro programa")
             assert where_said(v, "2 atajos los tiene otro programa").is_some()
             let (_, chip) = where_said(v, "2 atajos los tiene otro programa") ?? (0, glass.Area {})
             assert chip.y > h - 80.0 && chip.y + chip.h <= h
@@ -589,8 +694,8 @@ test "C6 the shortcuts page has every command once, in groups with a title" {
     }
     assert names.len() == loom.Command.every().len()
     provide { glass.Ruler.Plain } {
-        let v = laid_panel(shortcuts_panel(720.0))
-        for l in [loom.Lang.Es, .En] { for (title, _) in shortcut_groups(l) { let p = shortcuts_panel(720.0); p.lang = l; assert where_said(laid_panel(p), title).is_some() } }
+        let v = shortcuts_panel(720.0).shown()
+        for l in [loom.Lang.Es, .En] { for (title, _) in shortcut_groups(l) { let p = shortcuts_panel(720.0); p.lang = l; assert where_said(p.shown(), title).is_some() } }
         let lines: u64 = 0
         for x in v.nodes {
             if x.press is .Some(.Record(c)) {
@@ -607,7 +712,7 @@ test "C6 the list of shortcuts scrolls down to its last line" {
         for h in [720.0f32, 408.0] {
             let p = shortcuts_panel(h)
             p.scroll = p.most_scroll()
-            let v = laid_panel(p)
+            let v = p.shown()
             let lowest: f32 = 0.0
             for i in 0..v.nodes.len() { if v.nodes[i].press is .Some(.Record(_)) { let a = v.place_of(i); lowest = std.num.max(lowest, a.y + a.h) } }
             assert lowest <= h - 12.0 && lowest > h - 80.0
@@ -621,7 +726,7 @@ fn offered(altgr: bool, step: Option<Step>) -> Vec<str> needs { glass.Ruler } {
     p.altgr = altgr
     if step is .Some(s) { p.tour = .Some(Tour { step: s }) }
     let out: Vec<str> = []
-    for x in laid_panel(p).nodes { if x.press is .Some(.Put { path, raw }) { if path == "keys.mod" { out.push(raw.clone()) } } }
+    for x in p.shown().nodes { if x.press is .Some(.Put { path, raw }) { if path == "keys.mod" { out.push(raw.clone()) } } }
     out
 }
 
@@ -632,8 +737,108 @@ test "C11 Win is never offered, Ctrl Alt only without AltGr, and one answer is n
             assert offered(true, step).is_empty()
         }
         let p = shortcuts_panel(720.0)
-        assert where_said(laid_panel(p), "Tu tecla").is_some()
+        assert where_said(p.shown(), "Tu tecla").is_some()
         p.altgr = true
-        assert where_said(laid_panel(p), "Tu tecla").is_none()
+        assert where_said(p.shown(), "Tu tecla").is_none()
+    }
+}
+
+/// The place of the first thing to press that answers to `what`, in the order Tab walks.
+fn place_in(v: glass.View<Tap>, what: (Tap) -> bool) -> u64 {
+    let all = v.pressable(0)
+    for i in 0..all.len() { if v.nodes[all[i]].press is .Some(t) { if what(t) { return i } } }
+    9999
+}
+
+test "C12 Tab walks what can be pressed, Enter and Space press it, and only then is there a ring" {
+    provide { glass.Ruler.Plain } {
+        let p = some_panel("", 1040.0, 720.0)
+        let v = p.shown()
+        for x in v.nodes { assert x.look.ring == 0 }
+        let n = v.pressable(0).len()
+        let (first, k) = walked(v, .None, 0x09, false, 12)
+        assert first == .Some(0) && k is .Stay
+        let (back, _) = walked(v, .None, 0x09, true, 12)
+        assert back == .Some(n - 1)
+        assert walked(v, back, 0x09, false, 12).0 == .Some(0) && walked(v, first, 0x09, true, 12).0 == .Some(n - 1)
+        assert walked(v, first, 0x0D, false, 12).1 is .Do(.Close) && walked(v, first, 0x20, false, 12).1 is .Do(.Close)
+        assert walked(v, .None, 0x0D, false, 12).1 is .Pass && walked(v, first, 0x1B, false, 12).1 is .Pass
+        p.hand = first
+        let rung: u64 = 0
+        for x in p.shown().nodes { if x.look.ring != 0 { rung += 1; assert x.press is .Some(.Close) } }
+        assert rung == 1
+    }
+}
+
+test "C12 left and right change the slider or the choice in hand, and else they are not taken" {
+    provide { glass.Ruler.Plain } {
+        let v = some_panel("", 1040.0, 720.0).shown()
+        let gap = Option<u64>.Some(place_in(v, { t => t is .Slide { what: .Gap, .. } }))
+        assert walked(v, gap, 0x27, false, 12).1 is .Do(.Slid { what: .Gap, to: 13 })
+        assert walked(v, gap, 0x25, false, 12).1 is .Do(.Slid { what: .Gap, to: 11 })
+        assert walked(v, gap, 0x27, false, 40).1 is .Do(.Slid { what: .Gap, to: 40 }) && walked(v, gap, 0x25, false, 0).1 is .Do(.Slid { what: .Gap, to: 0 })
+        let half = place_in(v, { t => t is .Put { path: "layout.default_width", raw: "0.5" } })
+        let (next, k) = walked(v, .Some(half), 0x27, false, 12)
+        assert next == .Some(half + 1) && k is .Do(.Put { raw: "0.6667", .. })
+        let (same, _) = walked(v, .Some(half - 1), 0x25, false, 12)
+        assert same == .Some(half - 1)
+        let tab = Option<u64>.Some(place_in(v, { t => t is .Show(.Strip) }))
+        assert walked(v, tab, 0x27, false, 12).1 is .Do(.Show(.Island))
+        assert walked(v, .Some(0), 0x27, false, 12).1 is .Pass
+    }
+}
+
+test "C12 a shortcut reached with Tab is shown by the model, when the model can" {
+    provide { glass.Ruler.Plain } {
+        let v = shortcuts_panel(720.0).shown()
+        let left = place_in(v, { t => t is .Record(.Focus(.Left)) })
+        assert walked(v, .Some(left - 1), 0x09, false, 12).1 is .Do(.Try(.Focus(.Left)))
+        let quit = place_in(v, { t => t is .Record(.Quit) })
+        assert walked(v, .Some(quit - 1), 0x09, false, 12).1 is .Stay
+    }
+}
+
+test "C9 on a small monitor everything is reached, no title is cut and the footer covers nothing" {
+    provide { glass.Ruler.Plain } {
+        let cases: Vec<(Page, Option<Step>)> = []
+        for page in PAGES { cases.push((page, .None)) }
+        for step in [Step.Hello, .Walk, .Find, .Choose, .Done] { cases.push((.General, .Some(step))) }
+        for (w, h) in [(821.0f32, 408.0f32), (928.0, 468.0), (1040.0, 648.0), (1040.0, 720.0)] {
+            for (page, step) in cases {
+                for lang in [loom.Lang.Es, .En] {
+                    let p = some_panel("", w, h)
+                    p.page = page
+                    p.lang = lang
+                    p.can_clear = true
+                    p.autostart = true
+                    p.programs = [ProgramLine { app: "WindowsTerminal.exe", name: "Windows Terminal", icon: 0, manner: .Tiled }, ProgramLine { app: "a.exe", name: "A", icon: 0, manner: .Tiled }]
+                    if step is .Some(s) { p.tour = .Some(Tour { step: s }) }
+                    let v = p.shown()
+                    // The test's letters are wider than ours, so only the one column is held to them; the two
+                    // columns are looked at in pictures.
+                    for x in v.nodes {
+                        if !p.compact() { break }
+                        if x.kind is .Text { text, face, .. } { if !face.wrap { assert x.area.w + 0.5 >= text.len().to_f32() * face.size * 0.5 } }
+                    }
+                    for i in 0..v.pressable(0).len() {
+                        p.hand = .Some(i)
+                        p.reveal()
+                        let now = p.shown()
+                        let at = now.pressable(0)[i]
+                        let a = now.place_of(at)
+                        assert a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= w + 0.5 && a.y + a.h <= h + 0.5
+                        let up = at
+                        while now.nodes[up].parent != up {
+                            up = now.nodes[up].parent
+                            if !now.nodes[up].frame.scroll { continue }
+                            let list = now.place_of(up)
+                            assert a.y + 0.5 >= list.y && a.y + a.h <= list.y + list.h + 0.5
+                            if step.is_some() { assert list.y + list.h <= h - 64.0 }
+                        }
+                        if step.is_some() && now.nodes[at].press is .Some(.Put { .. }) { assert a.y + a.h <= h - 64.0 }
+                    }
+                }
+            }
+        }
     }
 }

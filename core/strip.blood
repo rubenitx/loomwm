@@ -10,6 +10,9 @@ namespace loom
 pub struct Tile {
     pub id: u64
     pub weight: f64 = 1.0
+    /// The smallest its program lets it be.
+    pub least_w: i32 = 0
+    pub least_h: i32 = 0
 }
 
 pub struct Column {
@@ -128,7 +131,9 @@ pub fn Strip.reaches(s: Strip, f: Stage) -> Vec<Reach> {
     let solo = f.solo_fills && s.columns.len() == 1
     let x: i32 = 0
     for c in s.columns {
-        let w = if solo || c.wide { f.inner_w() } else { f.width_of(c.share) }
+        let least: i32 = 0
+        for t in c.tiles { least = std.num.max(least, t.least_w) }
+        let w = if solo || c.wide { f.inner_w() } else { std.num.min(std.num.max(f.width_of(c.share), least), f.inner_w()) }
         out.push(Reach { x, w })
         x += w + f.gap
     }
@@ -174,20 +179,50 @@ fn split(total: i32, gap: i32, tiles: Vec<Tile>) -> Vec<Reach> {
     let out: Vec<Reach> = Vec.with_capacity<Reach>(n)
     if n == 0 { return out }
     let usable = std.num.max(total - gap * (n.to_i32() - 1), n.to_i32())
+    let firm = cannot_shrink(usable, tiles)
     let sum: f64 = 0.0
-    for t in tiles { sum += t.weight }
+    let free = usable
+    for i in 0..n { if firm[i] { free -= tiles[i].least_h } else { sum += tiles[i].weight } }
     let y: i32 = 0
     let seen: f64 = 0.0
     let used: i32 = 0
-    for t in tiles {
-        seen += t.weight
-        let upto = (usable.to_f64() * seen / sum).round().to_i32()
-        let h = upto - used
+    for i in 0..n {
+        let h = tiles[i].least_h
+        if !firm[i] {
+            seen += tiles[i].weight
+            let upto = (free.to_f64() * seen / sum).round().to_i32()
+            h = upto - used
+            used = upto
+        }
         out.push(Reach { x: y, w: h })
-        used = upto
         y += h + gap
     }
     out
+}
+
+/// The rows whose share of `usable` would be less than they can be: those take exactly that, and the
+/// others what is left. None when there is no room for it, and then all give way alike.
+fn cannot_shrink(usable: i32, tiles: Vec<Tile>) -> Vec<bool> {
+    let n = tiles.len()
+    let firm: Vec<bool> = Vec.filled(n, false)
+    for _ in 0..n {
+        let free = usable
+        let sum: f64 = 0.0
+        for i in 0..n { if firm[i] { free -= tiles[i].least_h } else { sum += tiles[i].weight } }
+        let found = false
+        for i in 0..n {
+            if !firm[i] && free.to_f64() * tiles[i].weight / sum < tiles[i].least_h.to_f64() {
+                firm[i] = true
+                found = true
+            }
+        }
+        if !found { return firm }
+        let left = usable
+        let all = true
+        for i in 0..n { if firm[i] { left -= tiles[i].least_h } else { all = false } }
+        if all || left <= 0 { return Vec.filled(n, false) }
+    }
+    firm
 }
 
 /// Every window's rectangle on the virtual screen.

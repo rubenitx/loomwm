@@ -32,6 +32,14 @@ pub struct Layout {
     pub pins: Vec<Pin> = []
 }
 
+/// The smallest a window's program lets it be.
+@derive(Copy, Eq, Show)
+pub struct Least {
+    pub id: u64
+    pub w: i32
+    pub h: i32
+}
+
 /// A window off the strip, or the last place it floated.
 @derive(Copy, Eq, Show)
 pub struct Float {
@@ -83,6 +91,8 @@ pub struct World {
     pub previous: Option<u32> = .None
     pub pocket: Option<Pocket> = .None
     pub memory: Vec<Float> = []
+    /// Windows that refuse to be smaller than something.
+    pub least: Vec<Least> = []
     /// What each monitor name showed last, for when it is plugged again.
     pub remembered: Vec<Remembered> = []
 }
@@ -96,6 +106,9 @@ pub struct Opening {
     pub monitor: Option<u64> = .None
     pub share: Option<f64> = .None
     pub focus: bool = true
+    /// The smallest it can be; 0 when it does not mind.
+    pub least_w: i32 = 0
+    pub least_h: i32 = 0
 }
 
 @derive(Copy, Eq, Show)
@@ -352,6 +365,13 @@ fn settle(mut w: World) {
         }
     }
     for s in 0..w.spaces.len() {
+        for c in mut w.spaces[s].strip.columns {
+            for t in mut c.tiles {
+                t.least_w = 0
+                t.least_h = 0
+                for l in w.least { if l.id == t.id { t.least_w = l.w; t.least_h = l.h } }
+            }
+        }
         let focused = w.spaces[s].focused()
         if w.spaces[s].full.is_some() && w.spaces[s].full != focused { w.spaces[s].full = .None }
         if w.spaces[s].floats.is_empty() { w.spaces[s].floating_focus = false }
@@ -432,6 +452,7 @@ fn hold_float_focus(mut w: World, s: u64) {
 pub fn World.open(mut w: World, o: Opening) -> bool {
     if w.monitors.is_empty() || is_managed(w, o.id) { return false }
     let from = current_number(w)
+    learn(mut w, Least { id: o.id, w: o.least_w, h: o.least_h })
     let s = target_space(mut w, o)
     let share = o.share ?? w.layout.default_share
     if o.floating {
@@ -463,6 +484,7 @@ pub fn World.adopt(mut w: World, move list: Vec<Opening>) {
     }
     for o in sorted {
         if is_managed(w, o.id) { continue }
+        learn(mut w, Least { id: o.id, w: o.least_w, h: o.least_h })
         let s = target_space(mut w, o)
         if o.floating {
             add_float(mut w, s, o.id, o.rect, false)
@@ -531,8 +553,26 @@ pub fn World.close(mut w: World, id: u64) -> bool {
         if p.id == id { w.pocket = .None }
     }
     forget(mut w, id)
+    learn(mut w, Least { id, w: 0, h: 0 })
     finish(mut w, from)
     true
+}
+
+/// Remembers the smallest a window can be, or forgets it when it does not mind.
+fn learn(mut w: World, l: Least) {
+    w.least.retain { x => x.id != l.id }
+    if l.w > 0 || l.h > 0 { w.least.push(l) }
+}
+
+/// A window turned out not to fit in less than this: the strip makes room for it. True when
+/// anything moves.
+pub fn World.at_least(mut w: World, id: u64, width: i32, height: i32) -> bool {
+    if !is_managed(w, id) { return false }
+    let before = w.scene()
+    let from = current_number(w)
+    learn(mut w, Least { id, w: width, h: height })
+    finish(mut w, from)
+    w.scene() != before
 }
 
 /// The system gave a window the focus: follow it to its space. False for unknown ids.

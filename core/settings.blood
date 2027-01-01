@@ -29,7 +29,7 @@ pub enum Light {
 pub enum FocusMark { Thread, Aura, Off }
 
 @derive(Copy, Eq, Show)
-pub enum TaskbarStyle { Standard, Transparent }
+pub enum TaskbarStyle { Standard, Transparent, Hidden }
 
 /// `[look]`: appearance "auto", light "app", focus "thread", motion 1.
 @derive(Copy, Eq, Show)
@@ -80,7 +80,7 @@ pub struct Settings {
     pub look: Look = Look {}
     pub island: Island = Island {}
     pub input: Input = Input {}
-    /// `[taskbar] style`: "default" or "transparent".
+    /// `[taskbar] style`: "default", "transparent" or "hidden".
     pub taskbar: TaskbarStyle = .Standard
     /// `[[rule]]`, in order.
     pub rules: Vec<Rule> = []

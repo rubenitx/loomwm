@@ -498,3 +498,35 @@ test "E15 a new layout applies to what is open" {
     assert seat(w, 1).rect.x == 20
     assert w.spaces[0].name == .Some("home")
 }
+
+test "a window that cannot be narrower gets what it needs, wherever it goes" {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([loom.Monitor { id: 7, name: "A", bounds: loom.Rect.of(0, 0, 1000, 800), work: loom.Rect.of(0, 0, 1000, 800), primary: true }])
+    assert w.open(loom.Opening { id: 1 })
+    assert w.open(loom.Opening { id: 2, least_w: 700 })
+    // Half of the monitor would be 482.
+    assert seat_width(w, 1) == 482 && seat_width(w, 2) == 700
+    assert w.run(.SendTo(2)) == .Changed && w.open(loom.Opening { id: 3 })
+    assert seat_width(w, 2) == 700
+    assert w.close(2) && w.open(loom.Opening { id: 2 })
+    assert seat_width(w, 2) == 482
+}
+
+test "rows give way to one that cannot be lower" {
+    let w = loom.World.new(loom.Layout { gap: 0 })
+    w.set_monitors([loom.Monitor { id: 7, name: "A", bounds: loom.Rect.of(0, 0, 1000, 900), work: loom.Rect.of(0, 0, 1000, 900), primary: true }])
+    for id in 1..=3u64 { assert w.open(loom.Opening { id }) }
+    assert w.run(.Stack) == .Changed
+    assert w.at_least(3, 0, 600)
+    let heights: Vec<i32> = []
+    for s in w.scene().seats { if s.id != 1 { heights.push(s.rect.h) } }
+    assert heights == [300, 600]
+    // More than there is: everybody gives way alike again.
+    assert w.at_least(2, 0, 500)
+    for s in w.scene().seats { if s.id != 1 { assert s.rect.h == 450 } }
+}
+
+fn seat_width(w: loom.World, id: u64) -> i32 {
+    for s in w.scene().seats { if s.id == id { return s.rect.w } }
+    0
+}

@@ -126,8 +126,8 @@ fn read_document(mut s: Settings, root: toml.Value, mut problems: Vec<Problem>) 
         let path = "taskbar.${e.key}"
         if e.key != "style" {
             unknown(mut problems, path)
-        } else if choice_of(e.value, ["default", "transparent"], path, mut problems) is .Some(i) {
-            s.taskbar = if i == 0 { .Standard } else { .Transparent }
+        } else if choice_of(e.value, ["default", "transparent", "hidden"], path, mut problems) is .Some(i) {
+            s.taskbar = if i == 0 { .Standard } else if i == 1 { .Transparent } else { .Hidden }
         }
     }
     read_workspaces(mut s.layout, list(root, "workspace", mut problems), mut problems)

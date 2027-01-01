@@ -32,6 +32,8 @@ struct Running {
     open_on: u64 = 0
     typing: u64
     start_menu: Vec<win.StartItem> = []
+    /// The newest one. It takes the place of the other together with what the search has found in it.
+    menu_read: Option<Vec<win.StartItem>> = .None
     /// The first half of a character typed in the search, while the other one comes.
     half: u16 = 0
     /// When the Start menu was asked for.
@@ -267,7 +269,7 @@ fn Running.ask_menu(mut r: Running, now: u64) needs { win.User } {
 /// Keeps what has been read. What shows it is drawn once for all that come together.
 fn Running.learn(mut r: Running, move a: Answer, now: u64) needs { win.Os, std.Unsafe } {
     match move a {
-        .StartMenu(items) => r.start_menu = items
+        .StartMenu(items) => r.menu_read = .Some(move items)
         // It is still to be said.
         .NotKept => {
             r.memory.text = ""
@@ -288,6 +290,8 @@ fn Running.learn(mut r: Running, move a: Answer, now: u64) needs { win.Os, std.U
 
 /// Draws whatever shows something that has just been read.
 fn Running.unveil(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    let read = std.mem.replace(mut r.menu_read, .None)
+    if move read is .Some(items) { r.start_menu = move items }
     let lines = r.desk.lines()
     r.with_panel() { p => p.programs = lines.clone() }
     r.mark_focus()

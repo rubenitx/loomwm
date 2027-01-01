@@ -119,7 +119,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     }
     r.kit.pace = r.desk.settings.look.motion.to_f32()
     let _ = win.User.register_shell_hook(control)
-    for (lo, hi) in [(win.EVENT_FOREGROUND, win.EVENT_FOREGROUND), (win.EVENT_DRAG_START, win.EVENT_DRAG_END), (win.EVENT_MINIMIZE_START, win.EVENT_MINIMIZE_END), (win.EVENT_CLOAKED, win.EVENT_UNCLOAKED)] {
+    for (lo, hi) in [(win.EVENT_FOREGROUND, win.EVENT_FOREGROUND), (win.EVENT_CAPTURE_END, win.EVENT_DRAG_END), (win.EVENT_MINIMIZE_START, win.EVENT_MINIMIZE_END), (win.EVENT_CLOAKED, win.EVENT_UNCLOAKED)] {
         r.hooks.push(win.listen(lo, hi, 0))
     }
     r.bind_keys()
@@ -1052,6 +1052,12 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
         0x0017 | 0x8018 => r.came(id, now)
         // EVENT_MOVED
         0x800B => if r.desk.manages(id) { r.soon(now + SECOND * 4 / 100, .LookOver) }
+        // EVENT_CAPTURE_END. A click on a window itself is over: it may have been on its maximise button, or
+        // on its title twice, and there is nothing else that tells of those.
+        0x0009 => if r.desk.manages(id) {
+            r.soon(now + SECOND / 10, .LookOver)
+            r.soon(now + SECOND * 55 / 100, .LookAgain)
+        }
         // EVENT_DRAG_START
         0x000A => {
             r.dragging = true

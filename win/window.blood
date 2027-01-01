@@ -66,6 +66,7 @@ pub const HWND_NOTOPMOST: i64 = -2
 pub const WM_EVENT: u32 = 0x8001
 
 pub const EVENT_FOREGROUND: u32 = 0x0003
+pub const EVENT_CAPTURE_END: u32 = 0x0009
 pub const EVENT_DRAG_START: u32 = 0x000A
 pub const EVENT_DRAG_END: u32 = 0x000B
 pub const EVENT_MINIMIZE_START: u32 = 0x0016

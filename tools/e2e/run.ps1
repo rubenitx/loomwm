@@ -48,6 +48,7 @@ function Away-And-Back($h, [switch]$Pinned) { [void][E2E.W]::ShowWindow($h, 6); 
 function Win-D { foreach ($k in @(0x5B, 0), @(0x44, 0), @(0x44, 2), @(0x5B, 2)) { [E2E.W]::keybd_event($k[0], 0, $k[1], [IntPtr]::Zero); Start-Sleep -Milliseconds 30 }; Start-Sleep -Seconds 3 }
 function Alt-Left-Free { $free = [E2E.W]::RegisterHotKey([IntPtr]::Zero, 1, 1, 0x25); [void][E2E.W]::UnregisterHotKey([IntPtr]::Zero, 1); $free }
 function Running { @(Get-Process loomwm -ErrorAction SilentlyContinue).Count }
+function Click($X, $Y) { [void][E2E.W]::SetCursorPos($X, $Y); Start-Sleep -Milliseconds 250; foreach ($f in 2, 4) { [E2E.W]::mouse_event($f, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 } }
 function Out-Of-Sight {
   foreach ($t in 1..5) { $h = Window "W$t"; if ($h -ne [IntPtr]::Zero -and -not ([System.Windows.Forms.Screen]::FromHandle($h).Bounds.IntersectsWith((Rect $h)))) { "W$t" } }
 }
@@ -103,7 +104,8 @@ Check 'a window that comes back on top by itself is taken back' ((Order) -eq $be
 Pin $w -1; Away-And-Back $w
 Check 'one that was pinned when it left is left alone' ((On-Top $w) -and @(State).Count -eq 4) "$(Order) / on top $(On-Top $w)"
 Pin $w -2; Away-And-Back $w
-Loom focus-first; $w = Window (Front); [void][E2E.W]::ShowWindow($w, 3); Start-Sleep -Seconds 2
+# With the mouse, and on a window that has been there for a while: nobody is waiting for it to move any more.
+Loom focus-first; Start-Sleep -Seconds 5; $w = Rect (Window (Front)); Click ($w.Right - 76) ($w.Top + 15); Start-Sleep -Seconds 2
 Check 'the maximise button is full width' ((State | Where-Object Focus).W -gt ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width * 0.9) -and -not (Astray)) (State | Where-Object Focus | Out-String)
 Loom wide; $last = Front; [void][E2E.W]::PostMessageW((Window $last), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Seconds 2
 Check 'when a window closes the one beside it gets the keyboard' ((Front) -match '^W\d$' -and (Front) -ne $last) (Front)
@@ -112,7 +114,6 @@ Check 'when a window closes the one beside it gets the keyboard' ((Front) -match
 foreach ($c in 'overview', 'search', 'settings') { Loom $c; Start-Sleep -Milliseconds 600; Shot $c; Loom $c }
 Check 'they fold again and the window has the keyboard' ((Front) -match '^W\d$' -and (Running) -eq 2) (Front)
 function Open { [E2E.W]::IsWindowVisible([E2E.W]::FindWindowW('loomwm', 'loomwm search')) }
-function Click($X, $Y) { [void][E2E.W]::SetCursorPos($X, $Y); Start-Sleep -Milliseconds 250; foreach ($f in 2, 4) { [E2E.W]::mouse_event($f, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 } }
 Loom clock; Start-Sleep -Milliseconds 600; $was = Open; Click ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 101) 486; Start-Sleep -Milliseconds 1200; Shot 'settings-from-clock'
 Check 'the button of the settings under the clock opens them' ($was -and (Open) -and (Front) -eq 'loomwm search') "$was $(Open) $(Front)"; Loom settings
 Loom search; [System.Windows.Forms.SendKeys]::SendWait('loomwm settings'); Start-Sleep -Milliseconds 600; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 1200; Shot 'settings-from-search'

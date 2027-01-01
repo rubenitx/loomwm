@@ -22,6 +22,8 @@ enum Later {
     Unveil
     /// Looks whether every window is where it was put.
     LookOver
+    /// The same once more after a click, which may have been the first of two.
+    LookAgain
     /// The title of the window in hand has changed again a moment ago.
     Retitle
     /// An island has folded: over a program in full screen the islands go away again.
@@ -87,6 +89,7 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
                 // Seen from afar nothing is put away until the camera is back.
                 if r.desk.painted_by() is .Some(by) { r.soon(if by > now { by } else { now + SECOND }, .LookOver) }
             }
+            .LookAgain => r.soon(now, .LookOver)
             .Remember => r.keep_desk()
             .Unstrike => {
                 let held = mods_held()

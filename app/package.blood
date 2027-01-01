@@ -3,6 +3,7 @@ Package {
     name: "app"
     version: "0.2.0"
     entry: "app.main"
+    windows: Windows { icon: "loomwm.ico", product: "loomwm", description: "loomwm" }
     caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
     ffi: Ffi {
         symbols: ["@indirect"]

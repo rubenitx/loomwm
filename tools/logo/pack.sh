@@ -1,5 +1,5 @@
 #!/bin/sh
-# Turns the renders of render.py into what the program carries: app/logo.blood and assets/logo/loomwm.ico.
+# Turns the renders of render.py into what the program carries: app/logo.blood app/loomwm.ico and assets/logo/loomwm.png.
 # Usage: pack.sh DIR, where DIR has mark.png, left.png, lit.png and right.png. Needs ImageMagick.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); root="$here/../.."; in="$1"; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -11,7 +11,7 @@ webp "$in/mark.png" 448 95 whole
 webp "$in/mark.png" 84 97 small
 convert "$in/mark.png" -depth 8 -filter Lanczos \( -clone 0 -resize 256x256 \) \( -clone 0 -resize 128x128 \) \( -clone 0 -resize 64x64 \) \
   \( -clone 0 -resize 48x48 \) \( -clone 0 -resize 40x40 \) \( -clone 0 -resize 32x32 \) \( -clone 0 -resize 24x24 \) \( -clone 0 -resize 20x20 \) \( -clone 0 -resize 16x16 \) \
-  -delete 0 "$root/assets/logo/loomwm.ico"
+  -delete 0 "$root/app/loomwm.ico"
 convert "$in/mark.png" -depth 8 -filter Lanczos -resize 512x512 -define png:compression-level=9 "$root/assets/logo/loomwm.png"
 python3 - "$tmp" "$root/app/logo.blood" <<'PY'
 import sys

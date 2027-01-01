@@ -212,7 +212,7 @@ pub fn islands(b: Bar, scale: f32 = 1.0, signs: Signs = Signs {}) -> glass.View<
             v.enters(.Cut)
             let empty = !b.shows.clock && (!b.shows.battery || b.battery.is_none())
             if b.status is .Some(s) {
-                v.stack("status", glass.Frame { w: .Fixed(STATUS_W), h: .Fixed(status_height(b)) }, glass.Look { top: t.body, bottom: t.body_low, radius: 28.0, rim: t.rim, depth: .High, clip: true }) { v =>
+                v.stack("status", glass.Frame { w: .Fixed(STATUS_W), h: .Fixed(status_height(s)) }, glass.Look { top: t.body, bottom: t.body_low, radius: 28.0, rim: t.rim, depth: .High, clip: true }) { v =>
                     v.springs(motion.Spring { duration: 0.44, bounce: 0.14 })
                     v.stack("open", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(STATUS_W), h: .Fixed(STATUS_H), centred: true }, glass.Look {}) { v => status_view(mut v, s, b) }
                 }

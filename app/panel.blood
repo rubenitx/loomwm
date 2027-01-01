@@ -376,7 +376,9 @@ fn Running.start_status(mut r: Running, monitor: u64, now: u64) needs { Outside,
     r.speakers = win.speakers()
     let (year, month, day) = win.today()
     r.load = win.processor_times()
-    r.status = .Some(Status { year, month, day })
+    let brief = false
+    for m in r.desk.world.monitors { if m.id == monitor { brief = is_brief((m.bounds.h.to_f64() / m.scale).to_f32()) } }
+    r.status = .Some(Status { year, month, day, brief })
     r.look_around(now)
     // The use of the processor is the difference between two moments, so the first one comes soon.
     r.soon(now + SECOND * 35 / 100, .Pulse)

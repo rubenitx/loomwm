@@ -15,10 +15,17 @@ pub struct Status {
     /// Share of the processor and of the memory in use.
     pub busy: f32 = 0.0
     pub memory: f32 = 0.0
+    /// Its monitor is not tall enough for the calendar.
+    pub brief: bool = false
 }
 
 pub const STATUS_W: f32 = 324.0
-pub const STATUS_H: f32 = 508.0
+pub const STATUS_H: f32 = 516.0
+/// Where the line under the calendar goes, and where it goes when there is no room for one.
+const UNDER_MONTH: f32 = 346.0
+const UNDER_DATE: f32 = 100.0
+/// A button at the bottom: two of them are as wide as the rest.
+const BUTTON_W: f32 = (STATUS_W - IN * 2.0 - 8.0) / 2.0
 const IN: f32 = 20.0
 const CELL_W: f32 = 40.0
 const CELL_H: f32 = 30.0
@@ -45,6 +52,23 @@ fn weekday(year: i32, month: i32, day: i32) -> i32 {
     let y = if month < 3 { year - 1 } else { year }
     (day + 13 * (m + 1) / 5 + y + y / 4 - y / 100 + y / 400 + 5) % 7
 }
+
+/// The six rows of a month: each day with whether it is one of its own or of the months around it.
+fn month_days(year: i32, month: i32) -> Vec<(i32, bool)> {
+    let before = weekday(year, month, 1)
+    let (last_year, last_month) = turned(year, month, -1)
+    let last = days_in(last_year, last_month)
+    let days = days_in(year, month)
+    let out: Vec<(i32, bool)> = Vec.with_capacity<(i32, bool)>(42)
+    for i in 0i32..42 {
+        let day = i - before + 1
+        out.push(if day < 1 { (last + day, false) } else if day > days { (day - days, false) } else { (day, true) })
+    }
+    out
+}
+
+/// Whether a monitor `tall` logical pixels high has no room for the panel with its calendar.
+pub fn is_brief(tall: f32) -> bool { ISLAND_TOP + STATUS_H > tall }
 
 /// The month `turn` months away.
 fn turned(year: i32, month: i32, turn: i32) -> (i32, i32) {
@@ -89,16 +113,24 @@ fn status_parts(mut v: glass.View<Tap>, s: Status, b: Bar) {
         v.label("clock", b.clock, glass.Face { size: 40.0, weight: 620 }, t.ink)
         v.text(long_date(s, l), glass.Face { size: 14.0, weight: 500 }, t.ink2)
     }
-    v.row("buttons", glass.Frame { at: .Some((STATUS_W - IN - 76.0, 22.0)), gap: 8.0 }, glass.Look {}) { v =>
-        v.enters(.Rise(10.0), 0.08)
-        round_button(mut v, "pause", if b.paused { .Play } else { .Pause }, t, .Do(.Pause))
-        round_button(mut v, "settings", .Gear, t, .Do(.Settings))
+    if b.battery is .Some((percent, charging)) {
+        // Level with the clock, whatever it says under the cell.
+        v.column("power", glass.Frame { at: .Some((STATUS_W - IN - 100.0, 16.0)), w: .Fixed(100.0), h: .Fixed(54.0), align: .End, justify: .Center, gap: 1.0 }, glass.Look {}) { v =>
+            v.enters(.Rise(10.0), 0.08)
+            v.row("level", glass.Frame { gap: 7.0, align: .Center }, glass.Look {}) { v =>
+                battery(mut v, t, percent, charging)
+                v.label("percent", l.say("$percent %", "$percent%"), glass.Face { size: 14.0, weight: 620 }, t.ink)
+            }
+            if charging { v.text(l.say("cargando", "charging"), glass.Face { size: 11.5, weight: 500 }, t.ink2) }
+        }
     }
-    v.stack("month", glass.Frame { at: .Some((IN, 100.0)), w: .Fixed(CELL_W * 7.0), h: .Fixed(58.0 + CELL_H * 6.0) }, glass.Look {}) { v =>
-        v.enters(.Rise(12.0), 0.09)
-        calendar(mut v, s, b)
+    if !s.brief {
+        v.stack("month", glass.Frame { at: .Some((IN, UNDER_DATE)), w: .Fixed(CELL_W * 7.0), h: .Fixed(58.0 + CELL_H * 6.0) }, glass.Look {}) { v =>
+            v.enters(.Rise(12.0), 0.09)
+            calendar(mut v, s, b)
+        }
     }
-    let y: f32 = 352.0
+    let y: f32 = if s.brief { UNDER_DATE } else { UNDER_MONTH }
     rule(mut v, "rule1", y, t)
     if s.volume is .Some(level) {
         v.row("sound", glass.Frame { at: .Some((IN - 6.0, y + 11.0)), h: .Fixed(40.0), gap: 8.0, align: .Center }, glass.Look {}) { v =>
@@ -116,16 +148,16 @@ fn status_parts(mut v: glass.View<Tap>, s: Status, b: Bar) {
         }
     }
     rule(mut v, "rule2", y + 62.0, t)
-    v.row("use", glass.Frame { at: .Some((IN, y + 78.0)), w: .Fixed(STATUS_W - IN * 2.0), gap: 24.0 }, glass.Look {}) { v =>
+    v.row("use", glass.Frame { at: .Some((IN, y + 72.0)), w: .Fixed(STATUS_W - IN * 2.0), gap: 24.0 }, glass.Look {}) { v =>
         v.enters(.Rise(12.0), 0.15)
         gauge(mut v, "cpu", l.say("Procesador", "Processor"), s.busy, t)
         gauge(mut v, "memory", l.say("Memoria", "Memory"), s.memory, t)
     }
-    if b.battery is .Some((percent, charging)) {
-        v.row("power", glass.Frame { at: .Some((IN, y + 126.0)), gap: 9.0, align: .Center }, glass.Look {}) { v =>
-            battery(mut v, t, percent, charging)
-            v.text(if charging { l.say("$percent % · cargando", "$percent% · charging") } else { l.say("$percent % de batería", "$percent% battery") }, glass.Face { size: 12.5, weight: 500 }, t.ink2)
-        }
+    v.row("buttons", glass.Frame { at: .Some((IN, y + 114.0)), gap: 8.0 }, glass.Look {}) { v =>
+        v.enters(.Rise(12.0), 0.18)
+        let (glyph, word): (glass.Glyph, str) = if b.paused { (.Play, l.say("Seguir", "Resume")) } else { (.Pause, l.say("Pausar", "Pause")) }
+        wide_button(mut v, "pause", glyph, word, t, .Do(.Pause))
+        wide_button(mut v, "settings", .Gear, l.say("Ajustes", "Settings"), t, .Do(.Settings))
     }
 }
 
@@ -133,22 +165,23 @@ fn status_parts(mut v: glass.View<Tap>, s: Status, b: Bar) {
 pub fn Status.shown(s: Status, lang: loom.Lang) -> glass.View<Tap> needs { glass.Ruler } {
     let v = glass.View.new<Tap>()
     let b = Bar { groups: [], lang }
-    v.stack("root", glass.Frame { w: .Fixed(STATUS_W), h: .Fixed(STATUS_H) }, glass.Look {}) { v => status_view(mut v, s, b) }
+    v.stack("root", glass.Frame { w: .Fixed(STATUS_W), h: .Fixed(status_height(s)) }, glass.Look {}) { v => status_view(mut v, s, b) }
     (move v).laid(STATUS_W, STATUS_H)
 }
 
 /// How tall it has to be.
-pub fn status_height(b: Bar) -> f32 { if b.battery.is_some() { STATUS_H } else { STATUS_H - 32.0 } }
+pub fn status_height(s: Status) -> f32 { if s.brief { STATUS_H - (UNDER_MONTH - UNDER_DATE) } else { STATUS_H } }
 
 fn rule(mut v: glass.View<Tap>, key: str, y: f32, t: glass.Theme) {
     v.block(key, glass.Frame { at: .Some((IN, y)), w: .Fixed(STATUS_W - IN * 2.0), h: .Fixed(1.0) }, glass.Look { top: t.line })
 }
 
-fn round_button(mut v: glass.View<Tap>, key: str, glyph: glass.Glyph, t: glass.Theme, tap: Tap) {
-    v.stack(key, glass.Frame { w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center }, glass.Look { top: t.raised, radius: 17.0, rim: t.rim * 0.5 }) { v =>
+fn wide_button(mut v: glass.View<Tap>, key: str, glyph: glass.Glyph, word: str, t: glass.Theme, tap: Tap) {
+    v.row(key, glass.Frame { w: .Fixed(BUTTON_W), h: .Fixed(36.0), gap: 8.0, align: .Center, justify: .Center }, glass.Look { top: t.raised, radius: 18.0, rim: t.rim * 0.5 }) { v =>
         v.tap(tap.clone())
-        v.hot(glass.Look { top: t.raised_hot, radius: 17.0, rim: t.rim * 0.5 })
-        v.glyph(glyph, 18.0, t.ink)
+        v.hot(glass.Look { top: t.raised_hot, radius: 18.0, rim: t.rim * 0.5 })
+        v.glyph(glyph, 17.0, t.ink)
+        v.text(word, glass.Face { size: 13.5, weight: 600 }, t.ink)
     }
 }
 
@@ -175,18 +208,19 @@ fn calendar(mut v: glass.View<Tap>, s: Status, b: Bar) {
             v.text(letter, glass.Face { size: 11.5, weight: 600 }, t.ink3)
         }
     }
-    let first = weekday(year, month, 1)
     // A different month is a different set of days: it slides in from the side it comes from.
     v.stack("days $year $month", glass.Frame { at: .Some((0.0, 56.0)), w: .Fixed(CELL_W * 7.0), h: .Fixed(CELL_H * 6.0) }, glass.Look {}) { v =>
         v.enters(.Fade)
-        for day in 1..=days_in(year, month) {
-            let at = first + day - 1
-            let now = s.turn == 0 && day == s.day
+        let days = month_days(year, month)
+        for at in 0..days.len() {
+            let (day, mine) = days[at]
+            let now = mine && s.turn == 0 && day == s.day
             let x = (at % 7).to_f32() * CELL_W
             let y = (at / 7).to_f32() * CELL_H
-            v.item(day.to_u64(), .Row, glass.Frame { at: .Some((x + (CELL_W - 30.0) / 2.0, y)), w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }, glass.Look { top: if now { b.light } else { 0 }, radius: 15.0, glow: if now { b.light } else { 0 } }) { v =>
+            v.item(at, .Row, glass.Frame { at: .Some((x + (CELL_W - 30.0) / 2.0, y)), w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }, glass.Look { top: if now { b.light } else { 0 }, radius: 15.0, glow: if now { b.light } else { 0 } }) { v =>
                 v.enters(.Cut)
-                let ink = if now { glass.ink_on(b.light) } else if at % 7 >= 5 { t.ink3 } else { t.ink }
+                // The days of the months around are there to fill the rows, fainter than a weekend.
+                let ink = if now { glass.ink_on(b.light) } else if !mine { glass.with_alpha(t.ink, 0.2) } else if at % 7 >= 5 { t.ink3 } else { t.ink }
                 v.text("$day", glass.Face { size: 13.0, weight: if now { 700 } else { 520 } }, ink)
             }
         }
@@ -234,5 +268,81 @@ test "C12 the panel under the clock is walked too, and its volume moved with the
         let rung: u64 = 0
         for x in s.shown(.Es).nodes { if x.look.ring != 0 { rung += 1 } }
         assert rung == 1
+    }
+}
+
+/// The texts of a view, each with its colour and where its box is.
+fn written(v: glass.View<Tap>) -> Vec<(str, u32, glass.Area)> {
+    let out: Vec<(str, u32, glass.Area)> = []
+    for i in 0..v.nodes.len() { if v.nodes[i].kind is .Text { text, color, .. } { out.push((text.clone(), color, v.place_of(i))) } }
+    out
+}
+
+fn with_battery(s: Status, battery: Option<(u32, bool)>) -> glass.View<Tap> {
+    let out = glass.View.new<Tap>()
+    provide { glass.Ruler.Plain } {
+        let b = Bar { groups: [], battery }
+        out.stack("root", glass.Frame { w: .Fixed(STATUS_W), h: .Fixed(status_height(s)) }, glass.Look {}) { v => status_view(mut v, s, b) }
+        out = std.mem.replace(mut out, glass.View.new()).laid(STATUS_W, status_height(s))
+    }
+    out
+}
+
+test "the calendar fills its six rows with the days around the month, none of them today" {
+    let january = month_days(2027, 1)
+    assert january.len() == 42 && january[0] == (28, false) && january[4] == (1, true) && january[34] == (31, true) && january[35] == (1, false) && january[41] == (7, false)
+    let february = month_days(2027, 2)
+    assert february.len() == 42 && february[0] == (1, true) && february[27] == (28, true) && february[28] == (1, false) && february[41] == (14, false)
+    // December 2026 ends with the first of January, which is today.
+    let s = Status { year: 2027, month: 1, day: 1, turn: -1 }
+    let v = with_battery(s, .None)
+    for x in v.nodes { assert x.look.glow == 0 }
+    let weekend = glass.OBSIDIAN.ink3
+    let faint: u64 = 0
+    for (_, color, _) in written(v) { if color >> 24 < weekend >> 24 { faint += 1 } }
+    // One of November before it and ten of January after.
+    assert faint == 11
+}
+
+test "pausing and the settings are two wide buttons at the bottom, the last ones of the keyboard" {
+    provide { glass.Ruler.Plain } {
+        let v = Status { year: 2027, month: 1, day: 1, volume: .Some(0.5) }.shown(.Es)
+        let all = v.pressable(0)
+        let (pause, settings) = (all[all.len() - 2], all[all.len() - 1])
+        assert v.nodes[pause].press is .Some(.Do(.Pause)) && v.nodes[settings].press is .Some(.Do(.Settings))
+        let (a, b) = (v.place_of(pause), v.place_of(settings))
+        assert a.y == b.y && a.w == b.w && a.x == IN && b.x + b.w == STATUS_W - IN && b.y + b.h + IN == STATUS_H
+        let words: Vec<str> = written(v).map(|t| t.0.clone())
+        assert words.contains("Pausar") && words.contains("Ajustes")
+    }
+    let paused = glass.View.new<Tap>()
+    let s = Status { year: 2027, month: 1, day: 1 }
+    paused.stack("root", glass.Frame {}, glass.Look {}) { v => status_view(mut v, s, Bar { groups: [], paused: true }) }
+    let said = false
+    for x in paused.nodes { if x.kind is .Text { text, .. } { if text == "Seguir" { said = true } } }
+    assert said
+}
+
+test "the battery stands at the top right and the panel is as tall with it or without" {
+    let s = Status { year: 2027, month: 1, day: 1 }
+    let there = written(with_battery(s, .Some((80, true))))
+    let found: u64 = 0
+    for (text, _, at) in there {
+        if text != "80 %" && text != "cargando" { continue }
+        assert at.y < 80.0 && at.x > STATUS_W / 2.0 && at.x + at.w == STATUS_W - IN
+        found += 1
+    }
+    assert found == 2 && status_height(s) == STATUS_H
+    for (text, _, _) in written(with_battery(s, .None)) { assert !text.ends_with(" %") || text == "0 %" }
+}
+
+test "a monitor without room for the panel leaves the calendar out" {
+    // 720 pixels at 150 %, 1080 at 200 % and 768 at 125 %.
+    assert is_brief(480.0) && !is_brief(540.0) && !is_brief(614.4)
+    provide { glass.Ruler.Plain } {
+        let s = Status { year: 2027, month: 1, day: 1, brief: true, volume: .Some(0.5) }
+        let v = s.shown(.Es)
+        for i in v.pressable(0) { assert !(v.nodes[i].press is .Some(.Month(_))) }
+        assert v.pressable(0).len() == 4 && status_height(s) + ISLAND_TOP <= 480.0
     }
 }

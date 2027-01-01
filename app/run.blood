@@ -338,7 +338,9 @@ fn space_named(d: Desk, number: u32) -> Option<u64> {
 }
 
 /// The title without the program's own name at its end, which is already on the island.
-fn tidy_title(title: str, app_name: str) -> str {
+fn tidy_title(raw: str, app_name: str) -> str {
+    // Edge writes its own name with an invisible space in it.
+    let title = raw.replace("\u{200B}", "")
     for mark in [" - ", " — ", " – ", " | "] {
         let tail = "$mark$app_name"
         if !app_name.is_empty() && title.ends_with(tail) { return title[..title.len() - tail.len()].clone() }

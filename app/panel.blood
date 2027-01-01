@@ -90,7 +90,7 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
                 win.release(r.speakers)
                 r.speakers = win.speakers()
                 r.with_status() { s => s.asking = false }
-                r.look_around(now)
+                r.look_at_sound(now)
             }
             .Retitle => r.title_changed(now)
             .Greet { by } => if now >= by || (r.coming == 0 && r.kit.has_picture(HALO)) { r.start_panel(.General, .Some(Tour { again: !r.desk.waiting }), now) } else { r.soon(now + SECOND / 50, .Greet { by }) }
@@ -353,7 +353,7 @@ fn Running.act(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, gl
         .Mute => {
             let (_, muted) = win.volume_of(r.speakers)
             win.mute(r.speakers, !muted)
-            r.look_around(now)
+            r.look_at_sound(now)
         }
         .Month(by) => {
             r.with_status() { s => s.turn += by }
@@ -533,16 +533,24 @@ fn Running.look_around(mut r: Running, now: u64) needs { Outside, std.Unsafe, gl
     let passed = all.saturating_sub(all0)
     let busy: f32 = if passed == 0 { 0.0 } else { (1.0 - idle.saturating_sub(idle0).to_f64() / passed.to_f64()).to_f32() }
     r.load = (all, idle)
-    let (level, muted) = win.volume_of(r.speakers)
     let memory = win.memory_used().to_f32() / 100.0
-    let sound = r.speakers != 0
     r.with_status() { s =>
         if passed != 0 { s.busy = std.num.clamp(busy, 0.0, 1.0) }
         s.memory = memory
+    }
+    r.soon(now + SECOND, .Pulse)
+    r.look_at_sound(now)
+}
+
+/// Only how loud it is. The use of the processor since a moment ago would be any number.
+fn Running.look_at_sound(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    if r.status.is_none() { return }
+    let (level, muted) = win.volume_of(r.speakers)
+    let sound = r.speakers != 0
+    r.with_status() { s =>
         s.volume = if sound { .Some(level) } else { .None }
         s.muted = muted
     }
-    r.soon(now + SECOND, .Pulse)
     r.draw_islands(now)
 }
 
@@ -550,7 +558,7 @@ fn Running.look_around(mut r: Running, now: u64) needs { Outside, std.Unsafe, gl
 fn Running.make_loud(mut r: Running, level: f32, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     win.set_volume(r.speakers, level)
     if level > 0.0 { win.mute(r.speakers, false) }
-    r.look_around(now)
+    r.look_at_sound(now)
 }
 
 /// What the wheel adds to the volume: two hundredths for each notch, and its part for a piece of one.

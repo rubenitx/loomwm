@@ -20,8 +20,9 @@ pub struct Kit {
     priv stamps: Map<u64, Stamp>
     /// App icons by executable, as stretchable pictures.
     priv pictures: Map<u64, u64>
-    /// Which wallpaper the haze was made from.
+    /// Which wallpaper the haze was made from, and which one the small copy.
     priv haze: u64 = 0
+    priv wall: u64 = 0
     /// The pace of every movement: 2 takes twice as long as 1, and 0 is no movement at all.
     pub pace: f32 = 1.0
 }
@@ -85,11 +86,15 @@ fn Kit.stamp(mut k: Kit, key: u64, make: () -> glass.Art) -> Stamp needs { win.O
     if k.stamps.lookup(key) is .Some(s) { return s }
     let art = make()
     let sheet = k.p.coverage(art.alpha, art.side, art.side)
+    let whole = k.c.stretched(sheet.surface)
     let s = Stamp {
-        nine: k.c.nine(k.c.stretched(sheet.surface), art.inset.to_f32())
+        nine: k.c.nine(whole, art.inset.to_f32())
         plain: k.c.picture(sheet.surface)
         inset: art.inset.to_f32(), reach: art.reach.to_f32()
     }
+    // The brushes hold on to what they draw.
+    win.release(whole)
+    sheet.free()
     k.stamps.insert(key, s)
     s
 }
@@ -120,7 +125,7 @@ pub fn Kit.shadow(mut k: Kit, depth: glass.Depth, radius: f64, short: f64, scale
 
 /// Light around something, `blur` soft.
 pub fn Kit.glow(mut k: Kit, radius: f64, short: f64, blur: f64) -> Stamp needs { win.Os, std.Unsafe } {
-    k.stamp(glass.child_key(tag(7, radius, blur), short.to_u64())) { glass.glow(radius, short, blur, 1.0) }
+    k.stamp(glass.child_key(tag(7, radius, blur), (glass.corner_extent(radius, short) * 4.0).round().to_u64())) { glass.glow(radius, short, blur, 1.0) }
 }
 
 pub fn Kit.glyph(mut k: Kit, g: glass.Glyph, px: u32) -> u64 needs { win.Os, std.Unsafe } {
@@ -128,14 +133,18 @@ pub fn Kit.glyph(mut k: Kit, g: glass.Glyph, px: u32) -> u64 needs { win.Os, std
     if k.stamps.lookup(key) is .Some(s) { return s.plain }
     let sheet = k.p.coverage(glass.draw(g.path(), px), px, px)
     let s = Stamp { plain: k.c.picture(sheet.surface) }
+    sheet.free()
     k.stamps.insert(key, s)
     s.plain
 }
 
-/// Keeps a picture (premultiplied BGRA) under a number, to draw at any size.
+/// Keeps a picture (premultiplied BGRA) under a number, to draw at any size, in place of the one it had.
 pub fn Kit.keep_picture(mut k: Kit, id: u64, bgra: [u8], w: u32, h: u32) needs { win.Os, std.Unsafe } {
     let sheet = k.p.pixels(bgra, w, h)
-    k.pictures.insert(id, k.c.stretched(sheet.surface))
+    let brush = k.c.stretched(sheet.surface)
+    sheet.free()
+    win.release(k.picture(id))
+    k.pictures.insert(id, brush)
 }
 
 pub fn Kit.picture(k: Kit, id: u64) -> u64 { k.pictures.lookup(id) ?? 0 }
@@ -170,8 +179,11 @@ pub fn Kit.read_haze(mut k: Kit) needs { win.Os, std.Unsafe } {
 pub const WALL: u64 = 0x5741_4C4C
 
 pub fn Kit.read_wall(mut k: Kit) needs { win.Os, std.Unsafe } {
-    if k.has_picture(WALL) { return }
-    if win.preview_of(win.wallpaper_path(), 768, 432) is .Some(px) {
+    let path = win.wallpaper_path()
+    let key = glass.name_key(path)
+    if k.wall == key && k.has_picture(WALL) { return }
+    k.wall = key
+    if win.preview_of(path, 768, 432) is .Some(px) {
         k.keep_picture(WALL, px.bgra, px.w, px.h)
     } else {
         k.keep_picture(WALL, [74, 52, 42, 255], 1, 1)

@@ -354,6 +354,15 @@ fn corner(look: glass.Look, w: f32, h: f32, scale: f32) -> f32 {
     std.num.min(look.radius * scale, std.num.min(w, h) / 2.0)
 }
 
+/// Fills a layer with one colour seen through `mask`. The layer keeps the brushes, so we let go of them.
+fn wash(k: Kit, l: win.Layer, argb: u32, mask: u64) needs { win.Com, std.Unsafe } {
+    let raw = k.c.color(argb)
+    let ink = win.query(raw, win.abi.COMPOSITION_BRUSH)
+    let brush = k.c.masked(ink, mask)
+    l.paint_with(brush)
+    for b in [brush, ink, raw] { win.release(b) }
+}
+
 /// Dresses a new node: shadow, light, body and rim, from the bottom up.
 fn decorate(mut k: Kit, mut n: Shown, look: glass.Look, w: f32, h: f32, scale: f32) needs { win.Os, std.Unsafe } {
     n.look = look
@@ -373,7 +382,7 @@ fn decorate(mut k: Kit, mut n: Shown, look: glass.Look, w: f32, h: f32, scale: f
         let rim = k.c.layer()
         rim.fill_parent(0.0)
         rim.fade_to(look.rim)
-        rim.paint_with(k.c.masked(k.c.color(0xFFFFFFFF), k.rim(r.to_f64(), short, scale.to_f64()).nine))
+        wash(k, rim, 0xFFFFFFFF, k.rim(r.to_f64(), short, scale.to_f64()).nine)
         n.layer.add_top(rim)
         n.rim = rim
     }
@@ -390,7 +399,7 @@ fn shade_layer(mut k: Kit, on: win.Layer, look: glass.Look, r: f64, short: f64, 
     let art = k.shadow(look.depth, r, short, scale.to_f64())
     let l = k.c.layer()
     l.fill_parent(art.reach)
-    l.paint_with(k.c.masked(k.c.color(0xFF000000), art.nine))
+    wash(k, l, 0xFF000000, art.nine)
     on.add_bottom(l)
     l
 }
@@ -399,7 +408,7 @@ fn glow_layer(mut k: Kit, on: win.Layer, look: glass.Look, r: f64, short: f64, s
     let art = k.glow(r, short, 7.0 * scale.to_f64())
     let l = k.c.layer()
     l.fill_parent(art.reach)
-    l.paint_with(k.c.masked(k.c.color(look.glow), art.nine))
+    wash(k, l, look.glow, art.nine)
     on.add_bottom(l)
     l
 }
@@ -488,7 +497,7 @@ fn Surface.restyle<M>(mut s: Surface<M>, mut k: Kit, mut n: Shown, look: glass.L
     }
     if n.rim.visual != 0 {
         if old.rim != look.rim { fade_layer(k, n.rim, look.rim, 0.2) }
-        if r != r0 { n.rim.paint_with(k.c.masked(k.c.color(0xFFFFFFFF), k.rim(r.to_f64(), short, s.scale.to_f64()).nine)) }
+        if r != r0 { wash(k, n.rim, 0xFFFFFFFF, k.rim(r.to_f64(), short, s.scale.to_f64()).nine) }
     }
     if n.clip.raw != 0 && r != r0 { n.clip.round(r) }
 }

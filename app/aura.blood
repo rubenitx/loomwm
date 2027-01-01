@@ -44,7 +44,7 @@ pub fn Aura.mark(mut a: Aura, mut k: Kit, id: u64, light: u32, at: loom.Rect, sc
         let art = k.glow(8.0 * scale.to_f64(), 400.0, (SPREAD * scale).to_f64())
         let (w, h) = ((at.w + out * 2).to_f32(), (at.h + out * 2).to_f32())
         a.ui.resize(w, h)
-        a.ui.paint_with(k.c.masked(k.c.color(light), art.nine))
+        wash(k, a.ui, light, art.nine)
         a.ui.fade_to(0.0)
         // Just under its window, so only what spills is seen.
         let _ = win.User.set_window_pos(a.hwnd, goal.to_i64(), at.x - out, at.y - out, at.w + out * 2, at.h + out * 2, win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER)

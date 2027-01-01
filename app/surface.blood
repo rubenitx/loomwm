@@ -207,6 +207,8 @@ fn Surface.sweep<M>(mut s: Surface<M>, k: Kit, seen: Vec<bool>, now: u64) needs 
                 .Rise(d) => glide(k, mut n, n.place.goal().0, n.place.goal().1 + d * 0.5 * s.scale, away, now)
                 .Slide(d) => glide(k, mut n, n.place.goal().0 + d * 0.5 * s.scale, n.place.goal().1, away, now)
                 .Pop(from) => grow(k, mut n, from, away, now, 0.0)
+                // By the side opposite to the one the new one comes from.
+                .Turn => glide(k, mut n, n.place.goal().0 - s.view.travel * 0.5 * s.scale, n.place.goal().1, away, now)
                 _ => {}
             }
         }
@@ -278,12 +280,8 @@ fn Surface.create<M>(mut s: Surface<M>, mut k: Kit, i: u64, x: f32, y: f32, w: f
             let way = n.place.come(x, y + up * s.scale, x, y, sp, 0.25, now, d)
             win.play(layer.object, k.c.names.offset, k.c.triple(cues(way), 0.0, n.place.span, d))
         }
-        .Slide(left) => {
-            come(k, mut n, 0.0, node.look.fade, now, d)
-            layer.place(x + left * s.scale, y)
-            let way = n.place.come(x + left * s.scale, y, x, y, sp, 0.25, now, d)
-            win.play(layer.object, k.c.names.offset, k.c.triple(cues(way), 0.0, n.place.span, d))
-        }
+        .Slide(left) => s.slide_in(k, mut n, left, x, y, sp, now, d)
+        .Turn => s.slide_in(k, mut n, s.view.travel, x, y, sp, now, d)
         .Pop(from) => {
             come(k, mut n, 0.0, node.look.fade, now, d)
             layer.scale(from)
@@ -293,6 +291,14 @@ fn Surface.create<M>(mut s: Surface<M>, mut k: Kit, i: u64, x: f32, y: f32, w: f
     }
     if node.look.scale != 1.0 && !(node.enter is .Pop(_)) { layer.scale(node.look.scale) }
     n
+}
+
+/// Fades in while it travels from `left` logical units to the side.
+fn Surface.slide_in<M>(s: Surface<M>, k: Kit, mut n: Shown, left: f32, x: f32, y: f32, sp: motion.Spring, now: u64, d: f32) needs { win.Com, std.Unsafe } {
+    come(k, mut n, 0.0, n.look.fade, now, d)
+    n.layer.place(x + left * s.scale, y)
+    let way = n.place.come(x + left * s.scale, y, x, y, sp, 0.25, now, d)
+    win.play(n.layer.object, k.c.names.offset, k.c.triple(cues(way), 0.0, n.place.span, d))
 }
 
 fn Surface.update<M>(mut s: Surface<M>, mut k: Kit, i: u64, at: u64, x: f32, y: f32, w: f32, h: f32, now: u64) needs { win.Os, std.Unsafe } {

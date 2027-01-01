@@ -110,13 +110,18 @@ fn keyboard_left(mut v: glass.View<Tap>, p: Panel, light: u32) {
     }
 }
 
+/// What Ctrl tapped twice does.
+fn twice_does(s: loom.Settings) -> Option<loom.Command> {
+    for d in s.input.double_tap { if d.mods == loom.MOD_CTRL { return .Some(d.command) } }
+    .None
+}
+
 fn keyboard_right(mut v: glass.View<Tap>, p: Panel, light: u32) {
     let (l, t) = (p.lang, p.theme)
     let input = p.settings.input
     option(mut v, l.say("Rueda natural", "Natural wheel"), l.say("El contenido sigue a tu dedo, como en el móvil", "Content follows your finger, like on a phone"), t) { v => toggle(mut v, "input.natural_scroll", input.natural_scroll, t, light) }
     // Only Ctrl is ours to switch: what the file says about the others stays.
-    let twice: Option<loom.Command> = .None
-    for d in input.double_tap { if d.mods == loom.MOD_CTRL { twice = .Some(d.command) } }
+    let twice = twice_does(p.settings)
     let does = l.say("Abren el buscador", "Opens the search")
     if twice is .Some(c) { if c != .Search { does = l.command(c) } }
     option(mut v, l.say("Dos toques de Ctrl", "Double tap Ctrl"), does, t) { v =>

@@ -6,7 +6,7 @@
 **Your windows, side by side on an endless strip.**
 A scrolling window manager for Windows, with everything it has to say in three islands at the top of the screen.
 
-<img src="assets/media/demo.webp" alt="Walking along the strip, stepping back to see every workspace, carrying a window to a new one, searching and opening the settings">
+<img src="assets/media/demo.webp" alt="Walking along the strip, giving a window the whole screen, holding Alt to see the shortcuts, stepping back to see every workspace, carrying a window to a new one, searching and opening the settings">
 </div>
 
 Opening a window never squeezes the ones you are using: it takes its place on the strip and the view slides to it. What does
@@ -21,8 +21,9 @@ Windows 11. No administrator.
 irm https://github.com/rubenitx/loomwm/releases/latest/download/install.ps1 | iex
 ```
 
-A short welcome opens the first time, and you learn by doing: you press the real keys and a model of your desk answers. Nothing
-of yours moves until you leave it.
+A short welcome opens the first time. Each page shows one idea in motion on a model of your desk, then you try it with the
+real keys and set it up right there: look, width, gap, taskbar, light. Nothing of yours moves until you leave it. It comes back
+any time from Settings, General.
 
 To take it away, settings included: `.\install.ps1 -Remove`.
 
@@ -55,12 +56,16 @@ presses, <kbd>←</kbd> <kbd>→</kbd> change what is in hand.
 
 <table>
 <tr>
-<td width="50%"><img src="assets/media/overview.webp" alt="Every workspace at once, with live windows"><br>Every workspace, live. Carry windows from one to another.</td>
-<td width="50%"><img src="assets/media/search.webp" alt="The island in the middle has become a search"><br>The island in the middle becomes the search.</td>
+<td width="50%"><img src="assets/media/welcome.webp" alt="A page of the welcome: a model of the desk where the strip goes on outside the monitor, the keys to press and what can be chosen"><br>The welcome: each idea in motion, then your turn, and it is set up as you go.</td>
+<td width="50%"><img src="assets/media/reminder.webp" alt="The island in the middle shows twelve shortcuts"><br>Hold your key and the island in the middle shows what it does.</td>
 </tr>
 <tr>
-<td><img src="assets/media/settings.webp" alt="Settings under a model of the desk"><br>And the settings, around a working model of your own monitors.</td>
-<td><img src="assets/media/porcelain.webp" alt="The same settings on a light material"><br>Obsidian by night, porcelain by day.</td>
+<td><img src="assets/media/overview.webp" alt="Every workspace at once, with live windows that wear the icon of their program"><br>Every workspace, live. Carry windows from one to another.</td>
+<td><img src="assets/media/search.webp" alt="The island in the middle has become a search"><br>The same island becomes the search.</td>
+</tr>
+<tr>
+<td><img src="assets/media/settings.webp" alt="Settings on a light material, under a model of the desk"><br>The settings, around a working model of your own monitors. Porcelain by day, obsidian by night.</td>
+<td><img src="assets/media/clock.webp" alt="A panel with the month, the sound, processor and memory"><br>Under the clock: the month, the sound and how busy the computer is.</td>
 </tr>
 </table>
 

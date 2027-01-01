@@ -15,8 +15,14 @@ pub struct Model {
     pub afar: bool = false
     /// Its island has become the search.
     pub searching: bool = false
+    /// Something has been typed in that search: what it found is all it shows.
+    pub typed: bool = false
+    /// Only one window is left, to show what a window alone does.
+    pub alone: bool = false
     pub world: loom.World
     pub dolls: Vec<Doll>
+    /// The icons and colours its windows take, in turn.
+    priv faces: Vec<(u64, u32)> = []
     /// The world it started as, to go back to.
     priv start: loom.World
     /// The number of the first monitor's other workspace: each monitor has taken one.
@@ -29,7 +35,7 @@ pub struct Model {
 pub fn Model.new(monitors: Vec<loom.Monitor>, layout: loom.Layout, faces: Vec<(u64, u32)>, busy: bool = false) -> Model {
     let w = loom.World.new(layout.clone())
     w.set_monitors(monitors.clone())
-    let m = Model { world: w.clone(), dolls: [], start: move w, second: monitors.len().to_u32() + 1 }
+    let m = Model { world: w.clone(), dolls: [], faces: faces.clone(), start: move w, second: monitors.len().to_u32() + 1 }
     if monitors.is_empty() { return m }
     let first = monitors[0]
     for id in 1..=4u64 { m.add_doll(faces, loom.Opening { id, monitor: .Some(first.id) }) }
@@ -62,6 +68,8 @@ pub fn Model.rewind(mut m: Model) {
     m.world = m.start.clone()
     m.world.configure(move layout)
     m.searching = false
+    m.typed = false
+    m.alone = false
     m.afar = false
 }
 
@@ -97,10 +105,95 @@ fn Model.add_doll(mut m: Model, faces: Vec<(u64, u32)>, o: loom.Opening) {
 
 /// Tries a command. Those that leave the engine (close, quit...) do nothing here.
 pub fn Model.run(mut m: Model, c: loom.Command) {
+    // A desk of one window has nothing to try anything on.
+    if m.alone { m.rewind() }
     match c {
         .Search => m.searching = !m.searching
         .Overview => m.afar = !m.afar
         _ => { let _ = m.world.run(c) }
+    }
+}
+
+// ---------------------------------------------------------------- the desk of the welcome
+
+/// A monitor as the welcome draws it: room for the islands above and, while it stays, the taskbar below.
+fn with_room(m: loom.Monitor, hidden: bool) -> loom.Monitor {
+    let b = m.bounds
+    let top = (44.0 * m.scale).to_i32()
+    let low: i32 = if hidden { 0 } else { (48.0 * m.scale).to_i32() }
+    loom.Monitor { work: loom.Rect.of(b.x, b.y + top, b.w, b.h - top - low), ..m.clone() }
+}
+
+/// The desk as a page of the welcome starts: the monitor `on` alone, with the windows its story needs.
+pub fn Model.tour(monitors: Vec<loom.Monitor>, on: u64, layout: loom.Layout, faces: Vec<(u64, u32)>, step: Step, hidden: bool) -> Model {
+    let w = loom.World.new(layout.clone())
+    let screen: Vec<loom.Monitor> = []
+    for m in monitors { if m.id == on { screen.push(with_room(m, hidden)) } }
+    if screen.is_empty() && !monitors.is_empty() { screen.push(with_room(monitors[0], hidden)) }
+    w.set_monitors(move screen)
+    let m = Model { world: w.clone(), dolls: [], faces: faces.clone(), start: move w, second: 2 }
+    m.turn(step, layout, hidden)
+    m
+}
+
+/// The same desk set up for another page. Its windows keep their numbers, so they glide there.
+pub fn Model.turn(mut m: Model, step: Step, layout: loom.Layout, hidden: bool) {
+    if m.world.monitors.is_empty() { return }
+    let screen = with_room(m.world.monitors[0], hidden)
+    let w = loom.World.new(layout.clone())
+    w.set_monitors([screen.clone()])
+    m.world = move w
+    m.dolls.clear()
+    m.searching = false
+    m.typed = false
+    m.alone = false
+    m.afar = false
+    let count: u64 = match step { .Open | .Hello | .Done => 0, .Down => 5, _ => 4 }
+    for id in 1..=count {
+        let below = step is .Down && id > 3
+        m.add_doll(m.faces.clone(), loom.Opening { id, space: .Some(if below { m.second } else { 1 }), monitor: .Some(screen.id), focus: !below })
+    }
+    if count > 0 { let _ = m.world.focused_by_os(if step is .Carry | .Width | .Down { 2 } else { 1 }) }
+    m.start = m.world.clone()
+}
+
+/// The taskbar stays or hides: the windows get its room or give it back.
+pub fn Model.fit_bar(mut m: Model, hidden: bool) {
+    if m.world.monitors.is_empty() { return }
+    let screen = with_room(m.world.monitors[0], hidden)
+    m.world.set_monitors([screen.clone()])
+    m.start.set_monitors([screen])
+}
+
+/// One more window, as when you open a program; past four, the story starts again.
+fn Model.open_next(mut m: Model) {
+    if m.world.monitors.is_empty() { return }
+    if m.world.scene().seats.len() >= 4 { m.rewind() }
+    let id = m.world.scene().seats.len() + 1
+    m.add_doll(m.faces.clone(), loom.Opening { id, monitor: .Some(m.world.monitors[0].id) })
+}
+
+/// One window alone, to see whether it takes the whole screen.
+pub fn Model.leave_one(mut m: Model) {
+    m.rewind()
+    let keep = m.world.scene().focus ?? 0
+    for s in m.world.scene().seats { if s.id != keep { let _ = m.world.close(s.id) } }
+    m.alone = true
+}
+
+/// One beat of the story a page of the welcome tells.
+pub fn Model.play(mut m: Model, b: Beat) {
+    match b {
+        .Do(c) => m.run(c)
+        .Open => m.open_next()
+        .Type => m.typed = true
+        // What was typed for is the window furthest away, and the strip goes to it.
+        .Pick => {
+            m.searching = false
+            m.typed = false
+            let _ = m.world.focused_by_os(m.world.scene().seats.len())
+        }
+        .Back => m.rewind()
     }
 }
 
@@ -149,10 +242,106 @@ pub fn model_view(mut v: glass.View<Tap>, m: Model, look: loom.Look, island: loo
                 let down = rows * (if m.afar { b.h + b.h / 8 } else { b.h })
                 let rect = loom.Rect { y: s.rect.y + down, ..s.rect }
                 let at = loom.Seat { rect: if m.afar { from_afar(rect, b) } else { rect }, ..s }
-                doll_view(mut v, m.doll(s.id), at, b, k, scene.focus == .Some(s.id), look, t)
+                doll_view(mut v, m.doll(s.id), at, b, k, scene.focus == .Some(s.id), look, t, "")
             }
             tiny_islands(mut v, m, id, b, k, island, look, scene, t)
-            if m.searching { tiny_search(mut v, b, k, look, t) }
+            if m.searching { tiny_search(mut v, b, k, look, t, m.typed) }
+        }
+    }
+}
+
+/// How the welcome wants its picture of the desk.
+@derive(Copy)
+pub struct Shot {
+    /// The whole width of the panel, and the height the page has for it.
+    pub w: f32
+    pub h: f32
+    /// How much of that height the monitor takes, and how much of the width at most, so that the strip is
+    /// seen going on at its sides.
+    pub part: f32 = 1.0
+    pub across: f32 = 0.52
+    /// Draws the taskbar: whether it has hidden.
+    pub bar: Option<bool> = .None
+    /// The window in hand says how wide it is.
+    pub sizes: bool = false
+}
+
+/// How strong what is outside the monitor is drawn.
+const FAINT: f32 = 0.3
+
+/// Every logical length that is a multiple of this falls on a whole pixel at 100, 125, 150 and 200 %.
+fn even(n: f32) -> f32 { std.f32.floor(n / 4.0) * 4.0 }
+
+/// One monitor with the strip going on beyond it. The same windows are drawn twice, faint under the
+/// monitor and whole inside it, so one that comes in turns real exactly at the edge.
+pub fn desk_view(mut v: glass.View<Tap>, m: Model, look: loom.Look, island: loom.Island, t: glass.Theme, s: Shot) {
+    if m.world.monitors.is_empty() { return }
+    let screen = m.world.monitors[0].clone()
+    let b = screen.bounds
+    let aspect = b.w.to_f32() / b.h.to_f32()
+    let mh = even(std.num.min(s.h * s.part, s.w * s.across / aspect))
+    let mw = even(mh * aspect)
+    let mx = even((s.w - mw) / 2.0)
+    let my = even((s.h - mh) / 2.0)
+    let k = mw / b.w.to_f32()
+    let scene = m.world.scene()
+    let now = m.world.shown_on(screen.id) ?? 1
+    let seats: Vec<loom.Seat> = []
+    for x in scene.seats {
+        if !x.shown && x.space == now { continue }
+        // Other workspaces are above and below, as on the real desk.
+        let down = (m.row_of(x.space, screen.id) - m.row_of(now, screen.id)) * b.h
+        seats.push(loom.Seat { rect: loom.Rect { y: x.rect.y + down, ..x.rect }, ..x })
+    }
+    v.springs_all(motion.Spring { duration: 0.42, bounce: 0.0 })
+    v.stack("outside", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(s.w), h: .Fixed(s.h) }, glass.Look { clip: true, fade: FAINT }) { v =>
+        for x in seats { ghost_view(mut v, m.doll(x.id), x, b, k, mx, my, t) }
+    }
+    v.item(screen.id, .Stack, glass.Frame { at: .Some((mx, my)), w: .Fixed(mw), h: .Fixed(mh) }, glass.Look { top: 0xFF0B0B0D, radius: 12.0, rim: 0.5, depth: .High, clip: true }) { v =>
+        v.image(WALL, glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {})
+        for x in seats {
+            let on = scene.focus == .Some(x.id)
+            let says = if s.sizes && on { share_name(x.rect.w, screen.work.w) } else { "" }
+            doll_view(mut v, m.doll(x.id), x, b, k, on, look, t, says)
+        }
+        if s.bar is .Some(hidden) { tiny_taskbar(mut v, mw, mh, k, hidden, t) }
+        tiny_islands(mut v, m, screen.id, b, k, island, look, scene, t)
+        if m.searching { tiny_search(mut v, b, k, look, t, m.typed) }
+    }
+}
+
+/// How the width of a window of `w` is said on a work area `of` wide.
+fn share_name(w: i32, of: i32) -> str {
+    let part = w.to_f32() / std.num.max(of, 1).to_f32()
+    if part < 0.4 { "⅓" } else if part < 0.6 { "½" } else if part < 0.9 { "⅔" } else { "1" }
+}
+
+/// A window off the monitor: its shape and icon, with neither light nor shadow.
+fn ghost_view(mut v: glass.View<Tap>, d: Doll, s: loom.Seat, b: loom.Rect, k: f32, x: f32, y: f32, t: glass.Theme) {
+    let w = s.rect.w.to_f32() * k
+    let h = s.rect.h.to_f32() * k
+    // Greyer than a window, or at this strength it would not be seen on either material.
+    let body: u32 = if t.dark { 0xFF77777F } else { 0xFF9C988F }
+    v.item(d.id, .Stack, glass.Frame { at: .Some((x + (s.rect.x - b.x).to_f32() * k, y + (s.rect.y - b.y).to_f32() * k)), w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }, glass.Look { top: body, radius: std.num.max(9.0 * k, 3.0) }) { v =>
+        v.enters(.Pop(0.85))
+        doll_icon(mut v, d, icon_side(w, h))
+    }
+}
+
+fn icon_side(w: f32, h: f32) -> f32 { std.num.clamp(std.num.min(w * 0.22, h * 0.24), 12.0, 44.0) }
+
+fn doll_icon(mut v: glass.View<Tap>, d: Doll, side: f32) {
+    if d.icon != 0 { v.picture(d.icon, side, glass.Look {}) } else { v.block("icon", glass.Frame { w: .Fixed(side), h: .Fixed(side) }, glass.Look { top: d.light, radius: side * 0.26 }) }
+}
+
+/// The taskbar of Windows, as shapes; hidden, it has slid out under the edge.
+fn tiny_taskbar(mut v: glass.View<Tap>, w: f32, h: f32, k: f32, hidden: bool, t: glass.Theme) {
+    let high = std.num.max(48.0 * k, 8.0)
+    let bit = high * 0.46
+    v.row("taskbar", glass.Frame { at: .Some((0.0, if hidden { h } else { h - high })), w: .Fixed(w), h: .Fixed(high), gap: bit * 0.6, justify: .Center, align: .Center }, glass.Look { top: if t.dark { 0xF2202024 } else { 0xF2E9E7E2 } }) { v =>
+        v.springs_all(motion.Spring { duration: 0.46, bounce: 0.0 })
+        for i in 0..6u64 {
+            v.item(i, .Row, glass.Frame { w: .Fixed(bit), h: .Fixed(bit) }, glass.Look { top: if i == 0 { 0xFF3B8BEA } else { t.ink3 }, radius: bit * 0.24 }) { v => v.enters(.Cut) }
         }
     }
 }
@@ -165,7 +354,7 @@ fn from_afar(r: loom.Rect, b: loom.Rect) -> loom.Rect {
 
 fn light_for(look: loom.Look, own: u32) -> u32 { match look.light { .App => own, .Color(c) => 0xFF00_0000 | c } }
 
-fn doll_view(mut v: glass.View<Tap>, d: Doll, s: loom.Seat, b: loom.Rect, k: f32, focused: bool, look: loom.Look, t: glass.Theme) {
+fn doll_view(mut v: glass.View<Tap>, d: Doll, s: loom.Seat, b: loom.Rect, k: f32, focused: bool, look: loom.Look, t: glass.Theme, says: str) {
     let w = s.rect.w.to_f32() * k
     let h = s.rect.h.to_f32() * k
     let body: (u32, u32) = if t.dark { (0xFF26262A, 0xFF1A1A1D) } else { (0xFFFFFFFF, 0xFFF3F1EE) }
@@ -173,13 +362,19 @@ fn doll_view(mut v: glass.View<Tap>, d: Doll, s: loom.Seat, b: loom.Rect, k: f32
     v.item(d.id, .Stack, glass.Frame { at: .Some(((s.rect.x - b.x).to_f32() * k, (s.rect.y - b.y).to_f32() * k)), w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }, glass.Look { top: body.0, bottom: body.1, radius: std.num.max(9.0 * k, 3.0), rim: if focused { 0.6 } else { 0.28 }, depth: .Low, glow: if look.focus is .Aura { shine } else { 0 } }) { v =>
         v.enters(.Pop(0.85))
         v.block("bar", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(w), h: .Fixed(std.num.max(34.0 * k, 4.0)) }, glass.Look { top: t.line, radius: std.num.max(9.0 * k, 3.0) })
-        // Enough to read it as a program with something in it.
-        v.column("inside", glass.Frame { gap: std.num.max(7.0 * k * 3.0, 3.0), align: .Center }, glass.Look { fade: if focused { 1.0 } else { 0.66 } }) { v =>
-            let side = std.num.clamp(std.num.min(w * 0.22, h * 0.24), 12.0, 44.0)
-            if d.icon != 0 { v.picture(d.icon, side, glass.Look {}) } else { v.block("icon", glass.Frame { w: .Fixed(side), h: .Fixed(side) }, glass.Look { top: d.light, radius: side * 0.26 }) }
-            let thick = std.num.max(side * 0.13, 2.0)
-            v.block("name", glass.Frame { w: .Fixed(std.num.min(w * 0.34, side * 2.6)), h: .Fixed(thick) }, glass.Look { top: t.raised_hot, radius: thick / 2.0 })
-            v.block("more", glass.Frame { w: .Fixed(std.num.min(w * 0.22, side * 1.6)), h: .Fixed(thick) }, glass.Look { top: t.raised, radius: thick / 2.0 })
+        // How wide it is takes the place of what is in it.
+        if says.is_empty() {
+            // Enough to read it as a program with something in it.
+            v.column("inside", glass.Frame { gap: std.num.max(7.0 * k * 3.0, 3.0), align: .Center }, glass.Look { fade: if focused { 1.0 } else { 0.66 } }) { v =>
+                let side = icon_side(w, h)
+                doll_icon(mut v, d, side)
+                let thick = std.num.max(side * 0.13, 2.0)
+                v.block("name", glass.Frame { w: .Fixed(std.num.min(w * 0.34, side * 2.6)), h: .Fixed(thick) }, glass.Look { top: t.raised_hot, radius: thick / 2.0 })
+                v.block("more", glass.Frame { w: .Fixed(std.num.min(w * 0.22, side * 1.6)), h: .Fixed(thick) }, glass.Look { top: t.raised, radius: thick / 2.0 })
+            }
+        } else {
+            // One label whatever it says, so that a new width takes the place of the old one.
+            v.label("width", says, glass.Face { size: std.f32.floor(std.num.clamp(std.num.min(w * 0.4, h * 0.34), 14.0, 52.0)), weight: 640 }, t.ink)
         }
         if shine != 0 && look.focus is .Thread {
             v.block("thread", glass.Frame { at: .Some((w * 0.5 - std.num.min(w * 0.18, 22.0), 0.0)), w: .Fixed(std.num.min(w * 0.36, 44.0)), h: .Fixed(2.5) }, glass.Look { top: shine, radius: 1.2, glow: shine })
@@ -188,17 +383,18 @@ fn doll_view(mut v: glass.View<Tap>, d: Doll, s: loom.Seat, b: loom.Rect, k: f32
 }
 
 /// The search, as shapes: what is typed, and what was found with the first one picked.
-fn tiny_search(mut v: glass.View<Tap>, b: loom.Rect, k: f32, look: loom.Look, t: glass.Theme) {
+fn tiny_search(mut v: glass.View<Tap>, b: loom.Rect, k: f32, look: loom.Look, t: glass.Theme, typed: bool) {
     let w = std.num.max(620.0 * k, 90.0)
     let line = std.num.max(40.0 * k, 9.0)
     let bit = std.num.max(line * 0.18, 2.0)
-    v.column("search", glass.Frame { at: .Some(((b.w.to_f32() * k - w) / 2.0, std.num.max(8.0 * k, 3.0))), w: .Fixed(w), pad: glass.Edges.all(bit * 1.6) }, glass.Look { top: t.body, bottom: t.body_low, radius: line * 0.6, rim: t.rim, depth: .High }) { v =>
+    v.column("search", glass.Frame { at: .Some(((b.w.to_f32() * k - w) / 2.0, std.num.max(8.0 * k, 3.0))), w: .Fixed(w), pad: glass.Edges.all(bit * 1.6) }, glass.Look { top: t.body, bottom: t.body_low, radius: line * 0.6, rim: t.rim, depth: .Island }) { v =>
         v.enters(.Pop(0.7))
-        for i in 0..5u64 {
+        // With something typed, only what it names is left.
+        for i in 0..(if typed { 2u64 } else { 5 }) {
             v.item(i, .Row, glass.Frame { w: .Fill(1.0), h: .Fixed(line), pad: glass.Edges.xy(bit * 2.0, 0.0), gap: bit * 2.0, align: .Center }, glass.Look { top: if i == 1 { t.raised } else { 0 }, radius: line * 0.3 }) { v =>
                 v.enters(.Rise(6.0), 0.05 + i.to_f32() * 0.03)
                 v.block("icon", glass.Frame { w: .Fixed(line * 0.5), h: .Fixed(line * 0.5) }, glass.Look { top: if i == 0 { t.ink3 } else if i == 1 { glass.shine(light_for(look, glass.PLAIN_LIGHT), t) } else { t.ink3 }, radius: line * 0.16 })
-                v.block("name", glass.Frame { w: .Fixed(w * (if i == 0 { 0.18 } else { 0.42 - i.to_f32() * 0.05 })), h: .Fixed(bit) }, glass.Look { top: if i == 0 { t.ink } else { t.ink2 }, radius: bit / 2.0 })
+                v.block("name", glass.Frame { w: .Fixed(w * (if i == 0 { if typed { 0.36 } else { 0.08 } } else { 0.42 - i.to_f32() * 0.05 })), h: .Fixed(bit) }, glass.Look { top: if i == 0 { t.ink } else { t.ink2 }, radius: bit / 2.0 })
             }
         }
     }
@@ -295,5 +491,62 @@ test "the model keeps your monitors and answers to commands" {
         // Both monitors fit, side by side and in proportion.
         let a = out.place_of(1)
         assert a.w > 250.0 && a.x >= 0.0 && a.h < 300.0
+    }
+}
+
+/// What the window in hand says of its width, with the desk as it is: the number of its box, what it
+/// says and how far its middle is from the window's.
+fn width_said(m: Model) -> (u64, str, f32) needs { glass.Ruler } {
+    let v = glass.View.new<Tap>()
+    v.stack("root", glass.Frame { w: .Fixed(1040.0), h: .Fixed(320.0) }, glass.Look {}) { v => desk_view(mut v, m, loom.Look {}, loom.Island {}, glass.OBSIDIAN, Shot { w: 1040.0, h: 320.0, sizes: true }) }
+    let out = (move v).laid(1040.0, 320.0)
+    let screen = out.find(glass.child_key(out.nodes[0].key, glass.child_key(0x1D, 1))) ?? 0
+    for i in 0..out.nodes.len() {
+        let n = out.nodes[i]
+        if !(n.kind is .Text { .. }) || out.nodes[n.parent].parent != screen { continue }
+        if n.kind is .Text { text, .. } {
+            let (a, b) = (out.place_of(i), out.place_of(n.parent))
+            return (n.key, text.clone(), a.x + a.w / 2.0 - b.x - b.w / 2.0)
+        }
+    }
+    (0, "", 0.0)
+}
+
+test "C9 W6 the width changes in the middle of the window, in the one place it has" {
+    provide { glass.Ruler.Plain } {
+        let m = tour_model(.Width)
+        let (key, half, off) = width_said(m)
+        m.play(.Do(.WidthNext))
+        let (same, wider, still) = width_said(m)
+        assert half == "½" && wider == "⅔" && key != 0 && key == same
+        assert off.abs() < 0.6 && still.abs() < 0.6
+    }
+}
+
+fn tour_model(step: Step) -> Model {
+    let screen = loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }
+    Model.tour([screen], 1, loom.Layout {}, [], step, false)
+}
+
+test "C9 W1 what is outside the monitor is drawn faint, inside whole, both at the same place" {
+    provide { glass.Ruler.Plain } {
+        let m = tour_model(.Walk)
+        let v = glass.View.new<Tap>()
+        v.stack("root", glass.Frame { w: .Fixed(1040.0), h: .Fixed(320.0) }, glass.Look {}) { v => desk_view(mut v, m, loom.Look {}, loom.Island {}, glass.OBSIDIAN, Shot { w: 1040.0, h: 320.0 }) }
+        let out = (move v).laid(1040.0, 320.0)
+        let faint = out.find(glass.child_key(out.nodes[0].key, glass.name_key("outside"))) ?? 0
+        let screen = out.find(glass.child_key(out.nodes[0].key, glass.child_key(0x1D, 1))) ?? 0
+        assert faint != 0 && screen != 0 && faint < screen && out.nodes[faint].look.fade == FAINT && out.nodes[screen].look.clip
+        let edge = out.place_of(screen)
+        let beyond = false
+        for id in 1..=4u64 {
+            let a = out.find(glass.child_key(out.nodes[faint].key, glass.child_key(0x1D, id))) ?? 0
+            let b = out.find(glass.child_key(out.nodes[screen].key, glass.child_key(0x1D, id))) ?? 0
+            assert a != 0 && b != 0 && out.place_of(a) == out.place_of(b)
+            assert out.nodes[a].look.depth is .None && out.nodes[a].look.glow == 0
+            if out.place_of(a).x >= edge.x + edge.w { beyond = true }
+        }
+        // The strip goes on past the monitor, inside the panel.
+        assert beyond && edge.x > 200.0 && edge.x + edge.w < 840.0
     }
 }

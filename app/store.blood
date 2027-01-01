@@ -7,6 +7,8 @@ pub struct Store {
     /// What it says, with the changes that are still to be written, if there are any.
     pub text: str = ""
     priv unsaved: bool = false
+    /// How many times the helper has been given it to write and has not said yet that it is done.
+    priv writing: u32 = 0
     /// Signalled when something changes in its folder. 0 when Windows cannot tell us.
     pub watch: u64 = 0
     /// There was no file: it is the first time.
@@ -29,7 +31,7 @@ pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs, win.Kernel } {
 /// Reads it again. True when it says something new. What is still to be written is newer than what the
 /// file says, which may be no more than our own change of a moment ago.
 pub fn Store.read(mut s: Store) -> bool needs { std.sys.Fs } {
-    if s.unsaved { return false }
+    if s.is_pending() { return false }
     let found: Option<str> = try std.sys.Fs.read_text(s.path)
     let there = found.is_some() || (std.sys.Fs.exists(s.path) ?? true)
     s.fresh = !there
@@ -48,6 +50,18 @@ pub fn Store.say(mut s: Store, move text: str) {
     s.unsaved = true
 }
 
+/// Whether what it says may not be in the file yet.
+pub fn Store.is_pending(s: Store) -> bool { s.unsaved || s.writing != 0 }
+
+/// What the helper has to write. It counts as on its way until [[Store.arrived]].
+pub fn Store.order(mut s: Store) -> Ask {
+    s.unsaved = false
+    s.writing += 1
+    .Save { path: s.path.clone(), text: s.text.clone() }
+}
+
+pub fn Store.arrived(mut s: Store) { s.writing = s.writing.saturating_sub(1) }
+
 /// Writes it whole or not at all: first beside it, then in its place. One that could not be read is
 /// not lost: it stays there too, with another name.
 pub fn Store.write(mut s: Store) -> bool needs { std.sys.Fs } {
@@ -65,7 +79,7 @@ pub fn Store.write(mut s: Store) -> bool needs { std.sys.Fs } {
 
 /// Leaving the welcome leaves the explained file behind, so that it does not come back at every start.
 pub fn Store.keep_first(mut s: Store) -> bool needs { std.sys.Fs } {
-    (std.sys.Fs.exists(s.path) ?? true) || s.write()
+    s.is_pending() || (std.sys.Fs.exists(s.path) ?? true) || s.write()
 }
 
 /// A first file with every option explained, each with the value it has anyway.
@@ -270,6 +284,29 @@ test "a change that could not be written does not stop what the file says later 
     }
 }
 
+test "while the helper writes a change, what the file said before does not count, and then it does" {
+    provide { std.sys.MemFs } {
+        let s = Store { path: "settings.toml" }
+        s.say("[layout]\ngap = 4\n")
+        assert s.write()
+        s.say("[layout]\ngap = 6\n")
+        let first = s.order()
+        assert !s.read() && s.text == "[layout]\ngap = 6\n" && s.is_pending()
+        // Another change before the first one is written.
+        s.say("[layout]\ngap = 8\n")
+        let second = s.order()
+        assert first is .Save { path, text } && put_down(path, text)
+        s.arrived()
+        assert !s.read() && s.text == "[layout]\ngap = 8\n" && s.is_pending()
+        assert second is .Save { path, text } && put_down(path, text)
+        s.arrived()
+        assert !s.read() && !s.is_pending()
+        assert (std.sys.Fs.read_text("settings.toml") ?? "") == "[layout]\ngap = 8\n"
+        assert (try std.sys.Fs.write("settings.toml", b"# theirs\n".to_vec())) is .Ok(_)
+        assert s.read() && s.text == "# theirs\n"
+    }
+}
+
 test "only a file that is not there is the first time" {
     provide { std.sys.MemFs } {
         let s = Store { path: "settings.toml" }
@@ -291,6 +328,12 @@ test "C2 leaving the welcome leaves the explained file behind, and only when the
         assert (try std.sys.Fs.write("settings.toml", b"theirs".to_vec())) is .Ok(_)
         assert s.keep_first()
         assert (std.sys.Fs.read_text("settings.toml") ?? "") == "theirs"
+        // What was chosen in the welcome is on its way already.
+        let chosen = Store { path: "new.toml" }
+        chosen.say("[look]\n")
+        let order = chosen.order()
+        assert order is .Save { text, .. } && text == "[look]\n"
+        assert chosen.keep_first() && !(std.sys.Fs.exists("new.toml") ?? true)
     }
 }
 

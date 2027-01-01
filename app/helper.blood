@@ -15,6 +15,8 @@ pub enum Ask {
     Letters(win.Painter)
     /// The desk file, as [[Store.write]] leaves it.
     Keep { path: str, text: str }
+    /// The settings file, the same way.
+    Save { path: str, text: str }
 }
 
 pub enum Answer {
@@ -23,6 +25,8 @@ pub enum Answer {
     StartMenu(Vec<win.StartItem>)
     /// The desk file could not be written.
     NotKept
+    /// The settings file has had its turn, and whether it is written.
+    Saved(bool)
 }
 
 /// Posted to the window given to [[Helper.start]] with each answer, which [[answer_in]] takes out of it.
@@ -55,9 +59,14 @@ pub fn Helper.stop(h: Helper) needs { win.User, win.Kernel, win.Hook } {
     let _ = win.Kernel.close(h.thread)
 }
 
-pub fn Helper.ask(h: Helper, move a: Ask) needs { win.User } {
+pub fn Helper.ask(h: Helper, move a: Ask) needs { win.User } { let _ = h.takes(move a) }
+
+/// The same, and says whether it will do it.
+pub fn Helper.takes(h: Helper, move a: Ask) -> bool needs { win.User } {
     let boxed = std.hot.box_new_shared(move a)
-    if win.User.post_thread_message(h.tid, WM_ASK, boxed, 0) == 0 { let _ = std.hot.try_box_drop<Ask>(boxed) }
+    let sent = win.User.post_thread_message(h.tid, WM_ASK, boxed, 0) != 0
+    if !sent { let _ = std.hot.try_box_drop<Ask>(boxed) }
+    sent
 }
 
 /// The answer a [[WM_ANSWER]] brings in its `wparam`.
@@ -65,11 +74,11 @@ pub fn answer_in(wparam: u64) -> Option<Answer> { std.hot.try_box_into_inner<Ans
 
 @c_fn("loom_helper_thread")
 fn helper_thread(window: u64) -> u32 {
-    provide { std.Unsafe, std.sys.SystemFs, win.User, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch } { serve(window) }
+    provide { std.Unsafe, std.sys.SystemFs, win.User, win.Kernel, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch } { serve(window) }
     0
 }
 
-fn serve(window: u64) needs { std.sys.Fs, win.User, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
+fn serve(window: u64) needs { std.sys.Fs, win.User, win.Kernel, win.Rt, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
     let m = win.Msg {}
     let _ = win.User.peek_message(mut m, 0, 0, 0, 0)
     // The shell only works for threads that have said how they use COM.
@@ -89,7 +98,7 @@ fn serve(window: u64) needs { std.sys.Fs, win.User, win.Rt, win.Shell, win.Gdi, 
 
 const LETTERS: str = "AÁBCDEÉFGHIÍJKLMNÑOÓPQRSTUÚVWXYZaábcdeéfghiíjklmnñoópqrstuúüvwxyz0123456789⅓½⅔ .,:;·…-–/%«»“”¿?()[]"
 
-fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
+fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Kernel, win.Shell, win.Gdi, win.Com, win.Launch, std.Unsafe } {
     match ask {
         .Icon { key, path } => [.Picture { key, px: win.icon_of(path, 48) }]
         .Haze { path } => {
@@ -103,11 +112,24 @@ fn done(ask: Ask) -> Vec<Answer> needs { std.sys.Fs, win.Shell, win.Gdi, win.Com
             for weight in [460u32, 480, 500, 520, 540, 550, 560, 600, 620, 640, 650, 660] { let _ = p.measure(LETTERS, win.Type { size: 13.0, weight }) }
             []
         }
-        .Keep { path, text } => {
-            let file = Store { path: path.clone(), text: text.clone() }
-            if file.write() { [] } else { [.NotKept] }
-        }
+        .Keep { path, text } => if insist(path, text) { [] } else { [.NotKept] }
+        .Save { path, text } => [.Saved(insist(path, text))]
     }
+}
+
+/// An antivirus or a backup may have the file open for an instant, and then Windows does not let it be
+/// replaced. For half a second it is tried again: nobody waits for this thread.
+fn insist(path: str, text: str) -> bool needs { std.sys.Fs, win.Kernel } {
+    for _ in 0..10u64 {
+        if put_down(path, text) { return true }
+        win.Kernel.sleep(50)
+    }
+    put_down(path, text)
+}
+
+fn put_down(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let file = Store { path: path.clone(), text: text.clone() }
+    file.write()
 }
 
 /// The logo and its pieces, the small one of the settings first.

@@ -67,7 +67,7 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
     for what in due {
         match what {
             .Commit => {
-                if !r.store.write() { r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now) }
+                r.save_settings(now)
                 let (s, _) = loom.Settings.load(r.store.text)
                 let mod_was = r.desk.settings.mod_key
                 r.adopt(move s, now)
@@ -219,7 +219,7 @@ fn Running.end_panel(mut r: Running, back: bool, now: u64) needs { Outside, std.
     r.stop_recording()
     r.panel = .None
     // However it is left, the welcome is over: with no file, the next start would give it again.
-    if welcomed && !r.store.keep_first() { r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now) }
+    if welcomed && !r.store.keep_first() { r.tell_unsaved(now) }
     r.forget(.Try(.Quit))
     r.forget(.Beat)
     r.draw_islands(now)
@@ -293,6 +293,20 @@ fn Running.rewrite(mut r: Running, move text: Option<str>, now: u64) needs { Out
     }
     r.soon(now + SECOND * 14 / 100, .Commit)
     r.draw_islands(now)
+}
+
+/// Has the settings file written, without waiting for the disk.
+fn Running.save_settings(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    // One that cannot be read is put aside first, once: that is done here.
+    if !r.store.shut {
+        if r.helper.takes(r.store.order()) { return }
+        r.store.arrived()
+    }
+    if !r.store.write() { r.tell_unsaved(now) }
+}
+
+fn Running.tell_unsaved(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now)
 }
 
 /// A click inside the settings.

@@ -230,7 +230,7 @@ fn Running.rewrite(mut r: Running, move text: Option<str>, now: u64) needs { Out
     }
     if new == r.store.text { return }
     let (s, _) = loom.Settings.load(new)
-    r.store.text = move new
+    r.store.say(move new)
     let theme = theme_for(s.look, r.light_system)
     r.with_panel() { p =>
         p.model.world.configure(s.layout.clone())

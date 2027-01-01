@@ -4,8 +4,9 @@ namespace app
 
 pub struct Store {
     pub path: str
-    /// What it says, with the changes that are still to be written.
+    /// What it says, with the changes that are still to be written, if there are any.
     pub text: str = ""
+    priv unsaved: bool = false
     /// Signalled when something changes in its folder. 0 when Windows cannot tell us.
     pub watch: u64 = 0
     /// There was no file: it is the first time.
@@ -25,8 +26,10 @@ pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs, win.Kernel } {
     s
 }
 
-/// Reads it again. True when it says something new.
+/// Reads it again. True when it says something new. What is still to be written is newer than what the
+/// file says, which may be no more than our own change of a moment ago.
 pub fn Store.read(mut s: Store) -> bool needs { std.sys.Fs } {
+    if s.unsaved { return false }
     let found: Option<str> = try std.sys.Fs.read_text(s.path)
     let there = found.is_some() || (std.sys.Fs.exists(s.path) ?? true)
     s.fresh = !there
@@ -39,6 +42,12 @@ pub fn Store.read(mut s: Store) -> bool needs { std.sys.Fs } {
     true
 }
 
+/// Something has changed here, to be written in a moment.
+pub fn Store.say(mut s: Store, move text: str) {
+    s.text = text
+    s.unsaved = true
+}
+
 /// Writes it whole or not at all: first beside it, then in its place. One that could not be read is
 /// not lost: it stays there too, with another name.
 pub fn Store.write(mut s: Store) -> bool needs { std.sys.Fs } {
@@ -49,7 +58,9 @@ pub fn Store.write(mut s: Store) -> bool needs { std.sys.Fs } {
     let fresh = "${s.path}.new"
     let bytes: [u8] = s.text
     if (try std.sys.Fs.write(fresh, bytes.to_vec())) is .Err(_) { return false }
-    (try std.sys.Fs.rename(fresh, s.path)) is .Ok(_)
+    if (try std.sys.Fs.rename(fresh, s.path)) is .Err(_) { return false }
+    s.unsaved = false
+    true
 }
 
 /// Leaving the welcome leaves the explained file behind, so that it does not come back at every start.
@@ -226,6 +237,21 @@ test "a file that cannot be read is neither the first time nor lost" {
         assert s.write() && !s.shut
         assert (std.sys.Fs.read("settings.toml.old") ?? []) == theirs
         assert (std.sys.Fs.read_text("settings.toml") ?? "") == "[look]\n"
+    }
+}
+
+test "a change that is still to be written is not lost to what the file said before" {
+    provide { std.sys.MemFs } {
+        let s = Store { path: "settings.toml" }
+        s.say("[layout]\ngap = 4\n")
+        assert s.write()
+        // The news of the first one come when there is a second one already.
+        s.say("[layout]\ngap = 6\n")
+        assert !s.read() && s.text == "[layout]\ngap = 6\n"
+        // With everything written, what somebody else writes counts again.
+        assert s.write() && !s.read()
+        assert (try std.sys.Fs.write("settings.toml", b"# theirs\n".to_vec())) is .Ok(_)
+        assert s.read() && s.text == "# theirs\n"
     }
 }
 

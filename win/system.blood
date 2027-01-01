@@ -46,6 +46,8 @@ pub shareable extern service System {
     fn power(mut p: Power) -> i32 = "GetSystemPowerStatus"
     fn locale(@ptr mut name: [u16], cap: i32) -> i32 = "GetUserDefaultLocaleName"
     fn app_bar(message: u32, mut data: AppBar) -> u64 = "SHAppBarMessage"
+    fn read_setting(what: u32, a: u32, mut value: u32, flags: u32) -> i32 = "SystemParametersInfoW"
+    fn write_setting(what: u32, a: u32, value: u64, flags: u32) -> i32 = "SystemParametersInfoW"
 }
 
 fn from_call(n: i32, buf: Vec<u16>) -> str { text_until_zero(buf.view_of()[0..std.num.clamp(n, 0, buf.len().to_i32()).to_u64()]) }
@@ -138,6 +140,18 @@ pub fn today() -> (i32, i32, i32) needs { System } {
     let t = Clock {}
     System.local_time(mut t)
     (t.year.to_i32(), t.month.to_i32(), t.day.to_i32())
+}
+
+/// Whether Windows arranges windows by itself: at the edges of the screen, with its own shortcuts.
+pub fn windows_arranges() -> bool needs { System } {
+    let on: u32 = 0
+    System.read_setting(0x0082, 0, mut on, 0) != 0 && on != 0
+}
+
+/// Lets Windows arrange windows, or not, until the session ends; its own settings stay as they are.
+pub fn let_windows_arrange(on: bool) needs { System } {
+    let v: u32 = if on { 1 } else { 0 }
+    let _ = System.write_setting(0x0083, v, v.to_u64(), 0)
 }
 
 /// The user's region, like `es-ES`.

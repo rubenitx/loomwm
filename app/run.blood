@@ -52,6 +52,8 @@ struct Running {
     loud: Option<(f32, bool)> = .None
     /// The mark on the window that has the keyboard.
     aura: Aura
+    /// Windows arranged windows by itself before we came, and we have asked it not to.
+    hushed: bool = false
     /// What we have done to the taskbar, and how it was before we hid it.
     bar_style: loom.TaskbarStyle = .Standard
     bar_before: Option<u32> = .None
@@ -100,6 +102,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     // The strip is reserved already: dying while adopting must still release it.
     r.guard.note(r.places())
     r.dress_taskbar(r.desk.settings.taskbar)
+    r.hush_windows(true)
     r.desk.adopt_all()
     r.listen_input()
     r.refresh(win.now_ns())
@@ -237,6 +240,17 @@ fn Running.cover_strands(mut r: Running) needs { win.Os } {
         let full = r.strands[i].covered
         for s in r.desk.scene.seats { if s.kind is .Fullscreen && s.shown && s.monitor == r.strands[i].monitor && r.desk.scene.focus == .Some(s.id) { full = true } }
         r.strands[i].step_aside(full && !r.desk.far)
+    }
+}
+
+/// Two arranging the same windows is one too many: while we do it, Windows does not.
+fn Running.hush_windows(mut r: Running, hush: bool) needs { win.Os } {
+    if hush && !r.hushed && win.windows_arranges() {
+        win.let_windows_arrange(false)
+        r.hushed = true
+    } else if !hush && r.hushed {
+        win.let_windows_arrange(true)
+        r.hushed = false
     }
 }
 
@@ -683,6 +697,7 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
             .Pause => {
                 r.paused = !r.paused
                 r.listen_input()
+                r.hush_windows(!r.paused)
                 r.draw_islands(now)
             }
             .Settings => if r.panel.is_some() && r.tour().is_none() { r.end_panel(true, now) } else { r.start_panel(.Strip, .None, now) }
@@ -834,6 +849,7 @@ fn Running.finish(mut r: Running) needs { win.Os, std.Unsafe } {
     r.desk.give_back()
     r.aura.close()
     r.dress_taskbar(.Standard)
+    r.hush_windows(false)
     for s in mut r.desk.stages { s.close(r.kit) }
     for s in mut r.strands { s.close(r.kit) }
     for (_, h) in r.lenses { let _ = win.User.destroy_window(h) }

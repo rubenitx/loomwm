@@ -16,6 +16,7 @@ struct Shown {
     glow: win.Layer = win.Layer {}
     fill: win.Layer = win.Layer {}
     rim: win.Layer = win.Layer {}
+    ring: win.Layer = win.Layer {}
     clip: win.Clip = win.Clip {}
     /// The colour brushes that can change while shown.
     paint: u64 = 0
@@ -88,7 +89,7 @@ pub fn Surface.close<M>(mut s: Surface<M>, k: Kit) needs { win.Os, std.Unsafe } 
 }
 
 fn free(n: Shown) needs { win.Com, std.Unsafe } {
-    for l in [n.shade, n.glow, n.fill, n.rim] { l.free() }
+    for l in [n.shade, n.glow, n.fill, n.rim, n.ring] { l.free() }
     if n.body.visual != n.layer.visual { n.body.free() }
     n.clip.free()
     win.release(n.paint)
@@ -393,6 +394,23 @@ fn decorate(mut k: Kit, mut n: Shown, look: glass.Look, w: f32, h: f32, scale: f
         n.layer.add_top(body)
         n.body = body
     }
+    if look.ring != 0 { n.ring = ring_layer(mut k, n.layer, look, r, short, scale) }
+}
+
+/// A line two pixels wide, as bright all round.
+fn Kit.ring(mut k: Kit, radius: f64, short: f64, scale: f64) -> Stamp needs { win.Os, std.Unsafe } {
+    k.stamp(glass.child_key(glass.child_key(10, (radius * 4.0).round().to_u64()), (glass.corner_extent(radius, short) * 4.0).round().to_u64())) { glass.rim(radius, short, 2.0 * scale, 1.0, 1.0) }
+}
+
+/// The line that says the keyboard is here, above everything in the box.
+fn ring_layer(mut k: Kit, on: win.Layer, look: glass.Look, r: f32, short: f64, scale: f32) -> win.Layer needs { win.Os, std.Unsafe } {
+    let l = k.c.layer()
+    l.fill_parent(0.0)
+    // A box with square corners still gets them a little round: the drawing needs a corner.
+    let round = std.num.max(r, 4.0 * scale).to_f64()
+    wash(k, l, look.ring, k.ring(round, short, scale.to_f64()).nine)
+    on.add_top(l)
+    l
 }
 
 fn shade_layer(mut k: Kit, on: win.Layer, look: glass.Look, r: f64, short: f64, scale: f32) -> win.Layer needs { win.Os, std.Unsafe } {
@@ -500,6 +518,18 @@ fn Surface.restyle<M>(mut s: Surface<M>, mut k: Kit, mut n: Shown, look: glass.L
         if r != r0 { wash(k, n.rim, 0xFFFFFFFF, k.rim(r.to_f64(), short, s.scale.to_f64()).nine) }
     }
     if n.clip.raw != 0 && r != r0 { n.clip.round(r) }
+    if old.ring != look.ring || (look.ring != 0 && r != r0) {
+        if n.ring.visual != 0 {
+            fade_layer(k, n.ring, 0.0, 0.14)
+            s.after.push((now + k.span(0.18), .FreeLayer { layer: n.ring, from: n.layer.held() }))
+            n.ring = win.Layer {}
+        }
+        if look.ring != 0 {
+            n.ring = ring_layer(mut k, n.layer, look, r, short, s.scale)
+            n.ring.fade_to(0.0)
+            fade_layer(k, n.ring, 1.0, 0.16)
+        }
+    }
 }
 
 fn fade_layer(k: Kit, l: win.Layer, to: f32, seconds: f32) needs { win.Com, std.Unsafe } {
@@ -546,8 +576,9 @@ fn draw_leaf(mut k: Kit, mut n: Shown, kind: glass.Kind, w: f32, h: f32, scale: 
             let what = glass.child_key(glass.name_key(text), face.weight.to_u64() * 4096 + (face.size * 8.0).to_u64() + (if face.wrap { w.to_u64() << 32 } else { 0 }))
             if what != n.drawn {
                 n.drawn = what
-                // A box rounded to pixels may be one narrower than its text, and that is no reason to cut it.
-                let room = if face.wrap { w } else { w + 1.5 }
+                // A box rounded to pixels may be one narrower than its text, and that is no reason to cut it
+                // or to send its last word to a line it has no room for.
+                let room = w + 1.5
                 let sheet = k.p.text(text, win.Type { size: face.size * scale, weight: face.weight, max_w: std.num.max(room, 1.0), wrap: face.wrap })
                 let mask = k.c.picture(sheet.surface)
                 ink_with(mut k, mut n, color, mask)

@@ -509,7 +509,7 @@ test "E11 hidden windows keep the rect they would have" {
 
 test "E12 application commands are asked back" {
     let w = with(1)
-    for c in [loom.Command.Close, .Overview, .Search, .Settings, .Welcome, .Pause, .Reload, .Quit] {
+    for c in [loom.Command.Close, .Overview, .Search, .Settings, .Welcome, .Pause, .Reload, .Quit, .Clock] {
         assert w.run(c) == .Ask(c)
     }
 }

@@ -18,6 +18,7 @@ pub fn glyph_of(c: loom.Command) -> glass.Glyph {
         .Close => .Close
         .Search => .Search
         .Settings | .Reload => .Gear
+        .Clock => .Clock
         .Welcome => .Spark
         .Pause => .Pause
         .Quit => .Power

@@ -26,19 +26,53 @@ pub struct Plan {
     pub spots: Vec<Spot>
 }
 
+/// The room between cards with two, three, four and five or more of them: it closes with the camera,
+/// down to what the number and name above a card need.
+const GAPS: [i32; 4] = [56, 48, 39, 30]
+/// The farthest the camera goes: where five workspaces are whole on a 1920x1080 monitor.
+const FARTHEST: f32 = 160.0 / 1080.0
+
 /// How the camera moves.
 pub const CAMERA: motion.Spring = motion.Spring { duration: 0.36, bounce: 0.0 }
-/// Logical pixels between workspaces, above the first one, where its name is, and below the last.
-const CARD_GAP: i32 = 56
+/// Logical pixels above the first workspace, where its name is, and below the last.
 const HEAD: i32 = 42
 const FOOT: i32 = 22
 
 fn scaled(n: i32, z: f32) -> i32 { (n.to_f32() * z).round().to_i32() }
 
-/// How far the camera goes: two workspaces fit whole, where you are and where you could go.
-fn far_zoom(bounds: loom.Rect, work: loom.Rect, scale: f32) -> f32 {
-    let room = work.h - scaled(HEAD + CARD_GAP + FOOT, scale)
-    std.num.clamp(room.to_f32() / 2.0 / std.num.max(bounds.h, 1).to_f32(), 0.2, 0.42)
+/// How far the camera goes for `cards` workspaces, and the pixels between them. One or two leave it
+/// where where you are and where you could go fit whole; each one more takes it a step back, to five.
+fn frame(bounds: loom.Rect, work: loom.Rect, scale: f32, cards: i32) -> (f32, i32) {
+    let many = std.num.clamp(cards, 2, 5)
+    let gap = scaled(GAPS[(many - 2).to_u64()], scale)
+    let tall = std.num.max(bounds.h, 1).to_f32()
+    if many == 2 {
+        let room = work.h - scaled(HEAD + GAPS[0] + FOOT, scale)
+        return (std.num.clamp(room.to_f32() / 2.0 / tall, 0.2, 0.42), gap)
+    }
+    let room = work.h - scaled(HEAD + FOOT, scale) - gap * (many - 1)
+    (std.num.clamp((room / many).to_f32() / tall, FARTHEST, 0.42), gap)
+}
+
+/// Where the first of `n` cards `tall` goes, and how far apart they are, looking at number `at`. All
+/// of them in the middle when they fit; else, wherever there are more, the card at that edge is seen cut
+/// in half.
+fn paged(work: loom.Rect, scale: f32, tall: i32, gap: i32, n: i32, at: i32) -> (i32, i32) {
+    let (from, to) = (work.y + scaled(HEAD, scale), work.bottom() - scaled(FOOT, scale))
+    let all = n * (tall + gap) - gap
+    if all <= to - from { return (from + (to - from - all) / 2, tall + gap) }
+    let (a, b) = (work.y, work.bottom())
+    let whole = std.num.clamp((b - a) / (tall + scaled(GAPS[3], scale)) - 1, 1, std.num.max(n - 1, 1))
+    let first = std.num.clamp(at - (whole - 1) / 2, 0, std.num.max(n - whole, 0))
+    // At the start, the first one where its name is read and the one after the last cut below.
+    if first == 0 { return (from, (b - tall / 2 - from) / whole) }
+    // At the end, the last one at the bottom and the one before the first cut above.
+    if first == n - whole {
+        let step = (to - a - tall / 2) / whole
+        return (to - tall - (n - 1) * step, step)
+    }
+    let step = (b - a) / (whole + 1)
+    (a - tall / 2 - (first - 1) * step, step)
 }
 
 /// Lays out one monitor seen from afar.
@@ -53,8 +87,6 @@ pub fn overview(w: loom.World, scene: loom.Scene, monitor: u64) -> Plan {
             scale = m.scale.to_f32()
         }
     }
-    let zoom = far_zoom(bounds, work, scale)
-    let out = Plan { zoom, cards: [], spots: [] }
     let shown = w.shown_on(monitor) ?? 0
     let numbers: Vec<u32> = []
     let last: u32 = 0
@@ -65,14 +97,15 @@ pub fn overview(w: loom.World, scene: loom.Scene, monitor: u64) -> Plan {
     }
     let here: u64 = 0
     for i in 0..numbers.len() { if numbers[i] == shown { here = i } }
-    let cw = scaled(bounds.w, zoom)
-    let ch = scaled(bounds.h, zoom)
-    let step = ch + scaled(CARD_GAP, scale)
-    let left = bounds.x + (bounds.w - cw) / 2
     // One more, empty, to drop something in or to start afresh.
     let more = !numbers.is_empty() && last == numbers[numbers.len() - 1] && last < loom.LAST_SPACE
-    let all = (numbers.len().to_i32() + (if more { 1 } else { 0 })) * step - scaled(CARD_GAP, scale)
-    let top = framed(work.y + scaled(HEAD, scale), work.bottom() - scaled(FOOT, scale), all, here.to_i32() * step, ch)
+    let cards = numbers.len().to_i32() + (if more { 1 } else { 0 })
+    let (zoom, gap) = frame(bounds, work, scale, cards)
+    let out = Plan { zoom, cards: [], spots: [] }
+    let cw = scaled(bounds.w, zoom)
+    let ch = scaled(bounds.h, zoom)
+    let left = bounds.x + (bounds.w - cw) / 2
+    let (top, step) = paged(work, scale, ch, gap, cards, here.to_i32())
     for i in 0..numbers.len() {
         let n = numbers[i]
         let row = i.to_i32() - here.to_i32()
@@ -97,20 +130,15 @@ pub fn overview(w: loom.World, scene: loom.Scene, monitor: u64) -> Plan {
     out
 }
 
-/// Where a pile of height `all` starts between `from` and `to`: in the middle when it fits, and else
-/// with what is at `at` in the middle, without leaving a hole at either end.
-fn framed(from: i32, to: i32, all: i32, at: i32, tall: i32) -> i32 {
-    let room = to - from
-    if all <= room { return from + (room - all) / 2 }
-    std.num.clamp(from + (room - tall) / 2 - at, to - all, from)
-}
-
-test "the overview shows everything there is, or you in the middle without holes" {
-    assert framed(100, 1100, 800, 0, 400) == 200
-    // Three that do not fit: the first one at the top, the second in the middle, the last at the bottom.
-    assert framed(100, 1100, 1400, 0, 400) == 100
-    assert framed(100, 1100, 1400, 500, 400) == -100
-    assert framed(100, 1100, 1400, 1000, 400) == -300
+test "a pile that fits is in the middle, and one that does not is seen to go on" {
+    let work = loom.Rect.of(0, 0, 1000, 1000)
+    assert paged(work, 1.0, 200, 30, 3, 0) == (180, 230)
+    // Seven: at the start the first where its name is read, in the middle halves at both ends, and at the end the last one low.
+    assert paged(work, 1.0, 200, 30, 7, 0) == (42, 286)
+    let (top, step) = paged(work, 1.0, 200, 30, 7, 3)
+    assert top + step == -100 && top + 5 * step == 1000 - 100
+    let (end, by) = paged(work, 1.0, 200, 30, 7, 6)
+    assert end + 6 * by == 978 - 200
 }
 
 fn next_free(w: loom.World, after: u32) -> u32 {
@@ -193,7 +221,13 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>
             let w = r.w.to_f32() / scale
             let h = r.h.to_f32() / scale
             light_around(mut v, r, bounds, scale, light, 1.0)
-            v.row("what", glass.Frame { at: .Some((x, y + h + 8.0)), w: .Fixed(w), justify: .Center }, glass.Look {}) { v =>
+            // Small cards have narrow windows and little room under them: what it is keeps its size, wider
+            // than its window, and rides on its lower edge instead of covering the name below.
+            let far = p.cards.len() > 2
+            let under = if p.cards.len() > 1 { (p.cards[1].rect.y - p.cards[0].rect.bottom()).to_f32() / scale } else { 100.0 }
+            let wide = if far { std.num.max(w, 420.0) } else { w }
+            let at = (x - (wide - w) / 2.0, if under < 46.0 { y + h - 28.0 } else { y + h + 8.0 })
+            v.row("what", glass.Frame { at: .Some(at), w: .Fixed(wide), justify: .Center }, glass.Look {}) { v =>
                 v.enters(.Rise(6.0), 0.26)
                 v.row("pill", glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(14.0, 0.0), gap: 8.0, align: .Center, max_w: 420.0 }, glass.Look { top: t.body, bottom: t.body_low, radius: 15.0, rim: t.rim, depth: .Island }) { v =>
                     v.text(app_name, glass.Face { size: 13.0, weight: 650 }, t.ink)
@@ -264,4 +298,79 @@ test "a point goes into a card and comes back" {
     let there = p.seen_from_afar(loom.Rect.of(900, 500, 100, 50), card, bounds)
     let (x, y) = p.seen_from_near(there.x, there.y, card, bounds)
     assert (x - 900).abs() <= 2 && (y - 500).abs() <= 2 && there.w == scaled(100, p.zoom)
+}
+
+/// A monitor with `n` workspaces, a window on each, looking at workspace `at`.
+fn many_spaces(bounds: loom.Rect, work: loom.Rect, scale: f64, n: u32, at: u32) -> loom.World {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([loom.Monitor { id: 7, name: "A", bounds, work, scale, primary: true }])
+    for s in 1..=n { assert w.open(loom.Opening { id: s.to_u64(), space: .Some(s), focus: false }) }
+    let _ = w.run(.Space(at))
+    w
+}
+
+/// How much of a card is between `top` and `bottom`, 0 to 1.
+fn part_seen(c: loom.Rect, top: i32, bottom: i32) -> f32 {
+    std.num.max(std.num.min(c.bottom(), bottom) - std.num.max(c.y, top), 0).to_f32() / c.h.to_f32()
+}
+
+test "C5 every workspace is framed: five whole on 16:9, and from there the edge shows there is more" {
+    let full = loom.Rect.of(0, 0, 1920, 1080)
+    // Screen, what the islands and the taskbar leave, scale, and how many cards fit whole.
+    let screens: Vec<(loom.Rect, loom.Rect, f64, u64)> = [
+        (full, loom.Rect.of(0, 44, 1920, 988), 1.0, 5)
+        (loom.Rect.of(0, 0, 2560, 1440), loom.Rect.of(0, 44, 2560, 1348), 1.0, 5)
+        (loom.Rect.of(0, 0, 1080, 1920), loom.Rect.of(0, 44, 1080, 1828), 1.0, 5)
+        (loom.Rect.of(0, 0, 1280, 720), loom.Rect.of(0, 66, 1280, 582), 1.5, 3)
+    ]
+    for (bounds, work, scale, whole) in screens {
+        let before: f32 = 1.0
+        for n in 1..=9u32 {
+            for at in 1..=n {
+                let w = many_spaces(bounds, work, scale, n, at)
+                let p = overview(w, w.scene(), 7)
+                let cards = p.cards.len()
+                assert cards == std.num.min(n.to_u64() + 1, 9)
+                if at == 1 {
+                    // One step back for the third, the fourth and the fifth; from there on, no further.
+                    if cards >= 3 && cards <= whole { assert p.zoom < before }
+                    if cards > 5 { assert p.zoom == before } else { assert p.zoom <= before }
+                    before = p.zoom
+                }
+                let (top, bottom) = (work.y, work.bottom())
+                let hidden_above = false
+                let hidden_below = false
+                let cut_above = false
+                let cut_below = false
+                for c in p.cards {
+                    let seen = part_seen(c.rect, top, bottom)
+                    if c.here { assert seen == 1.0 }
+                    if cards <= whole { assert seen == 1.0 && c.rect.y - (28.0 * scale.to_f32()).to_i32() >= top }
+                    let cut = seen >= 0.2 && seen <= 0.8
+                    if c.rect.y < top {
+                        if seen == 0.0 { hidden_above = true }
+                        if cut { cut_above = true }
+                    }
+                    if c.rect.bottom() > bottom {
+                        if seen == 0.0 { hidden_below = true }
+                        if cut { cut_below = true }
+                    }
+                }
+                if cards > whole {
+                    let here: u64 = at.to_u64()
+                    if here <= 1 { assert cut_below }
+                    if here >= n.to_u64() && cards > whole + 1 { assert cut_above }
+                }
+                if hidden_above { assert cut_above }
+                if hidden_below { assert cut_below }
+            }
+        }
+    }
+}
+
+test "C5 with one or two workspaces the camera goes as far as it always did" {
+    let w = many_spaces(loom.Rect.of(0, 0, 1920, 1080), loom.Rect.of(0, 44, 1920, 988), 1.0, 1, 1)
+    let p = overview(w, w.scene(), 7)
+    assert p.zoom == (988.0f32 - 120.0) / 2.0 / 1080.0
+    assert p.cards[1].rect.y - p.cards[0].rect.bottom() == 56
 }

@@ -220,3 +220,13 @@ test "E14 dialogs float unless a rule of yours says otherwise" {
     let mine = [loom.Rule { app: .Some("setup"), floating: .Some(false) }]
     assert !loom.judge(mine, "setup.exe", "Setup", "#32770").floating
 }
+
+test "C4 problems are said in the language asked for" {
+    for text in ["[layout]\ngap = \"x\"", "nope = 1", "a = = 1", "[shortcuts]\n\"mod+t\" = \"fly\"", "[[rule]]\nfloating = true"] {
+        let (_, es) = loom.Settings.load(text, .Es)
+        let (_, en) = loom.Settings.load(text, .En)
+        assert es.len() == 1 && en.len() == 1 && es[0].path == en[0].path && es[0].message != en[0].message
+    }
+    let (_, es) = loom.Settings.load("[layout]\ngap = \"x\"", .Es)
+    assert es[0].message == "aquí va un número entero de 0 a 200"
+}

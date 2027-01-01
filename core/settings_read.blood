@@ -4,48 +4,48 @@ namespace loom
 // ---------------------------------------------------------------- reading values
 
 /// The entries of the table under `name`, empty when absent.
-fn section(root: toml.Value, name: str, mut problems: Vec<Problem>) -> Vec<toml.Entry> {
+fn section(root: toml.Value, name: str, mut problems: Report) -> Vec<toml.Entry> {
     let .Some(v) = root.get(name) else { return [] }
     entries_of(v, name, mut problems)
 }
 
-fn entries_of(move v: toml.Value, path: str, mut problems: Vec<Problem>) -> Vec<toml.Entry> {
+fn entries_of(move v: toml.Value, path: str, mut problems: Report) -> Vec<toml.Entry> {
     match move v {
         .Table(entries) => entries
         _ => {
-            report(mut problems, path, "expected a table")
+            report(mut problems, path, "aquí va una tabla", "expected a table")
             []
         }
     }
 }
 
 /// The items of `[[name]]`, empty when absent.
-fn list(root: toml.Value, name: str, mut problems: Vec<Problem>) -> Vec<toml.Value> {
+fn list(root: toml.Value, name: str, mut problems: Report) -> Vec<toml.Value> {
     let .Some(v) = root.get(name) else { return [] }
     match move v {
         .Array(items) => items
         _ => {
-            report(mut problems, name, "expected [[$name]] tables")
+            report(mut problems, name, "aquí van tablas [[$name]]", "expected [[$name]] tables")
             []
         }
     }
 }
 
-fn text_of(v: toml.Value, path: str, mut problems: Vec<Problem>) -> Option<str> {
+fn text_of(v: toml.Value, path: str, mut problems: Report) -> Option<str> {
     match v {
         .Str(s) => .Some(s.clone())
         _ => {
-            report(mut problems, path, "expected text in quotes")
+            report(mut problems, path, "aquí va un texto entre comillas", "expected text in quotes")
             .None
         }
     }
 }
 
-fn bool_of(v: toml.Value, path: str, mut problems: Vec<Problem>) -> Option<bool> {
+fn bool_of(v: toml.Value, path: str, mut problems: Report) -> Option<bool> {
     match v {
         .Bool(b) => .Some(b)
         _ => {
-            report(mut problems, path, "expected true or false")
+            report(mut problems, path, "aquí va true o false", "expected true or false")
             .None
         }
     }
@@ -59,41 +59,41 @@ fn as_number(v: toml.Value) -> Option<f64> {
     }
 }
 
-fn number_of(v: toml.Value, lo: f64, hi: f64, path: str, mut problems: Vec<Problem>) -> Option<f64> {
+fn number_of(v: toml.Value, lo: f64, hi: f64, path: str, mut problems: Report) -> Option<f64> {
     if as_number(v) is .Some(n) {
         if n >= lo && n <= hi { return .Some(n) }
     }
-    report(mut problems, path, "expected a number from $lo to $hi")
+    report(mut problems, path, "aquí va un número de $lo a $hi", "expected a number from $lo to $hi")
     .None
 }
 
-fn integer_of(v: toml.Value, lo: i64, hi: i64, path: str, mut problems: Vec<Problem>) -> Option<i64> {
+fn integer_of(v: toml.Value, lo: i64, hi: i64, path: str, mut problems: Report) -> Option<i64> {
     if v is .Int(i) {
         if i >= lo && i <= hi { return .Some(i) }
     }
-    report(mut problems, path, "expected a whole number from $lo to $hi")
+    report(mut problems, path, "aquí va un número entero de $lo a $hi", "expected a whole number from $lo to $hi")
     .None
 }
 
 /// Which of `names` the text is.
-fn choice_of(v: toml.Value, names: [str], path: str, mut problems: Vec<Problem>) -> Option<u64> {
+fn choice_of(v: toml.Value, names: [str], path: str, mut problems: Report) -> Option<u64> {
     if v is .Str(s) {
         for i in 0..names.len() {
             if s == names[i] { return .Some(i) }
         }
     }
     let all = std.text.join(names.to_vec(), ", ")
-    report(mut problems, path, "expected one of: $all")
+    report(mut problems, path, "aquí va una de estas: $all", "expected one of: $all")
     .None
 }
 
-fn unknown(mut problems: Vec<Problem>, path: str) {
-    report(mut problems, path, "unknown key")
+fn unknown(mut problems: Report, path: str) {
+    report(mut problems, path, "no conozco esta opción", "unknown key")
 }
 
 // ---------------------------------------------------------------- sections
 
-fn read_document(mut s: Settings, root: toml.Value, mut problems: Vec<Problem>) {
+fn read_document(mut s: Settings, root: toml.Value, mut problems: Report) {
     if root is .Table(entries) {
         for e in entries {
             if e.key == "rule" { continue }
@@ -112,7 +112,7 @@ fn read_document(mut s: Settings, root: toml.Value, mut problems: Vec<Problem>) 
             if modifiers(name) is .Some(mods) {
                 s.mod_key = mods
             } else {
-                report(mut problems, path, "expected alt, ctrl, shift or win")
+                report(mut problems, path, "aquí va alt, ctrl, shift o win", "expected alt, ctrl, shift or win")
             }
         }
     }
@@ -156,23 +156,23 @@ fn modifiers(text: str) -> Option<u8> {
 }
 
 /// The user's shortcuts, then every default whose chord they did not take.
-fn add_shortcuts(mut s: Settings, user: Vec<toml.Entry>, mut problems: Vec<Problem>) {
+fn add_shortcuts(mut s: Settings, user: Vec<toml.Entry>, mut problems: Report) {
     let taken: Vec<Chord> = []
     for e in user {
         let path = "shortcuts.${e.key}"
         let .Some(chord) = Chord.parse(e.key, s.mod_key) else {
-            report(mut problems, path, "not a shortcut: modifiers and one key, like mod+shift+left")
+            report(mut problems, path, "no es un atajo: modificadores y una tecla, como mod+shift+left", "not a shortcut: modifiers and one key, like mod+shift+left")
             continue
         }
         let .Some(name) = text_of(e.value, path, mut problems) else { continue }
         let unbind = name == "none" || name.is_empty()
         let command = Command.parse(name)
         if !unbind && command.is_none() {
-            report(mut problems, path, "unknown command: $name")
+            report(mut problems, path, "no conozco la orden $name", "unknown command: $name")
             continue
         }
         if taken.contains(chord) {
-            report(mut problems, path, "this shortcut is already set above")
+            report(mut problems, path, "este atajo ya está puesto más arriba", "this shortcut is already set above")
             continue
         }
         taken.push(chord)
@@ -193,7 +193,7 @@ fn add_default(mut s: Settings, taken: Vec<Chord>, keys: str, name: str) {
     s.shortcuts.push(Shortcut { chord, command })
 }
 
-fn read_layout(mut layout: Layout, entries: Vec<toml.Entry>, mut problems: Vec<Problem>) {
+fn read_layout(mut layout: Layout, entries: Vec<toml.Entry>, mut problems: Report) {
     for e in entries {
         let path = "layout.${e.key}"
         if e.key == "gap" {
@@ -208,7 +208,7 @@ fn read_layout(mut layout: Layout, entries: Vec<toml.Entry>, mut problems: Vec<P
             if widths_of(e.value) is .Some(widths) {
                 layout.widths = widths
             } else {
-                report(mut problems, path, "expected a list of shares from 0.15 to 1")
+                report(mut problems, path, "aquí va una lista de anchos de 0.15 a 1", "expected a list of shares from 0.15 to 1")
             }
         } else if e.key == "default_width" {
             if number_of(e.value, MIN_SHARE, 1.0, path, mut problems) is .Some(n) { layout.default_share = n }
@@ -234,7 +234,7 @@ fn widths_of(v: toml.Value) -> Option<Vec<f64>> {
     if out.is_empty() { .None } else { .Some(out) }
 }
 
-fn read_look(mut look: Look, entries: Vec<toml.Entry>, mut problems: Vec<Problem>) {
+fn read_look(mut look: Look, entries: Vec<toml.Entry>, mut problems: Report) {
     for e in entries {
         let path = "look.${e.key}"
         if e.key == "appearance" {
@@ -248,7 +248,7 @@ fn read_look(mut look: Look, entries: Vec<toml.Entry>, mut problems: Vec<Problem
                 } else if color(name) is .Some(rgb) {
                     look.light = .Color(rgb)
                 } else {
-                    report(mut problems, path, "expected app or #rrggbb")
+                    report(mut problems, path, "aquí va app o un color #rrggbb", "expected app or #rrggbb")
                 }
             }
         } else if e.key == "focus" {
@@ -283,7 +283,7 @@ fn color(text: str) -> Option<u32> {
     .Some(out)
 }
 
-fn read_island(mut island: Island, entries: Vec<toml.Entry>, mut problems: Vec<Problem>) {
+fn read_island(mut island: Island, entries: Vec<toml.Entry>, mut problems: Report) {
     for e in entries {
         let path = "island.${e.key}"
         if e.key == "clock" {
@@ -320,7 +320,10 @@ fn remap_name(code: u8) -> str {
     key_name(code)
 }
 
-fn read_input(mut input: Input, entries: Vec<toml.Entry>, mut problems: Vec<Problem>) {
+/// Whether the file has a name for this key, without which it cannot be written down.
+pub fn remappable(vk: u8) -> bool { !remap_name(vk).is_empty() }
+
+fn read_input(mut input: Input, entries: Vec<toml.Entry>, mut problems: Report) {
     for e in entries {
         let path = "input.${e.key}"
         if e.key == "natural_scroll" {
@@ -335,7 +338,7 @@ fn read_input(mut input: Input, entries: Vec<toml.Entry>, mut problems: Vec<Prob
                 if from is .Some(f) && to is .Some(t) {
                     input.remap.push(Remap { from: f, to: t })
                 } else {
-                    report(mut problems, at, "unknown key name")
+                    report(mut problems, at, "no conozco esa tecla", "unknown key name")
                 }
             }
         } else if e.key == "double_tap" {
@@ -348,7 +351,7 @@ fn read_input(mut input: Input, entries: Vec<toml.Entry>, mut problems: Vec<Prob
                 if mods is .Some(m) && command is .Some(c) {
                     input.double_tap.push(DoubleTap { mods: m, command: c })
                 } else {
-                    report(mut problems, at, "expected a modifier set to a command")
+                    report(mut problems, at, "aquí va un modificador con su orden", "expected a modifier set to a command")
                 }
             }
         } else {
@@ -357,17 +360,17 @@ fn read_input(mut input: Input, entries: Vec<toml.Entry>, mut problems: Vec<Prob
     }
 }
 
-fn table_of(v: toml.Value, path: str, mut problems: Vec<Problem>) -> Option<view Vec<toml.Entry>> {
+fn table_of(v: toml.Value, path: str, mut problems: Report) -> Option<view Vec<toml.Entry>> {
     match v {
         .Table(entries) => .Some(entries)
         _ => {
-            report(mut problems, path, "expected a table")
+            report(mut problems, path, "aquí va una tabla", "expected a table")
             .None
         }
     }
 }
 
-fn read_workspaces(mut layout: Layout, items: Vec<toml.Value>, mut problems: Vec<Problem>) {
+fn read_workspaces(mut layout: Layout, items: Vec<toml.Value>, mut problems: Report) {
     for i in 0..items.len() {
         let at = "workspace[$i]"
         let .Some(table) = table_of(items[i], at, mut problems) else { continue }
@@ -389,7 +392,7 @@ fn read_workspaces(mut layout: Layout, items: Vec<toml.Value>, mut problems: Vec
             }
         }
         if number == 0 {
-            if !numbered { report(mut problems, at, "number is missing") }
+            if !numbered { report(mut problems, at, "falta number", "number is missing") }
             continue
         }
         let repeated = false
@@ -397,14 +400,14 @@ fn read_workspaces(mut layout: Layout, items: Vec<toml.Value>, mut problems: Vec
             if p.number == number { repeated = true }
         }
         if repeated {
-            report(mut problems, at, "workspace $number is already set above")
+            report(mut problems, at, "el escritorio $number ya está puesto más arriba", "workspace $number is already set above")
             continue
         }
         layout.pins.push(Pin { number, name, monitor })
     }
 }
 
-fn read_rules(mut rules: Vec<Rule>, items: Vec<toml.Value>, mut problems: Vec<Problem>) {
+fn read_rules(mut rules: Vec<Rule>, items: Vec<toml.Value>, mut problems: Report) {
     for i in 0..items.len() {
         let at = "rule[$i]"
         let .Some(table) = table_of(items[i], at, mut problems) else { continue }
@@ -436,7 +439,7 @@ fn read_rules(mut rules: Vec<Rule>, items: Vec<toml.Value>, mut problems: Vec<Pr
         }
         if broken { continue }
         if rule.app.is_none() && rule.title.is_none() && rule.class.is_none() {
-            report(mut problems, at, "needs app, title or class")
+            report(mut problems, at, "necesita app, title o class", "needs app, title or class")
             continue
         }
         rules.push(move rule)

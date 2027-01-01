@@ -16,7 +16,7 @@ pub fn write_setting(text: str, path: str, raw: str) -> Option<str> { (try toml.
 /// The entries of `section`, or of `section.inner`; empty when it is not there.
 fn tables_of(text: str, name: str, inner: str) -> Vec<toml.Entry> {
     let .Ok(root) = (try toml.parse(text)) else { return [] }
-    let quiet: Vec<Problem> = []
+    let quiet = Report { lang: .En }
     let outer = section(root, name, mut quiet)
     if inner.is_empty() { return outer }
     for e in outer {
@@ -57,8 +57,9 @@ fn put_shortcut(text: str, mod_key: u8, chord: Chord, name: str) -> Option<str> 
     write_setting(text, "shortcuts.\"$key\"", "\"$name\"")
 }
 
-/// Makes one key act as another; `to` 0 gives it its own meaning back.
+/// Makes one key act as another; `to` 0 gives it its own meaning back. `None` for a key without a name too.
 pub fn write_remap(text: str, from: u8, to: u8) -> Option<str> {
+    if !remappable(from) || (to != 0 && !remappable(to)) { return .None }
     let key = remap_name(from)
     let there = false
     for e in tables_of(text, "input", "remap") {
@@ -74,11 +75,26 @@ pub fn write_remap(text: str, from: u8, to: u8) -> Option<str> {
     write_setting(text, "input.remap.\"$key\"", "\"${remap_name(to)}\"")
 }
 
+/// What Ctrl tapped twice does; `None` leaves it doing nothing. The other modifiers are not touched.
+pub fn write_double_tap(text: str, command: Option<Command>) -> Option<str> {
+    let key = "ctrl"
+    let there = false
+    for e in tables_of(text, "input", "double_tap") {
+        if modifiers(e.key) == .Some(MOD_CTRL) {
+            key = e.key.clone()
+            there = true
+        }
+    }
+    if command is .Some(c) { return write_setting(text, "input.double_tap.\"$key\"", "\"${c.name()}\"") }
+    if !there { return .Some(text.clone()) }
+    (try toml.delete_path(text, "input.double_tap.\"$key\"")).ok()
+}
+
 /// Treats every window of a program in one way: in the first rule that is only about the program,
 /// or in a new one.
 pub fn write_manner(text: str, app: str, m: Manner) -> Option<str> {
     let .Ok(root) = (try toml.parse(text)) else { return .None }
-    let quiet: Vec<Problem> = []
+    let quiet = Report { lang: .En }
     let rules = list(root, "rule", mut quiet)
     for i in 0..rules.len() {
         let about = false
@@ -144,6 +160,25 @@ test "every key that can be remapped has a name that reads back" {
     for vk in [0x14u8, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C, 0x5D, 0x1B, 0x41, 0x31, 0xBA] {
         assert remap_key(remap_name(vk)) == .Some(vk)
     }
+}
+
+test "a key without a name is not written down" {
+    assert remappable(0x14) && remappable(0x70) && !remappable(0x2D) && !remappable(0x90)
+    assert write_remap("", 0x14, 0x2D).is_none() && write_remap("", 0x2D, 0x14).is_none()
+}
+
+test "only what Ctrl tapped twice does is written or removed" {
+    let theirs = "[input]\ndouble_tap = { alt = \"overview\" } # mine\n"
+    let on = write_double_tap(theirs, .Some(.Search)) ?? ""
+    let (s, problems) = Settings.load(on)
+    assert problems.is_empty() && s.input.double_tap.len() == 2 && on.contains("# mine")
+    let off = write_double_tap(on, .None) ?? ""
+    let (t, _) = Settings.load(off)
+    assert t.input.double_tap == [DoubleTap { mods: MOD_ALT, command: .Overview }] && off.contains("# mine")
+    // A section of its own, spelt their way.
+    let spelt = write_double_tap("[input.double_tap]\nCtrl = \"overview\"\n", .None) ?? ""
+    assert Settings.load(spelt).0.input.double_tap.is_empty()
+    assert write_double_tap("", .None) == .Some("")
 }
 
 test "a program's manner changes its own rule or adds one" {

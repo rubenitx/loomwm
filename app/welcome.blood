@@ -50,12 +50,15 @@ fn words(s: Step, l: loom.Lang) -> (str, str) {
 }
 
 /// Fills the open island.
-pub fn welcome_view(mut v: glass.View<Tap>, p: Panel, tour: Tour) {
+pub fn welcome_view(mut v: glass.View<Tap>, p: Panel, tour: Tour, saying: str = "") {
     let (l, t) = (p.lang, p.theme)
     let light = accent(p)
     v.springs_all(motion.Spring { duration: 0.38, bounce: 0.0 })
     let hero = std.num.max(p.h - 332.0, 120.0)
-    if tour.step is .Hello | .Done {
+    // With little room, choosing takes the picture's place: the islands themselves show the material.
+    let listed = p.compact() && tour.step is .Choose
+    if listed {
+    } else if tour.step is .Hello | .Done {
         let side = std.num.min(hero + 20.0, 380.0)
         v.stack("logo", glass.Frame { at: .Some(((p.w - side) / 2.0, 26.0)), w: .Fixed(side), h: .Fixed(side) }, glass.Look {}) { v =>
             v.enters(.Cut)
@@ -76,15 +79,26 @@ pub fn welcome_view(mut v: glass.View<Tap>, p: Panel, tour: Tour) {
         }
     }
     let (title, text) = words(tour.step, l)
-    let y = hero + 48.0
+    let y: f32 = if listed { 22.0 } else { hero + 48.0 }
     v.column("words ${tour.step}", glass.Frame { at: .Some((0.0, y)), w: .Fixed(p.w), align: .Center, gap: 8.0 }, glass.Look {}) { v =>
         v.enters(.Slide(40.0), 0.04)
         v.text(title, glass.Face { size: 28.0, weight: 660 }, t.ink)
         v.text_in(text, glass.Face { size: 15.0, weight: 470, wrap: true }, t.ink2, glass.Frame { max_w: std.num.min(p.w - 120.0, 760.0) })
     }
     let below = y + 92.0
-    if tour.step is .Choose { chosen(mut v, p, below - 14.0, light) } else { struck_keys(mut v, p, tour, below + 4.0, light) }
-    footer(mut v, p, tour, light)
+    if listed {
+        v.column("list", glass.Frame { at: .Some((SIDE, 112.0)), w: .Fixed(p.w - SIDE * 2.0), h: .Fixed(p.h - 112.0 - 76.0), scroll: true, offset: p.scroll }, glass.Look { clip: true }) { v =>
+            v.enters(.Fade)
+            chosen_left(mut v, p, light)
+            chosen_right(mut v, p, light)
+        }
+        melts(mut v, p, 112.0, 76.0)
+    } else if tour.step is .Choose {
+        chosen(mut v, p, below - 14.0, light)
+    } else {
+        struck_keys(mut v, p, tour, below + 4.0, light)
+    }
+    footer(mut v, p, tour, light, saying)
 }
 
 /// The keys of this step, large, going down with yours.
@@ -101,7 +115,7 @@ fn struck_keys(mut v: glass.View<Tap>, p: Panel, tour: Tour, y: f32, light: u32)
             big_key(mut v, if bit == loom.MOD_SHIFT { p.lang.say("Mayús", "Shift") } else { name.clone() }, (tour.held & bit) != 0, p.theme, light)
         }
         for c in chords {
-            let names = chord_keys(c, p.lang)
+            let names = chord_keys(c, p.lang, p.signs)
             big_key(mut v, names[names.len() - 1], tour.struck == c.vk(), p.theme, light)
         }
     }
@@ -114,27 +128,44 @@ fn big_key(mut v: glass.View<Tap>, name: str, down: bool, t: glass.Theme, light:
 
 /// What most people want to choose at the start.
 fn chosen(mut v: glass.View<Tap>, p: Panel, y: f32, light: u32) {
-    let (l, t) = (p.lang, p.theme)
     v.row("options", glass.Frame { at: .Some((SIDE, y)), w: .Fixed(p.w - SIDE * 2.0), gap: 56.0 }, glass.Look {}) { v =>
-        v.column("left", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v =>
-            option(mut v, l.say("Tu tecla", "Your key"), l.say("La de todos los atajos", "For every shortcut"), t) { v => mod_choices(mut v, p) }
-            option(mut v, l.say("Material", "Material"), l.say("De las islas", "Of the islands"), t) { v => material_choices(mut v, p) }
-        }
-        v.column("right", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v =>
-            option(mut v, l.say("Arrancar con Windows", "Start with Windows"), l.say("Listo en cuanto entras", "Ready as soon as you sign in"), t) { v => switch(mut v, p.autostart, .Autostart(!p.autostart), t, light) }
-            let on = stands_for(p.settings, 0x14) == 0xA2
-            option(mut v, l.say("Bloq Mayús como Ctrl", "Caps Lock as Ctrl"), l.say("La tecla más cómoda, para lo que más usas", "The handiest key for what you use most"), t) { v => switch(mut v, on, .Remap { from: 0x14, to: if on { 0 } else { 0xA2 } }, t, light) }
-        }
+        v.column("left", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v => chosen_left(mut v, p, light) }
+        v.column("right", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v => chosen_right(mut v, p, light) }
     }
 }
 
+/// Both columns as even as what is asked allows.
+fn chosen_left(mut v: glass.View<Tap>, p: Panel, light: u32) {
+    let (l, t) = (p.lang, p.theme)
+    if p.asks_mod() { option(mut v, l.say("Tu tecla", "Your key"), l.say("La de todos los atajos", "For every shortcut"), t) { v => mod_choices(mut v, p) } }
+    option(mut v, l.say("Material", "Material"), l.say("De las islas", "Of the islands"), t) { v => material_choices(mut v, p) }
+    if !p.asks_mod() { capital(mut v, p, light) }
+}
+
+fn chosen_right(mut v: glass.View<Tap>, p: Panel, light: u32) {
+    let (l, t) = (p.lang, p.theme)
+    option(mut v, l.say("Arrancar con Windows", "Start with Windows"), l.say("Listo en cuanto entras", "Ready as soon as you sign in"), t) { v => switch(mut v, p.autostart, .Autostart(!p.autostart), t, light) }
+    if p.asks_mod() { capital(mut v, p, light) }
+}
+
+fn capital(mut v: glass.View<Tap>, p: Panel, light: u32) {
+    let (l, t) = (p.lang, p.theme)
+    let on = stands_for(p.settings, 0x14) == 0xA2
+    option(mut v, l.say("Bloq Mayús como Ctrl", "Caps Lock as Ctrl"), l.say("La tecla más cómoda, para lo que más usas", "The handiest key for what you use most"), t) { v => switch(mut v, on, .Remap { from: 0x14, to: if on { 0 } else { 0xA2 } }, t, light) }
+}
+
 /// How far along you are, and the way on.
-fn footer(mut v: glass.View<Tap>, p: Panel, tour: Tour, light: u32) {
+fn footer(mut v: glass.View<Tap>, p: Panel, tour: Tour, light: u32, saying: str) {
     let (l, t) = (p.lang, p.theme)
     let here = tour.step.place()
-    v.row("dots", glass.Frame { at: .Some((0.0, p.h - 46.0)), w: .Fixed(p.w), h: .Fixed(8.0), justify: .Center, gap: 7.0 }, glass.Look {}) { v =>
-        for i in 0..STEPS.len() {
-            v.item(i, .Row, glass.Frame { w: .Fixed(if i == here { 26.0 } else { 8.0 }), h: .Fixed(8.0) }, glass.Look { top: if i == here { light } else if i < here { t.ink2 } else { t.raised_hot }, radius: 4.0, glow: if i == here { light } else { 0 } }) { v => v.enters(.Cut) }
+    // What there is to say takes their place for a moment, between the way back and the way on.
+    if !saying.is_empty() {
+        note_chip(mut v, saying, p.w, p.h, p.w - 440.0, t)
+    } else {
+        v.row("dots", glass.Frame { at: .Some((0.0, p.h - 46.0)), w: .Fixed(p.w), h: .Fixed(8.0), justify: .Center, gap: 7.0 }, glass.Look {}) { v =>
+            for i in 0..STEPS.len() {
+                v.item(i, .Row, glass.Frame { w: .Fixed(if i == here { 26.0 } else { 8.0 }), h: .Fixed(8.0) }, glass.Look { top: if i == here { light } else if i < here { t.ink2 } else { t.raised_hot }, radius: 4.0, glow: if i == here { light } else { 0 } }) { v => v.enters(.Cut) }
+            }
         }
     }
     let last = tour.step is .Done

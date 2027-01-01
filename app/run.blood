@@ -105,7 +105,7 @@ fn note(r: Running, text: str) needs { std.sys.Stdio } { if r.log { std.sys.Stdi
 pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, std.Unsafe, glass.Ruler } {
     let control = win.create(.Touch, "loomwm control", 0, 0, 1, 1)
     if control == 0 { return 4 }
-    let (settings, problems) = loom.Settings.load(store.text)
+    let (settings, problems) = loom.Settings.load(store.text, loom.Lang.from_locale(win.locale_name()))
     let r = Running {
         store: move store, light_system: win.system_is_light(), load: (0, 0)
         desk: Desk.new(move settings, loom.Lang.from_locale(win.locale_name())), aura: Aura.open(kit), kit: move kit, control, log
@@ -398,7 +398,7 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
         b.saying = r.saying.clone()
         b.paused = r.paused
         b.wide = r.strands[i].bounds.w.to_f32() / r.strands[i].scale
-        b.groups = fitted(std.mem.replace(mut b.groups, []), b.shown, b.wide * 0.5)
+        b.groups = fitted(std.mem.replace(mut b.groups, []), b.shown, b.wide * 0.5, r.strands[i].scale)
         b.loud = r.loud
         if r.desk.world.focused_monitor() == .Some(r.strands[i].monitor) { r.titled = b.title.clone() }
         let open: Option<(u64, u64)> = .None
@@ -847,6 +847,7 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
             }
             .Settings => if r.panel.is_some() && r.tour().is_none() { r.end_panel(true, now) } else { r.start_panel(.Strip, .None, now) }
             .Welcome => r.start_panel(.General, .Some(Tour {}), now)
+            .Clock => if r.status.is_some() { r.end_status(true, now) } else { r.start_status(r.desk.world.focused_monitor() ?? 0, now) }
             .Reload => r.read_settings(now)
             .Overview => r.look_from_afar(!r.desk.far, now)
             .Search => if r.search.is_some() { r.end_search(true, now) } else { r.start_search(now) }
@@ -1049,6 +1050,8 @@ fn Running.describe(r: Running) -> str needs { win.Os } {
 }
 
 fn Running.finish(mut r: Running) needs { win.Os, std.sys.Fs, std.Unsafe, glass.Ruler } {
+    // Leaving from the welcome is leaving the welcome: it does not come again.
+    if r.tour().is_some() { let _ = r.store.keep_first() }
     r.hands.stop()
     r.hint.close(r.kit)
     for h in r.hooks { let _ = win.User.unhook_events(h) }

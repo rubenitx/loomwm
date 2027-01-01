@@ -188,13 +188,23 @@ fn plain_name(exe: str) -> str {
     out
 }
 
-/// Takes over the windows already open.
-pub fn Desk.adopt_all(mut d: Desk) needs { win.Os } {
+/// Every window there is, in sight or not, with its process.
+fn owners() -> Vec<(u64, u64)> needs { win.User } {
+    let out: Vec<(u64, u64)> = []
+    for id in win.top_windows() { out.push((id, win.process_of(id).to_u64())) }
+    out
+}
+
+/// The desk as text, for the next run.
+pub fn Desk.save(d: Desk) -> str needs { win.User } { d.world.save(owners()) }
+
+/// Takes over the windows already open, putting those that `saved` knows where they were.
+pub fn Desk.adopt_all(mut d: Desk, saved: str) needs { win.Os } {
     let list: Vec<loom.Opening> = []
     for id in win.top_windows() {
         if d.consider(id) is .Some(o) { list.push(move o) }
     }
-    d.world.adopt(move list)
+    d.world.restore(saved, owners(), move list)
     let _ = d.world.focused_by_os(win.User.foreground())
 }
 

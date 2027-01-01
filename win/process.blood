@@ -157,7 +157,7 @@ pub fn read_words(s: Section, first: u64, n: u64) -> Vec<u64> needs { std.Unsafe
 // ---------------------------------------------------------------- the log
 
 /// `%LOCALAPPDATA%\loomwm`, created if it was not there.
-fn log_folder() -> str needs { Proc } {
+pub fn data_folder() -> str needs { Proc } {
     let buf: Vec<u16> = Vec.filled(1024, 0)
     let n = Proc.environment(wide("LOCALAPPDATA"), mut buf, 1024)
     if n == 0 || n >= 1024 { return "" }
@@ -179,7 +179,7 @@ pub fn stderr_redirected() -> bool needs { Proc } {
 /// Sends our stderr, trap messages included, to the end of `log.txt`. A `fresh` run first keeps the
 /// previous log as `log.old.txt`.
 pub fn log_to_file(fresh: bool) needs { Proc } {
-    let folder = log_folder()
+    let folder = data_folder()
     if folder.is_empty() { return }
     let log = wide("$folder\\log.txt")
     // 1: MOVEFILE_REPLACE_EXISTING

@@ -22,6 +22,8 @@ enum Later {
     Retitle
     /// An island has folded: over a program in full screen the islands go away again.
     Cover
+    /// Writes the desk down, once it has been still for a while.
+    Remember
     /// The panel under the clock looks again at what it shows.
     Pulse
     /// The model shows what a shortcut does.
@@ -73,6 +75,7 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
                 if r.desk.stop_watching(now) is .Some(until) { r.soon(until, .LookOver) }
                 if !r.dragging && !r.desk.far && r.desk.look_over(now) { r.refresh(now) }
             }
+            .Remember => r.keep_desk()
             .Unstrike => {
                 let held = mods_held()
                 if r.tour() is .Some(t) { r.with_panel() { p => p.tour = .Some(Tour { struck: 0, held, ..t }) } }

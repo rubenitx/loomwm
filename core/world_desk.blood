@@ -1,0 +1,461 @@
+/// The desk written as text, so that a restart finds every window where it was.
+namespace loom
+
+const DESK_VERSION: str = "loomwm desk 1"
+
+/// What the text says. `owners` has every window it names with the process it belonged to.
+struct Saved {
+    spaces: Vec<Space> = []
+    aside: Vec<Shelved> = []
+    pocket: Option<Pocket> = .None
+    /// The size the pocketed window comes out at; empty when it has none of its own.
+    size: Rect = Rect {}
+    shown: Vec<Remembered> = []
+    owners: Vec<(u64, u64)> = []
+}
+
+fn flag(on: bool) -> u8 { if on { 1 } else { 0 } }
+
+/// A window as it is written: its handle and its process, 0 when that is not known.
+fn signed(owners: [(u64, u64)], id: u64) -> str {
+    for (window, process) in owners { if window == id { return "$id $process" } }
+    "$id 0"
+}
+
+/// `owners` pairs each window with its process.
+pub fn World.save(w: World, owners: [(u64, u64)]) -> str {
+    let out = "$DESK_VERSION\n"
+    for m in 0..w.monitors.len() { out.push("shown ${w.shown[m]} ${w.monitors[m].name}\n") }
+    for r in w.remembered {
+        if monitor_named(w, r.monitor).is_none() { out.push("shown ${r.number} ${r.monitor}\n") }
+    }
+    for s in w.spaces {
+        out.push("space ${s.number} ${flag(s.mosaic)} ${s.home}\n")
+        for c in s.strip.columns {
+            out.push("column ${c.share} ${flag(c.wide)} ${c.row}\n")
+            for t in c.tiles { out.push("tile ${signed(owners, t.id)} ${t.weight}\n") }
+        }
+        for f in s.floats { out.push("float ${signed(owners, f.id)} ${f.rect.x} ${f.rect.y} ${f.rect.w} ${f.rect.h}\n") }
+    }
+    for x in w.shelf {
+        let r = x.floating ?? Rect {}
+        out.push("aside ${signed(owners, x.id)} ${x.space} ${x.share} ${flag(x.wide)} ${flag(x.floating.is_some())} ${r.x} ${r.y} ${r.w} ${r.h}")
+        for id in x.line { out.push(" $id") }
+        out.push("\n")
+    }
+    if w.pocket is .Some(p) {
+        // With the size it comes out at.
+        let r = recall(w, p.id) ?? Rect {}
+        out.push("pocket ${signed(owners, p.id)} ${flag(p.out)} ${r.x} ${r.y} ${r.w} ${r.h}\n")
+    }
+    out.push("end\n")
+    out
+}
+
+// ---------------------------------------------------------------- reading
+
+/// A whole number from `low` to `high`.
+fn whole(text: str, low: i64, high: i64) -> Option<i64> {
+    let read: Option<i64> = try std.num.parse_i64(text)
+    let .Some(n) = read else { return .None }
+    if n < low || n > high { return .None }
+    .Some(n)
+}
+
+fn handle(text: str) -> Option<u64> {
+    let read: Option<u64> = try std.num.parse_u64(text)
+    let .Some(n) = read else { return .None }
+    .Some(n)
+}
+
+/// A share or a weight: more than nothing and not absurd.
+fn portion(text: str) -> Option<f64> {
+    let read: Option<f64> = try std.num.parse_f64(text)
+    let .Some(x) = read else { return .None }
+    if !(x > 0.0 && x < 1.0e12) { return .None }
+    .Some(x)
+}
+
+/// Far beyond any screen, and far from overflowing the arithmetic.
+const FARTHEST: i64 = 1_000_000
+
+fn rect_of(parts: [str]) -> Option<Rect> {
+    let .Some(x) = whole(parts[0], -FARTHEST, FARTHEST) else { return .None }
+    let .Some(y) = whole(parts[1], -FARTHEST, FARTHEST) else { return .None }
+    let .Some(w) = whole(parts[2], 0, FARTHEST) else { return .None }
+    let .Some(h) = whole(parts[3], 0, FARTHEST) else { return .None }
+    .Some(Rect.of(x.to_i32(), y.to_i32(), w.to_i32(), h.to_i32()))
+}
+
+/// The last words of a line, which may have spaces in them.
+fn rest(parts: [str], from: u64) -> str {
+    let out = parts[from].clone()
+    for i in from + 1..parts.len() {
+        out.push(" ")
+        out.push(parts[i])
+    }
+    out
+}
+
+/// Adds one line to what has been read. False when it makes no sense.
+fn read_line(mut s: Saved, parts: [str]) -> bool {
+    let n = parts.len()
+    if n < 3 { return false }
+    match parts[0] {
+        "shown" => {
+            let .Some(number) = whole(parts[1], 1, 99) else { return false }
+            s.shown.push(Remembered { monitor: rest(parts, 2), number: number.to_u32() })
+        }
+        "space" => {
+            if n < 4 { return false }
+            let .Some(number) = whole(parts[1], 1, 99) else { return false }
+            s.spaces.push(Space { number: number.to_u32(), host: 0, home: rest(parts, 3), strip: Strip.new(), mosaic: parts[2] == "1" })
+        }
+        "column" => {
+            if n != 4 || s.spaces.is_empty() { return false }
+            let .Some(share) = portion(parts[1]) else { return false }
+            let .Some(row) = handle(parts[3]) else { return false }
+            let share = std.num.clamp(share, MIN_SHARE, 1.0)
+            s.spaces[s.spaces.len() - 1].strip.columns.push(Column { tiles: [], row, share, wide: parts[2] == "1" })
+        }
+        "tile" => {
+            if n != 4 || s.spaces.is_empty() { return false }
+            let at = s.spaces.len() - 1
+            if s.spaces[at].strip.is_empty() { return false }
+            let .Some(id) = handle(parts[1]) else { return false }
+            let .Some(process) = handle(parts[2]) else { return false }
+            let .Some(weight) = portion(parts[3]) else { return false }
+            let c = s.spaces[at].strip.columns.len() - 1
+            s.spaces[at].strip.columns[c].tiles.push(Tile { id, weight })
+            s.owners.push((id, process))
+        }
+        "float" => {
+            if n != 7 || s.spaces.is_empty() { return false }
+            let .Some(id) = handle(parts[1]) else { return false }
+            let .Some(process) = handle(parts[2]) else { return false }
+            let .Some(rect) = rect_of(parts[3..7]) else { return false }
+            s.spaces[s.spaces.len() - 1].floats.push(Float { id, rect })
+            s.owners.push((id, process))
+        }
+        "aside" => {
+            if n < 11 { return false }
+            let .Some(id) = handle(parts[1]) else { return false }
+            let .Some(process) = handle(parts[2]) else { return false }
+            let .Some(space) = whole(parts[3], 1, 99) else { return false }
+            let .Some(share) = portion(parts[4]) else { return false }
+            let .Some(rect) = rect_of(parts[7..11]) else { return false }
+            let line: Vec<u64> = []
+            for i in 11..n {
+                let .Some(other) = handle(parts[i]) else { return false }
+                line.push(other)
+            }
+            let floating: Option<Rect> = if parts[6] == "1" { .Some(rect) } else { .None }
+            let share = std.num.clamp(share, MIN_SHARE, 1.0)
+            s.aside.push(Shelved { id, space: space.to_u32(), share, wide: parts[5] == "1", floating, line: move line })
+            s.owners.push((id, process))
+        }
+        "pocket" => {
+            if n != 8 { return false }
+            let .Some(id) = handle(parts[1]) else { return false }
+            let .Some(process) = handle(parts[2]) else { return false }
+            let .Some(size) = rect_of(parts[4..8]) else { return false }
+            s.pocket = .Some(Pocket { id, out: parts[3] == "1" })
+            s.size = size
+            s.owners.push((id, process))
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Nothing unless the text is whole, of this version and sensible all through.
+fn read_desk(text: str) -> Option<Saved> {
+    let s = Saved {}
+    let started = false
+    let ended = false
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        if ended { return .None }
+        if !started {
+            if line != DESK_VERSION { return .None }
+            started = true
+        } else if line == "end" {
+            ended = true
+        } else {
+            let parts: Vec<str> = []
+            for part in line.split(" ") { parts.push(part.clone()) }
+            if !read_line(mut s, parts.view_of()) { return .None }
+        }
+    }
+    if !ended { return .None }
+    .Some(s)
+}
+
+// ---------------------------------------------------------------- putting it back
+
+/// Takes over the windows there at startup: those `saved` knows go where they were, and the others
+/// are adopted as always. `owners` pairs every window that exists, in sight or not, with its process.
+pub fn World.restore(mut w: World, saved: str, owners: [(u64, u64)], move list: Vec<Opening>) {
+    if !w.monitors.is_empty() {
+        if read_desk(saved) is .Some(s) { rebuild(mut w, s, owners, list) }
+    }
+    w.adopt(move list)
+}
+
+fn rebuild(mut w: World, s: Saved, owners: [(u64, u64)], list: Vec<Opening>) {
+    // Still the same window of the same program.
+    let there: Vec<u64> = []
+    for (id, process) in s.owners {
+        for (window, now) in owners { if window == id && now == process { there.push(id) } }
+    }
+    if there.is_empty() { return }
+    let active = w.active
+    for x in s.aside {
+        if there.contains(x.id) && !w.is_shelved(x.id) { w.shelf.push(x.clone()) }
+    }
+    // Workspaces whose windows have all gone.
+    let emptied: Vec<u32> = []
+    for old in s.spaces {
+        if !rebuild_space(mut w, old, there) { emptied.push(old.number) }
+    }
+    if s.pocket is .Some(p) {
+        if there.contains(p.id) && (p.out || list.find_index(|o| o.id == p.id).is_some()) {
+            w.pocket = .Some(p)
+            if !s.size.is_empty() { memorise(mut w, p.id, s.size) }
+        }
+    }
+    for o in list {
+        if is_managed(w, o.id) { learn(mut w, Least { id: o.id, w: o.least_w, h: o.least_h }) }
+    }
+    // What was minimised or hidden while we were away leaves its place, and what came back takes it.
+    for id in there {
+        if locate(w, id).is_some() && list.find_index(|o| o.id == id).is_none() { let _ = w.shelve(id) }
+    }
+    for o in list {
+        if w.is_shelved(o.id) { let _ = w.unshelve(Opening { id: o.id, least_w: o.least_w, least_h: o.least_h }) }
+    }
+    w.remembered = []
+    for r in s.shown {
+        if !emptied.contains(r.number) { w.remembered.push(Remembered { monitor: r.monitor.clone(), number: r.number }) }
+    }
+    w.shown = []
+    for m in 0..w.monitors.len() {
+        let taken = w.shown.clone()
+        let n = pick_shown(mut w, m, taken)
+        w.shown.push(n)
+    }
+    w.active = active
+    w.previous = .None
+}
+
+/// Puts a workspace back with the windows still there. False when it had windows and none is left.
+fn rebuild_space(mut w: World, old: Space, there: Vec<u64>) -> bool {
+    let columns: Vec<Column> = []
+    for c in old.strip.columns {
+        let tiles: Vec<Tile> = []
+        let row: u64 = 0
+        for i in 0..c.tiles.len() {
+            let t = c.tiles[i]
+            if !there.contains(t.id) || is_managed(w, t.id) { continue }
+            if i < c.row { row += 1 }
+            tiles.push(t)
+        }
+        if tiles.is_empty() { continue }
+        row = std.num.min(row, tiles.len() - 1)
+        columns.push(Column { tiles: move tiles, row, share: c.share, wide: c.wide })
+    }
+    let floats: Vec<Float> = []
+    for f in old.floats {
+        if there.contains(f.id) && !is_managed(w, f.id) { floats.push(f) }
+    }
+    if columns.is_empty() && floats.is_empty() && !old.is_empty() { return false }
+    let s = ensure_space(mut w, old.number, 0)
+    // A monitor the settings pin it to comes before the one it was on.
+    if pinned_monitor(w, old.number).is_none() { w.spaces[s].home = old.home.clone() }
+    let m = monitor_named(w, w.spaces[s].home) ?? 0
+    w.spaces[s].host = w.monitors[m].id
+    w.spaces[s].mosaic = old.mosaic
+    // Its monitor is not plugged: what floated there has to fit on this one.
+    if w.monitors[m].name != w.spaces[s].home {
+        for f in mut floats { f.rect = f.rect.kept_in(w.monitors[m].work) }
+    }
+    for c in move columns { w.spaces[s].strip.columns.push(move c) }
+    for f in floats { w.spaces[s].floats.push(f) }
+    true
+}
+
+fn desk_screen(id: u64, name: str, x: i32, primary: bool) -> Monitor {
+    Monitor { id, name: name.clone(), bounds: Rect.of(x, 0, 1920, 1080), work: Rect.of(x, 44, 1920, 1036), primary }
+}
+
+fn desk_bare(two: bool) -> World {
+    let w = World.new(Layout {})
+    let list: Vec<Monitor> = [desk_screen(1, "\\\\.\\DISPLAY1", 0, true)]
+    if two { list.push(desk_screen(2, "Second screen", 1920, false)) }
+    w.set_monitors(move list)
+    w
+}
+
+fn desk_opening(id: u64) -> Opening { Opening { id, rect: Rect.of(100, 100, 800, 600) } }
+
+/// Window `n` belongs to process `n + 1000`.
+fn desk_owners() -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for id in 1..=12u64 { out.push((id, id + 1000)) }
+    out
+}
+
+fn desk_openings(ids: [u64]) -> Vec<Opening> {
+    let out: Vec<Opening> = []
+    for id in ids { out.push(desk_opening(id)) }
+    out
+}
+
+/// Workspace 1: a wide column and a stack of 2 and 3; workspace 3: a mosaic; workspace 4: a floating
+/// window; one put aside, one in the pocket; the second screen shows workspace 2 with one window.
+fn desk_full() -> World {
+    let w = desk_bare(true)
+    for id in 1..=4u64 { assert w.open(desk_opening(id)) }
+    assert w.focused_by_os(1) && w.run(.Wide) == .Changed
+    assert w.focused_by_os(3) && w.run(.Stack) == .Changed && w.run(.Taller) == .Changed
+    assert w.focused_by_os(4) && w.run(.SendTo(3)) == .Changed
+    let _ = w.run(.Space(3))
+    assert w.open(desk_opening(5)) && w.open(desk_opening(6)) && w.run(.Mosaic) == .Changed && w.run(.WidthNext) == .Changed
+    assert w.run(.Space(4)) == .Changed && w.open(desk_opening(7)) && w.run(.Float) == .Changed
+    assert w.resized(7, Rect.of(321, 222, 640, 480))
+    assert w.run(.Space(1)) == .Changed && w.open(desk_opening(8)) && w.run(.WidthNext) == .Changed && w.shelve(8)
+    assert w.open(desk_opening(9)) && w.run(.Pocket) == .Changed
+    assert w.run(.Space(2)) == .Changed && w.open(Opening { id: 10, rect: Rect.of(2000, 100, 800, 600) })
+    assert w.focused_by_os(1)
+    w
+}
+
+const DESK_IN_SIGHT: [u64; 9] = [1, 2, 3, 4, 5, 6, 7, 9, 10]
+
+fn desk_again(saved: str, owners: [(u64, u64)], ids: [u64], two: bool) -> World {
+    let w = desk_bare(two)
+    w.restore(saved, owners, desk_openings(ids))
+    w
+}
+
+fn desk_seat(w: World, id: u64) -> Option<Seat> {
+    for s in w.scene().seats { if s.id == id { return .Some(s) } }
+    .None
+}
+
+fn desk_ids(w: World, space: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for s in w.scene().seats {
+        let pocketed = w.pocket is .Some(p) && p.id == s.id && !p.out
+        if s.space == space && !pocketed { out.push(s.id) }
+    }
+    out
+}
+
+test "a desk written down and read back is the same desk" {
+    let w = desk_full()
+    let owners = desk_owners()
+    let saved = w.save(owners)
+    let back = desk_again(saved, owners, DESK_IN_SIGHT, true)
+    assert back.focused_by_os(1)
+    assert back.scene() == w.scene()
+    assert back.save(owners) == saved
+    // The one put aside returns to its place, and the pocket still gives its window.
+    assert back.unshelve(desk_opening(8)) && w.unshelve(desk_opening(8))
+    assert back.scene() == w.scene()
+    assert back.run(.Pocket) == .Changed && desk_seat(back, 9).is_some()
+}
+
+test "windows that are gone leave no hole" {
+    let w = desk_full()
+    let owners = desk_owners()
+    let saved = w.save(owners)
+    owners.retain { o => o.0 != 2 && o.0 != 4 && o.0 != 5 && o.0 != 6 }
+    let back = desk_again(saved, owners, [1, 3, 7, 9, 10], true)
+    assert desk_ids(back, 1) == [1, 3]
+    assert back.spaces[0].strip.columns.len() == 2 && back.spaces[0].strip.columns[1].row == 0
+    for s in back.spaces { assert s.number != 3 }
+    // The second screen showed workspace 2 and still does.
+    assert back.shown_on(2) == .Some(2)
+}
+
+test "a monitor whose workspace lost every window shows another one" {
+    let w = desk_full()
+    let owners = desk_owners()
+    let saved = w.save(owners)
+    owners.retain { o => o.0 != 10 }
+    let back = desk_again(saved, owners, [1, 2, 3, 4, 5, 6, 7, 9], true)
+    for s in back.spaces { assert !s.is_empty() || back.shown.contains(s.number) }
+    assert desk_ids(back, 2).is_empty()
+}
+
+test "new windows are adopted after the known ones" {
+    let w = desk_full()
+    let owners = desk_owners()
+    let saved = w.save(owners)
+    let back = desk_again(saved, owners, [11, 10, 9, 7, 6, 5, 4, 3, 2, 1], true)
+    assert desk_ids(back, 1) == [1, 2, 3, 11]
+}
+
+test "a handle that now belongs to another program is a new window" {
+    let w = desk_full()
+    let owners = desk_owners()
+    let saved = w.save(owners)
+    for o in mut owners { if o.0 == 1 { o.1 = 77 } }
+    let back = desk_again(saved, owners, DESK_IN_SIGHT, true)
+    assert desk_ids(back, 1) == [2, 3, 1]
+    if desk_seat(back, 1) is .Some(s) { assert desk_seat(w, 1) is .Some(was) && s.rect.w < was.rect.w }
+}
+
+test "a window minimised or brought back while nobody was looking keeps its place" {
+    let w = desk_full()
+    let owners = desk_owners()
+    let saved = w.save(owners)
+    // 1 has been minimised, and 8, which was, is on screen again.
+    let back = desk_again(saved, owners, [2, 3, 4, 5, 6, 7, 8, 9, 10], true)
+    assert back.is_shelved(1) && !back.is_shelved(8)
+    assert desk_ids(back, 1) == [2, 3, 8]
+    assert back.shown_on(1) == .Some(1) && back.shown_on(2) == .Some(2)
+    assert back.unshelve(desk_opening(1))
+    assert desk_ids(back, 1) == [1, 2, 3, 8]
+}
+
+test "after a reboot nothing matches and nothing happens" {
+    let saved = desk_full().save(desk_owners())
+    let back = desk_again(saved, [(1u64, 5u64), (2, 6)], [1, 2], true)
+    let plain = desk_bare(true)
+    plain.adopt(desk_openings([1, 2]))
+    assert back.scene() == plain.scene() && back.shown == plain.shown && back.spaces.len() == plain.spaces.len()
+}
+
+test "text that is broken, cut short or of another version changes nothing" {
+    let owners = desk_owners()
+    let saved = desk_full().save(owners)
+    let plain = desk_bare(true)
+    plain.adopt(desk_openings(DESK_IN_SIGHT))
+    let bad: Vec<str> = [
+        "", "garbage", "loomwm desk 2${saved[13..]}", "${saved}more\n"
+        saved.replace("space 3 ", "space 4294967295 "), saved.replace("tile 1 ", "tile x "), saved.replace(" 321 222 ", " 2147483647 222 ")
+        saved.replace("column ", "column NaN ")
+    ]
+    let bytes: [u8] = saved
+    for n in 0..bytes.len() - 2 { bad.push(std.text.from_utf8_lossy(bytes[0..n])) }
+    for text in bad {
+        assert text != saved
+        let back = desk_again(text, owners, DESK_IN_SIGHT, true)
+        assert back.scene() == plain.scene() && back.shown == plain.shown
+    }
+}
+
+test "workspaces of a monitor no longer plugged wait on the primary one and keep their home" {
+    let w = desk_full()
+    let owners = desk_owners()
+    let saved = w.save(owners)
+    let back = desk_again(saved, owners, DESK_IN_SIGHT, false)
+    assert desk_seat(back, 10) is .Some(s) && s.monitor == 1 && s.space == 2 && !s.shown
+    assert back.save(owners).contains("space 2 0 Second screen\n")
+    assert back.save(owners).contains("shown 2 Second screen\n")
+    back.set_monitors([desk_screen(1, "\\\\.\\DISPLAY1", 0, true), desk_screen(2, "Second screen", 1920, false)])
+    assert back.shown_on(2) == .Some(2)
+    assert desk_seat(back, 10) is .Some(s) && s.monitor == 2 && s.shown
+}

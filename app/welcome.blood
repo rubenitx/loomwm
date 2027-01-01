@@ -50,7 +50,7 @@ fn words(s: Step, l: loom.Lang) -> (str, str) {
 }
 
 /// Fills the open island.
-pub fn welcome_view(mut v: glass.View<Tap>, p: Panel, tour: Tour) {
+pub fn welcome_view(mut v: glass.View<Tap>, p: Panel, tour: Tour, saying: str = "") {
     let (l, t) = (p.lang, p.theme)
     let light = accent(p)
     v.springs_all(motion.Spring { duration: 0.38, bounce: 0.0 })
@@ -84,7 +84,7 @@ pub fn welcome_view(mut v: glass.View<Tap>, p: Panel, tour: Tour) {
     }
     let below = y + 92.0
     if tour.step is .Choose { chosen(mut v, p, below - 14.0, light) } else { struck_keys(mut v, p, tour, below + 4.0, light) }
-    footer(mut v, p, tour, light)
+    footer(mut v, p, tour, light, saying)
 }
 
 /// The keys of this step, large, going down with yours.
@@ -129,12 +129,17 @@ fn chosen(mut v: glass.View<Tap>, p: Panel, y: f32, light: u32) {
 }
 
 /// How far along you are, and the way on.
-fn footer(mut v: glass.View<Tap>, p: Panel, tour: Tour, light: u32) {
+fn footer(mut v: glass.View<Tap>, p: Panel, tour: Tour, light: u32, saying: str) {
     let (l, t) = (p.lang, p.theme)
     let here = tour.step.place()
-    v.row("dots", glass.Frame { at: .Some((0.0, p.h - 46.0)), w: .Fixed(p.w), h: .Fixed(8.0), justify: .Center, gap: 7.0 }, glass.Look {}) { v =>
-        for i in 0..STEPS.len() {
-            v.item(i, .Row, glass.Frame { w: .Fixed(if i == here { 26.0 } else { 8.0 }), h: .Fixed(8.0) }, glass.Look { top: if i == here { light } else if i < here { t.ink2 } else { t.raised_hot }, radius: 4.0, glow: if i == here { light } else { 0 } }) { v => v.enters(.Cut) }
+    // What there is to say takes their place for a moment, between the way back and the way on.
+    if !saying.is_empty() {
+        note_chip(mut v, saying, p.w, p.h, p.w - 440.0, t)
+    } else {
+        v.row("dots", glass.Frame { at: .Some((0.0, p.h - 46.0)), w: .Fixed(p.w), h: .Fixed(8.0), justify: .Center, gap: 7.0 }, glass.Look {}) { v =>
+            for i in 0..STEPS.len() {
+                v.item(i, .Row, glass.Frame { w: .Fixed(if i == here { 26.0 } else { 8.0 }), h: .Fixed(8.0) }, glass.Look { top: if i == here { light } else if i < here { t.ink2 } else { t.raised_hot }, radius: 4.0, glow: if i == here { light } else { 0 } }) { v => v.enters(.Cut) }
+            }
         }
     }
     let last = tour.step is .Done

@@ -111,7 +111,7 @@ fn Running.read_settings(mut r: Running, now: u64) needs { Outside, std.Unsafe, 
         if r.store.shut { r.tell_shut(now) }
         return
     }
-    let (s, problems) = loom.Settings.load(r.store.text)
+    let (s, problems) = loom.Settings.load(r.store.text, r.lang)
     if !problems.is_empty() {
         let p = problems[0]
         let broken = p.path.is_empty()
@@ -168,8 +168,11 @@ fn Running.start_panel(mut r: Running, page: Page, tour: Option<Tour>, now: u64)
 /// Folds it back into the island; `back` returns the keyboard to the window you were in.
 fn Running.end_panel(mut r: Running, back: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     if r.panel.is_none() { return }
+    let welcomed = r.tour().is_some()
     r.stop_recording()
     r.panel = .None
+    // However it is left, the welcome is over: with no file, the next start would give it again.
+    if welcomed && !r.store.keep_first() { r.tell(r.lang.say("No se ha podido guardar en ${r.store.path}", "Could not save to ${r.store.path}"), now) }
     r.forget(.Try(.Quit))
     r.draw_islands(now)
     r.soon(now + r.kit.span(0.4), .Cover)
@@ -257,6 +260,7 @@ fn Running.act(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, gl
             r.draw_islands(now)
         }
         .Remap { from, to } => r.rewrite(loom.write_remap(r.store.text, from, to), now)
+        .DoubleTap(on) => r.rewrite(loom.write_double_tap(r.store.text, if on { .Some(.Search) } else { .None }), now)
         .Treat { app, manner } => {
             r.with_panel() { p =>
                 for i in 0..p.programs.len() {
@@ -533,6 +537,11 @@ fn Running.typed_in_panel(mut r: Running, m: win.Msg, now: u64) -> bool needs { 
 
 /// The key that `from` will act as.
 fn Running.picked(mut r: Running, from: u8, to: u8, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    // It is still waiting for one it can write down.
+    if to != 0x1B && refusal(to, r.lang) is .Some(why) {
+        r.tell(why, now)
+        return
+    }
     r.with_panel() { p => p.picking = 0 }
     r.draw_islands(now)
     if to != 0x1B { r.rewrite(loom.write_remap(r.store.text, from, to), now) }

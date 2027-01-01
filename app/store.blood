@@ -52,6 +52,11 @@ pub fn Store.write(mut s: Store) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.rename(fresh, s.path)) is .Ok(_)
 }
 
+/// Leaving the welcome leaves the explained file behind, so that it does not come back at every start.
+pub fn Store.keep_first(mut s: Store) -> bool needs { std.sys.Fs } {
+    (std.sys.Fs.exists(s.path) ?? true) || s.write()
+}
+
 /// A first file with every option explained, each with the value it has anyway.
 pub fn first_file(l: loom.Lang) -> str { l.say(EXPLAINED_ES, EXPLAINED_EN) }
 
@@ -230,5 +235,16 @@ test "only a file that is not there is the first time" {
         assert s.read() && !s.fresh && s.text == "[look]\n" && !s.read()
         assert (try std.sys.Fs.write("settings.toml", std.bytes.of_str("\u{FEFF}[look]\n"))) is .Ok(_)
         assert !s.read() && !s.shut && s.text == "[look]\n"
+    }
+}
+
+test "C2 leaving the welcome leaves the explained file behind, and only when there was none" {
+    provide { std.sys.MemFs } {
+        let s = Store { path: "settings.toml", text: "# explained\n" }
+        assert s.keep_first()
+        assert (std.sys.Fs.read_text("settings.toml") ?? "") == "# explained\n"
+        assert (try std.sys.Fs.write("settings.toml", b"theirs".to_vec())) is .Ok(_)
+        assert s.keep_first()
+        assert (std.sys.Fs.read_text("settings.toml") ?? "") == "theirs"
     }
 }

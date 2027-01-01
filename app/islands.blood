@@ -94,6 +94,8 @@ pub enum Tap {
     /// How a program's windows are treated, by its file name.
     Treat { app: str, manner: loom.Manner }
     Autostart(bool)
+    /// Whether Ctrl tapped twice opens the search; off, it does nothing.
+    DoubleTap(bool)
     OpenFile
     /// Goes this many steps on with the welcome.
     Next(i32)
@@ -110,9 +112,26 @@ fn island(t: glass.Theme) -> glass.Look {
     glass.Look { top: t.body, bottom: t.body_low, radius: 18.0, rim: t.rim, depth: .Island, clip: true }
 }
 
+/// Most letters a workspace's name takes on its island.
+const NAME_MOST: u64 = 14
+
+/// A name as the island says it: whole, or its first letters and an ellipsis.
+fn short_name(name: str) -> str {
+    let n: u64 = 0
+    let start: str = ""
+    for c in name.chars() {
+        n += 1
+        if n < NAME_MOST { start.push_char(c) }
+    }
+    if n <= NAME_MOST { return name.clone() }
+    "${start.trim_end()}…"
+}
+
 /// How wide a group is, and where its first icon goes.
 fn group_size(g: Group, open: bool) -> (f32, f32) {
-    let label: f32 = if open && !g.name.is_empty() { 24.0 + g.name.len().to_f32() * 7.0 } else { 25.0 }
+    let letters: u64 = 0
+    for _ in short_name(g.name).chars() { letters += 1 }
+    let label: f32 = if open && !g.name.is_empty() { 24.0 + letters.to_f32() * 7.0 } else { 25.0 }
     let first = label + (if g.before > 0 { MORE } else { 0.0 })
     let cells = g.cells.len().to_f32() * (if open { WIDE_CELL } else { SMALL_CELL })
     let end: f32 = if g.after > 0 { MORE } else if g.cells.is_empty() { 0.0 } else if open { 7.0 } else { 4.0 }
@@ -245,7 +264,7 @@ fn strip(mut v: glass.View<Tap>, b: Bar) {
         let look = glass.Look { top: t.body, bottom: t.body_low, radius: 30.0, rim: t.rim, depth: .High, clip: true }
         v.stack("strip", glass.Frame { w: .Fixed(p.w), h: .Fixed(p.h) }, look) { v =>
             v.springs(motion.Spring { duration: 0.50, bounce: 0.12 })
-            settings_view(mut v, p)
+            settings_view(mut v, p, b.saying)
         }
         return
     }
@@ -288,7 +307,7 @@ fn spaces(mut v: glass.View<Tap>, b: Bar) {
             if !open { v.hot(glass.Look { radius: 14.0, top: t.hint }) }
             v.row("label", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(first), h: .Fixed(28.0), align: .Center, pad: glass.Edges { left: 11.0, ..glass.Edges {} }, gap: 6.0 }, glass.Look {}) { v =>
                 v.text("${g.number}", glass.Face { size: 12.5, weight: 650 }, if open { t.ink } else { t.ink2 })
-                if open && !g.name.is_empty() { v.text(g.name, glass.Face { size: 12.5, weight: 550 }, t.ink2) }
+                if open && !g.name.is_empty() { v.text(short_name(g.name), glass.Face { size: 12.5, weight: 550 }, t.ink2) }
             }
         }
         x += w
@@ -400,4 +419,18 @@ test "with too many windows the one you are on stays, and nothing is lost count 
         for c in g[0].cells { if c.focused && c.window == 1000 + at { there = true } }
         assert there
     }
+}
+
+test "C15 a long workspace name takes about fourteen letters on the island and ends in an ellipsis" {
+    let said: fn(str) -> str = { name =>
+        let v = islands(Bar { groups: [Group { number: 1, name: name.clone(), cells: [] }], wide: 853.0 })
+        let out: str = ""
+        for x in v.nodes { if x.kind is .Text { text, .. } { if text.len() > 3 { out = text.clone() } } }
+        out
+    }
+    let long = "Contabilidad y facturas pendientes de este trimestre"
+    assert said(long) == "Contabilidad…"
+    assert said("Administración") == "Administración" && said("Administraciones") == "Administracio…"
+    assert said("Correo") == "Correo"
+    assert group_size(Group { number: 1, name: long, cells: [] }, true) == group_size(Group { number: 1, name: "Contabilidad…", cells: [] }, true)
 }

@@ -98,12 +98,12 @@ pub fn Page.beside(p: Page, by: i32) -> Page {
 fn Panel.hero(p: Panel) -> f32 { std.num.max(p.h - (if p.page is .Shortcuts | .General { 420.0 } else { 296.0 }), 100.0) }
 
 /// Fills the middle island once it has opened.
-pub fn settings_view(mut v: glass.View<Tap>, p: Panel) {
+pub fn settings_view(mut v: glass.View<Tap>, p: Panel, saying: str = "") {
     let t = p.theme
     if p.tour is .Some(tour) {
         v.stack("welcome", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(p.w), h: .Fixed(p.h), centred: true }, glass.Look {}) { v =>
             v.enters(.Fade, 0.06)
-            welcome_view(mut v, p, tour)
+            welcome_view(mut v, p, tour, saying)
         }
         return
     }
@@ -135,6 +135,18 @@ pub fn settings_view(mut v: glass.View<Tap>, p: Panel) {
                     _ => shortcuts_page(mut v, p)
                 }
             }
+        }
+        if !saying.is_empty() { note_chip(mut v, saying, p.w, p.h, p.w - 80.0, t) }
+    }
+}
+
+/// What loomwm has to say while the island is open: a chip at its bottom, in the middle.
+pub fn note_chip(mut v: glass.View<Tap>, saying: str, w: f32, h: f32, most: f32, t: glass.Theme) {
+    v.row("note", glass.Frame { at: .Some((0.0, h - 87.0)), w: .Fixed(w), h: .Fixed(60.0), justify: .Center, align: .End }, glass.Look {}) { v =>
+        v.enters(.Cut)
+        v.row("chip", glass.Frame { pad: glass.Edges.xy(18.0, 9.0), max_w: most, justify: .Center, align: .Center }, glass.Look { top: t.body, bottom: t.body_low, radius: 17.0, rim: t.rim, depth: .Island }) { v =>
+            v.enters(.Rise(12.0))
+            v.label("says", saying, glass.Face { size: 13.0, weight: 560, wrap: true }, t.ink)
         }
     }
 }
@@ -458,4 +470,65 @@ fn general_page(mut v: glass.View<Tap>, p: Panel) {
         option(mut v, l.say("Archivo de ajustes", "Settings file"), l.say("Todo lo de aquí, en texto", "Everything here, as text"), t) { v => button(mut v, "file", l.say("Abrir", "Open"), t, .OpenFile) }
         option(mut v, l.say("Salir de loomwm", "Quit loomwm"), l.say("Tus ventanas se quedan donde están", "Your windows stay where they are"), t) { v => button(mut v, "quit", l.say("Salir", "Quit"), t, .Do(.Quit)) }
     })
+}
+
+/// An open panel of `w` x `h` with these settings, for tests.
+fn some_panel(text: str, w: f32, h: f32) -> Panel {
+    let screen = loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }
+    let (settings, _) = loom.Settings.load(text)
+    Panel { w, h, model: Model.new([screen], settings.layout.clone(), [], 4), settings, lang: .Es, theme: glass.OBSIDIAN }
+}
+
+fn laid_panel(p: Panel, saying: str = "") -> glass.View<Tap> needs { glass.Ruler } {
+    let v = glass.View.new<Tap>()
+    v.stack("root", glass.Frame { w: .Fixed(p.w), h: .Fixed(p.h) }, glass.Look {}) { v => settings_view(mut v, p, saying) }
+    (move v).laid(p.w, p.h)
+}
+
+/// Where a text ended up, and the box around it.
+fn where_said(v: glass.View<Tap>, what: str) -> Option<(u64, glass.Area)> {
+    for i in 0..v.nodes.len() {
+        if v.nodes[i].kind is .Text { text, .. } { if text == what { return .Some((v.nodes[i].parent, v.place_of(v.nodes[i].parent))) } }
+    }
+    .None
+}
+
+test "C4 what loomwm has to say is a chip at the bottom of the open panel" {
+    let words = "No se ha podido guardar"
+    provide { glass.Ruler.Plain } {
+        for (w, h) in [(1040.0f32, 720.0f32), (821.0, 408.0)] {
+            for page in PAGES {
+                let p = some_panel("", w, h)
+                p.page = page
+                assert where_said(laid_panel(p), words).is_none()
+                let v = laid_panel(p, words)
+                assert where_said(v, words).is_some()
+                let (chip, a) = where_said(v, words) ?? (0, glass.Area {})
+                assert v.nodes[chip].enter == .Rise(12.0)
+                assert a.y > h - 70.0 && a.y + a.h <= h && (a.x + a.w / 2.0 - w / 2.0).abs() < 2.0
+            }
+        }
+        // A long one stays inside.
+        let v = laid_panel(some_panel("", 821.0, 408.0), "settings.toml · línea 3: hay algo mal escrito y es una explicación verdaderamente larga que no cabe de un tirón en la pantalla")
+        for i in 0..v.nodes.len() { let a = v.place_of(i); if v.nodes[i].kind is .Text { .. } { assert a.w <= 821.0 } }
+    }
+}
+
+test "C4 in the welcome the chip leaves the way back and the way on free" {
+    provide { glass.Ruler.Plain } {
+        for (w, h) in [(1040.0f32, 720.0f32), (821.0, 408.0)] {
+            let p = some_panel("", w, h)
+            p.tour = .Some(Tour { step: .Choose })
+            let v = laid_panel(p, "2 atajos los tiene otro programa")
+            assert where_said(v, "2 atajos los tiene otro programa").is_some()
+            let (_, chip) = where_said(v, "2 atajos los tiene otro programa") ?? (0, glass.Area {})
+            assert chip.y > h - 80.0 && chip.y + chip.h <= h
+            for i in 0..v.nodes.len() {
+                if v.nodes[i].press is .Some(.Next(_)) || v.nodes[i].press is .Some(.Close) {
+                    let b = v.place_of(i)
+                    assert b.x + b.w <= chip.x || b.x >= chip.x + chip.w
+                }
+            }
+        }
+    }
 }

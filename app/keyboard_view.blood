@@ -30,7 +30,13 @@ pub fn printed(vk: u8, l: loom.Lang) -> str {
             }
         }
     }
-    "?"
+    // A key that is not on the drawing, by what it is called.
+    chord_keys(loom.Chord { mods: 0, key: vk }, l)[0].clone()
+}
+
+/// What to say when a key cannot be written down in the settings.
+fn refusal(vk: u8, l: loom.Lang) -> Option<str> {
+    if loom.remappable(vk) { .None } else { .Some(l.say("Esa tecla no tiene nombre: prueba con otra", "That key has no name: try another")) }
 }
 
 fn stands_for(s: loom.Settings, vk: u8) -> u8 {
@@ -45,7 +51,14 @@ fn keyboard_page(mut v: glass.View<Tap>, p: Panel) {
     let wide = unit * 15.0 + KEY_GAP * 14.0
     let x = (p.w - wide) / 2.0
     v.row("words", glass.Frame { at: .Some((x, 84.0)), w: .Fixed(wide), h: .Fixed(40.0), align: .Center, justify: .Between }, glass.Look {}) { v =>
-        v.text(if p.picking != 0 { l.say("Pulsa la tecla que quieres que haga. Esc lo deja como estaba.", "Press the key it should act as. Esc leaves it as it was.") } else { l.say("Haz clic en una tecla para que haga de otra", "Click a key to make it act as another") }, TITLE, if p.picking != 0 { light } else { t.ink })
+        let says = if p.picking != 0 {
+            l.say("Pulsa la tecla que quieres que haga. Esc lo deja como estaba.", "Press the key it should act as. Esc leaves it as it was.")
+        } else if p.settings.input.remap.is_empty() {
+            l.say("Haz clic en una tecla para que haga de otra", "Click a key to make it act as another")
+        } else {
+            l.say("Haz clic en una tecla para que haga de otra. Las encendidas vuelven a lo suyo.", "Click a key to make it act as another. A lit one goes back to its own.")
+        }
+        v.text_in(says, glass.Face { wrap: true, ..TITLE }, if p.picking != 0 { light } else { t.ink }, glass.Frame { max_w: wide })
     }
     v.column("keyboard", glass.Frame { at: .Some((x - 16.0, 128.0)), pad: glass.Edges.all(16.0), gap: KEY_GAP }, glass.Look { top: t.well, radius: 24.0, rim: t.rim * 0.5 }) { v =>
         for r in 0..ROWS.len() {
@@ -70,10 +83,13 @@ fn keyboard_page(mut v: glass.View<Tap>, p: Panel) {
         }
         v.column("right", glass.Frame { w: .Fill(1.0), gap: 6.0 }, glass.Look {}) { v =>
             option(mut v, l.say("Rueda natural", "Natural wheel"), l.say("El contenido sigue a tu dedo, como en el móvil", "Content follows your finger, like on a phone"), t) { v => toggle(mut v, "input.natural_scroll", input.natural_scroll, t, light) }
-            let twice = false
-            for d in input.double_tap { if d.mods == loom.MOD_CTRL { twice = true } }
-            option(mut v, l.say("Dos toques de Ctrl", "Double tap Ctrl"), l.say("Abren el buscador", "Opens the search"), t) { v =>
-                switch(mut v, twice, .Put { path: "input.double_tap", raw: if twice { "{}" } else { "{ ctrl = \"search\" }" } }, t, light)
+            // Only Ctrl is ours to switch: what the file says about the others stays.
+            let twice: Option<loom.Command> = .None
+            for d in input.double_tap { if d.mods == loom.MOD_CTRL { twice = .Some(d.command) } }
+            let does = l.say("Abren el buscador", "Opens the search")
+            if twice is .Some(c) { if c != .Search { does = l.command(c) } }
+            option(mut v, l.say("Dos toques de Ctrl", "Double tap Ctrl"), does, t) { v =>
+                switch(mut v, twice.is_some(), .DoubleTap(twice.is_none()), t, light)
             }
         }
     }
@@ -85,7 +101,8 @@ fn one_key(mut v: glass.View<Tap>, p: Panel, vk: u8, units: f32, unit: f32, t: g
     let lit = to != 0 || picking
     v.item(vk.to_u64(), .Column, glass.Frame { w: .Fixed(units * unit + (units - 1.0) * KEY_GAP), h: .Fixed(unit), align: .Center, justify: .Center, gap: 1.0 }, glass.Look { top: if lit { glass.with_alpha(light, 0.22) } else { t.raised }, radius: 11.0, rim: if lit { 0.8 } else { t.rim * 0.5 }, glow: if picking { light } else { 0 } }) { v =>
         v.enters(.Cut)
-        v.tap(.PickKey(vk))
+        // A key that already acts as another one gets its own meaning back.
+        v.tap(if to != 0 && p.picking == 0 { .Remap { from: vk, to: 0 } } else { .PickKey(vk) })
         v.hot(glass.Look { top: if lit { glass.with_alpha(light, 0.34) } else { t.raised_hot }, radius: 11.0, rim: if lit { 0.8 } else { t.rim * 0.5 }, glow: if picking { light } else { 0 } })
         if to != 0 {
             v.text(printed(to, p.lang), glass.Face { size: 13.0, weight: 650 }, light)
@@ -99,4 +116,47 @@ fn one_key(mut v: glass.View<Tap>, p: Panel, vk: u8, units: f32, unit: f32, t: g
 
 fn remap_toggle(mut v: glass.View<Tap>, from: u8, to: u8, on: bool, t: glass.Theme, light: u32) {
     switch(mut v, on, .Remap { from, to: if on { 0 } else { to } }, t, light)
+}
+
+fn presses(v: glass.View<Tap>, what: (Tap) -> bool) -> u64 {
+    let n: u64 = 0
+    for x in v.nodes { if x.press is .Some(t) { if what(t) { n += 1 } } }
+    n
+}
+
+test "C7 a click on a key that acts as another gives it back its own meaning" {
+    provide { glass.Ruler.Plain } {
+        let v = laid_panel(keyboard_panel("[input]\nremap = { capslock = \"f5\" }"))
+        assert presses(v, { t => t is .Remap { from: 0x14, to: 0 } }) == 1
+        assert presses(v, { t => t is .PickKey(0x14) }) == 0 && presses(v, { t => t is .PickKey(0x51) }) == 1
+        // The key says what it does now by its name, not with a "?".
+        assert where_said(v, "F5").is_some() && where_said(v, "?").is_none()
+        // While choosing a key for another one, clicks keep choosing.
+        let p = keyboard_panel("[input]\nremap = { capslock = \"f5\" }")
+        p.picking = 0x51
+        assert presses(laid_panel(p), { t => t is .PickKey(0x14) }) == 1
+    }
+    assert printed(0x24, .Es) == "Inicio" && printed(0x2E, .En) == "Del" && printed(0x25, .Es) == "←" && printed(0x14, .En) == "Caps Lock"
+}
+
+test "C7 a key without a name is refused and said" {
+    assert refusal(0x41, .Es).is_none() && refusal(0xA3, .Es).is_none()
+    assert refusal(0x2D, .Es) == .Some("Esa tecla no tiene nombre: prueba con otra")
+    assert refusal(0x90, .En) == .Some("That key has no name: try another")
+}
+
+test "C7 the double tap switch speaks for Ctrl alone, and says what Ctrl does" {
+    provide { glass.Ruler.Plain } {
+        let off = laid_panel(keyboard_panel("[input]\ndouble_tap = { alt = \"overview\" }"))
+        assert where_said(off, "Abren el buscador").is_some() && presses(off, { t => t is .DoubleTap(true) }) == 1
+        let on = laid_panel(keyboard_panel("[input]\ndouble_tap = { ctrl = \"overview\" }"))
+        assert where_said(on, "Vista general").is_some() && where_said(on, "Abren el buscador").is_none()
+        assert presses(on, { t => t is .DoubleTap(false) }) == 1
+    }
+}
+
+fn keyboard_panel(text: str) -> Panel {
+    let p = some_panel(text, 1040.0, 720.0)
+    p.page = .Keyboard
+    p
 }

@@ -9,31 +9,44 @@ pub shareable extern service Registry {
 }
 
 const CURRENT_USER: u64 = 0xFFFF_FFFF_8000_0001
+const LOCAL_MACHINE: u64 = 0xFFFF_FFFF_8000_0002
 const RUN: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 /// Where the "Startup apps" page of Windows keeps what the user turned off.
 const RUN_APPROVED: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
 
 /// A value's bytes, `flags` being the `RRF_*` types accepted.
-fn value_of(path: str, name: str, flags: u32) -> Option<Vec<u8>> needs { Registry } {
+fn value_of(root: u64, path: str, name: str, flags: u32) -> Option<Vec<u8>> needs { Registry } {
     let data: Vec<u8> = Vec.filled(2048, 0)
     let len: u32 = 2048
-    if Registry.read_value(CURRENT_USER, wide(path), wide(name), flags, 0, mut data, mut len) != 0 { return .None }
+    if Registry.read_value(root, wide(path), wide(name), flags, 0, mut data, mut len) != 0 { return .None }
     data.truncate(len.to_u64())
     .Some(data)
+}
+
+/// The build of this Windows, like `26100`; empty when it does not say.
+pub fn windows_build() -> str needs { Registry } {
+    let .Some(v) = value_of(LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "CurrentBuildNumber", 0x02) else { return "" }
+    let out: str = ""
+    let i: u64 = 0
+    while i + 1 < v.len() && v[i] >= '0' && v[i] <= '9' {
+        out.push_byte(v[i])
+        i += 2
+    }
+    out
 }
 
 /// Whether the taskbar and the rest of the system are light. What programs use is another setting.
 pub fn system_is_light() -> bool needs { Registry } {
     // 0x10: a 32-bit number.
-    let .Some(v) = value_of("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme", 0x10) else { return false }
+    let .Some(v) = value_of(CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme", 0x10) else { return false }
     v.len() == 4 && v[0] != 0
 }
 
 /// Whether Windows starts us when the user signs in, and nobody turned it off in its own settings.
 pub fn starts_with_windows() -> bool needs { Registry } {
     // 0x02: text. 0x08: bytes, whose first one is odd when it was turned off.
-    if value_of(RUN, CLASS_NAME, 0x02).is_none() { return false }
-    let .Some(v) = value_of(RUN_APPROVED, CLASS_NAME, 0x08) else { return true }
+    if value_of(CURRENT_USER, RUN, CLASS_NAME, 0x02).is_none() { return false }
+    let .Some(v) = value_of(CURRENT_USER, RUN_APPROVED, CLASS_NAME, 0x08) else { return true }
     v.is_empty() || v[0] % 2 == 0
 }
 

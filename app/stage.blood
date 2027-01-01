@@ -88,6 +88,8 @@ pub fn Stage.open(k: Kit, monitor: u64, bounds: loom.Rect, scale: f32) -> Option
     if !k.has_stage() || shared == 0 { return .None }
     let hwnd = win.create(.Picture, "loomwm stage", bounds.x, bounds.y, bounds.w, bounds.h)
     if hwnd == 0 { return .None }
+    // It covers the monitor without being a program in full screen, and the shell has to know.
+    let _ = win.User.set_property(hwnd, win.wide("NonRudeHWND"), 1)
     let root = k.c.layer()
     let target = k.attach(hwnd, root)
     let s = Stage { monitor, bounds, scale, hwnd, root, target, shared, haze: k.c.layer(), deck: k.c.layer(), floor: k.c.layer(), front: k.c.layer() }

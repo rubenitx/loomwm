@@ -24,6 +24,7 @@ pub shareable extern service Com {
     @indirect fn f_i(fp: u64, o: u64, a: f32, b: i32) -> i32
     @indirect fn f_v3(fp: u64, o: u64, a: f32, b: Vec3) -> i32
     @indirect fn f_i_out(fp: u64, o: u64, a: f32, b: i32, mut r: u64) -> i32
+    @indirect fn p_i(fp: u64, o: u64, a: u64, b: i32) -> i32
     @indirect fn p_f(fp: u64, o: u64, a: u64, b: f32) -> i32
     @indirect fn surface_new(fp: u64, o: u64, size: u64, format: i32, alpha: i32, mut r: u64) -> i32
     @indirect fn surface_begin(fp: u64, o: u64, rect: u64, iid: Guid, mut target: u64, mut at: Point) -> i32

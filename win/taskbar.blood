@@ -1,0 +1,63 @@
+/// The taskbar of Windows: letting the wallpaper show through it, or putting it away.
+namespace win
+
+/// Windows that are taskbars: the main one and those of the other monitors.
+fn taskbars() -> Vec<u64> needs { User } {
+    let out: Vec<u64> = []
+    for h in top_windows() {
+        let class = class_of(h)
+        if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" { out.push(h) }
+    }
+    out
+}
+
+/// Whether [[clear_taskbars]] can do anything. Since 22H2 the taskbar paints its own background, and
+/// the only way in is to inject code into the shell, which we do not do.
+pub fn taskbar_can_clear() -> bool needs { Registry } {
+    let build = std.num.parse_u64(windows_build()) ?? 0
+    build > 0 && build < 22621
+}
+
+/// Clears the taskbars, or gives them back their own background.
+pub fn clear_taskbars(clear: bool) needs { User, Dyn, Kernel, Com, std.Unsafe } {
+    let user = Dyn.load(wide("user32.dll"), 0, 0x800)
+    let set = Dyn.find_name(user, b"SetWindowCompositionAttribute\0")
+    let at = Kernel.local_alloc(0x40, 48)
+    if set == 0 || at == 0 { return }
+    // `ACCENT_POLICY` (state, flags, colour, animation), which Windows does not document, and after
+    // it what points at it: attribute 19, its address and its size. State 2: clear.
+    let words = std.ffi.MutPtr.from_raw<u32>(at)
+    words.write_at(0, if clear { 2 } else { 0 })
+    words.write_at(1, if clear { 2 } else { 0 })
+    words.write_at(4, 19)
+    let wide_words = std.ffi.MutPtr.from_raw<u64>(at)
+    wide_words.write_at(3, at)
+    wide_words.write_at(4, 16)
+    for h in taskbars() { let _ = Com.p(set, h, at + 16) }
+}
+
+/// How the taskbar behaves: 1 hides itself, 2 always on top.
+pub fn taskbar_state() -> u32 needs { System } {
+    let d = AppBar {}
+    System.app_bar(4, mut d).to_u32()
+}
+
+/// Puts the taskbar in a state of [[taskbar_state]].
+pub fn set_taskbar_state(state: u32) needs { System } {
+    let d = AppBar { lparam: state.to_i64() }
+    let _ = System.app_bar(10, mut d)
+}
+
+const TASKBAR_LIST: (u64, u64) = (0x56fdf344fd6d11d0, 0x958a006097c9a090)
+const TASKBAR_LIST2: (u64, u64) = (0x602d4995b13a429b, 0xa66e1935e44f4317)
+
+/// Tells the shell that a window takes its whole monitor, so the taskbar goes under it, or that it
+/// no longer does.
+pub fn tell_fullscreen(hwnd: u64, full: bool) needs { Objects, Com, std.Unsafe } {
+    let list: u64 = 0
+    if Objects.create(guid(TASKBAR_LIST), 0, 1, guid(TASKBAR_LIST2), mut list) < 0 { return }
+    // `HrInit`, then `MarkFullscreenWindow`.
+    let _ = call(list, 3)
+    let _ = Com.p_i(slot(list, 8), list, hwnd, if full { 1 } else { 0 })
+    release(list)
+}

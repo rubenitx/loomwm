@@ -31,6 +31,10 @@ pub struct Panel {
     /// A short answer to the last thing done.
     pub note: str = ""
     pub autostart: bool = false
+    /// Whether this Windows lets the taskbar be transparent.
+    pub can_clear: bool = false
+    /// Commands whose shortcut another program has.
+    pub taken: Vec<loom.Command> = []
     pub scroll: f32 = 0.0
     pub version: str = "0.2.0"
 }
@@ -391,6 +395,7 @@ fn shortcut_line(mut v: glass.View<Tap>, p: Panel, c: loom.Command) {
         if recording {
             v.text(l.say("Pulsa las teclas…", "Press the keys…"), glass.Face { size: 13.0, weight: 600 }, accent(p))
         } else if chord_of(p.settings, c) is .Some(chord) {
+            if p.taken.contains(c) { v.text(l.say("La tiene otro programa", "Another program has it"), glass.Face { size: 12.5, weight: 560 }, 0xFFFF7A66) }
             keycaps(mut v, chord_keys(chord, l), t)
         } else {
             v.text(l.say("Sin atajo", "No shortcut"), glass.Face { size: 12.5, weight: 480 }, t.ink3)
@@ -448,8 +453,11 @@ fn general_page(mut v: glass.View<Tap>, p: Panel) {
         option(mut v, l.say("Arrancar con Windows", "Start with Windows"), l.say("Listo en cuanto entras", "Ready as soon as you sign in"), t) { v =>
             switch(mut v, p.autostart, .Autostart(!p.autostart), t, light)
         }
-        option(mut v, l.say("Barra de tareas", "Taskbar"), l.say("Deja ver tu fondo a través de ella", "Let your wallpaper show through"), t) { v =>
-            choices(mut v, "taskbar.style", [("Normal", "\"default\""), (l.say("Transparente", "Transparent"), "\"transparent\"")], match p.settings.taskbar { .Standard => "\"default\"", .Transparent => "\"transparent\"" }, t)
+        option(mut v, l.say("Barra de tareas", "Taskbar"), l.say("Escondida, vuelve al acercar el ratón", "Hidden, it comes back at the edge"), t) { v =>
+            let ways: Vec<(str, str)> = [("Normal", "\"default\"")]
+            if p.can_clear { ways.push((l.say("Transparente", "Transparent"), "\"transparent\"")) }
+            ways.push((l.say("Escondida", "Hidden"), "\"hidden\""))
+            choices(mut v, "taskbar.style", ways, match p.settings.taskbar { .Standard => "\"default\"", .Transparent => "\"transparent\"", .Hidden => "\"hidden\"" }, t)
         }
     }, { v =>
         option(mut v, l.say("Bienvenida", "Welcome"), l.say("Repasa lo básico, practicando", "Go over the basics, hands on"), t) { v => button(mut v, "tour", l.say("Ver otra vez", "See it again"), t, .Do(.Welcome)) }

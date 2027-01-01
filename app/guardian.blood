@@ -16,6 +16,8 @@ pub struct Places {
     /// Our windows that reserve the top strip of each monitor.
     pub bars: Vec<u64> = []
     pub windows: Vec<Place> = []
+    /// The state to give back to the taskbar we have hidden.
+    pub taskbar: Option<u32> = .None
 }
 
 /// Room in the table. A desk never gets near it.
@@ -23,8 +25,10 @@ const MAX_BARS: u64 = 16
 const MAX_WINDOWS: u64 = 512
 /// Words of one window: handle, borders (two), position, size.
 const PER_WINDOW: u64 = 5
-/// Word 0 is the goodbye, word 1 the two counts, then the bars and the windows.
-const FIRST_WINDOW: u64 = 2 + MAX_BARS
+/// Word 0 is the goodbye, word 1 the two counts, word 2 the taskbar's state plus one, or 0; then the
+/// bars and the windows.
+const FIRST_BAR: u64 = 3
+const FIRST_WINDOW: u64 = FIRST_BAR + MAX_BARS
 const WORDS: u64 = FIRST_WINDOW + MAX_WINDOWS * PER_WINDOW
 
 fn two(a: i32, b: i32) -> u64 { a.to_u32().to_u64() | (b.to_u32().to_u64() << 32) }
@@ -37,7 +41,8 @@ pub fn pack(p: Places) -> Vec<u64> {
     let windows = std.num.min(p.windows.len(), MAX_WINDOWS)
     let out: Vec<u64> = Vec.filled(FIRST_WINDOW, 0)
     out[1] = windows | (bars << 32)
-    for i in 0..bars { out[2 + i] = p.bars[i] }
+    if p.taskbar is .Some(state) { out[2] = state.to_u64() + 1 }
+    for i in 0..bars { out[FIRST_BAR + i] = p.bars[i] }
     for i in 0..windows {
         let w = p.windows[i]
         out.push(w.id)
@@ -56,8 +61,9 @@ pub fn unpack(words: [u64]) -> Places {
     let p = Places {}
     if words.len() < 2 { return p }
     for i in 0..std.num.min(words[1] >> 32, MAX_BARS) {
-        if 2 + i < words.len() { p.bars.push(words[2 + i]) }
+        if FIRST_BAR + i < words.len() { p.bars.push(words[FIRST_BAR + i]) }
     }
+    if words.len() > 2 && words[2] != 0 { p.taskbar = .Some((words[2] - 1).to_u32()) }
     for i in 0..std.num.min(words[1] & 0xFFFF_FFFF, MAX_WINDOWS) {
         let at = FIRST_WINDOW + i * PER_WINDOW
         if at + PER_WINDOW > words.len() { break }
@@ -166,7 +172,7 @@ pub fn Guard.note(mut g: Guard, p: Places) needs { win.Os, std.Unsafe } {
 pub fn Guard.goodbye(g: Guard) needs { win.Os, std.Unsafe } { win.write_words(g.table, 0, [1]) }
 
 pub fn Running.places(r: Running) -> Places {
-    Places { bars: r.strands.map(|s| s.anchor), windows: r.desk.places() }
+    Places { bars: r.strands.map(|s| s.anchor), windows: r.desk.places(), taskbar: r.bar_before }
 }
 
 // ---------------------------------------------------------------- the guardian
@@ -190,7 +196,8 @@ pub fn keep_watch(args: [str]) -> u8 needs { win.Os, std.Unsafe, std.sys.Stdio, 
         if win.User.is_window(p.id) != 0 && win.User.is_iconic(p.id) == 0 { seen.push((p.id, to_rect(win.frame_of(p.id)))) }
     }
     let back = lost(places.windows.view_of(), seen.view_of(), screens.view_of())
-    for p in back { seat(p.id, p.at, p.trim, false) }
+    for p in back { seat(p.id, p.at, p.trim) }
+    if places.taskbar is .Some(state) { win.set_taskbar_state(state) }
     for bar in places.bars { win.release_top(bar) }
 
     let history = history_of(args)
@@ -219,7 +226,7 @@ fn two_digits(n: u16) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 test "the table is read back as it was written" {
     let p = Places {
-        bars: [11, 0xFFFF_FFFF_FFFF]
+        bars: [11, 0xFFFF_FFFF_FFFF], taskbar: .Some(0)
         windows: [
             Place { id: 7, trim: win.Trim { left: 7, top: 0, right: 7, bottom: 7 }, at: loom.Rect.of(-1920, -40, 800, 600) }
             Place { id: 9, trim: win.Trim {}, at: loom.Rect.of(0, 44, 960, 1036) }

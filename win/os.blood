@@ -63,6 +63,10 @@ pub shareable extern service User {
     fn send_input(n: u32, @ptr inputs: [Input], size: i32) -> u32 = "SendInput"
     fn key_state(vk: i32) -> i16 = "GetAsyncKeyState"
     fn allow_foreground(pid: u32) -> i32 = "AllowSetForegroundWindow"
+    fn ask_limits(hwnd: u64, msg: u32, w: u64, mut limits: Limits, flags: u32, ms: u32, mut result: u64) -> u64 = "SendMessageTimeoutW"
+    fn set_property(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW"
+    fn placement(hwnd: u64, mut p: Placement) -> i32 = "GetWindowPlacement"
+    fn set_placement(hwnd: u64, p: Placement) -> i32 = "SetWindowPlacement"
 }
 
 /// `DISPLAY_DEVICEW`; the names are UTF-16 text inside the struct.
@@ -111,6 +115,29 @@ pub struct MonitorInfo {
     /// 1: the primary monitor.
     pub flags: u32 = 0
     pub device: [u16; 32] = [0; 32]
+}
+
+/// `MINMAXINFO`.
+@derive(Copy)
+@repr(C)
+pub struct Limits {
+    pub reserved: Point = Point {}
+    pub zoomed: Point = Point {}
+    pub zoomed_at: Point = Point {}
+    pub least: Point = Point {}
+    pub most: Point = Point {}
+}
+
+/// `WINDOWPLACEMENT`: where a minimised window goes back to, in the coordinates of its work area.
+@derive(Copy)
+@repr(C)
+pub struct Placement {
+    pub size: u32 = 44
+    pub flags: u32 = 0
+    pub show: u32 = 0
+    pub least: Point = Point {}
+    pub most: Point = Point {}
+    pub normal: RectL = RectL {}
 }
 
 /// `INPUT` for a key (`kind` 1).
@@ -214,4 +241,5 @@ pub fn now_ns() -> u64 needs { Kernel } {
 pub shareable extern service Dyn {
     fn load(@ptr name: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
     fn find(module: u64, ordinal: u64) -> u64 = "GetProcAddress"
+    fn find_name(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
 }

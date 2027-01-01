@@ -95,6 +95,22 @@ pub fn is_resizable(hwnd: u64) -> bool needs { User } {
     (User.get_window_long(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0
 }
 
+/// The smallest its program lets a window be, as it is seen. Zeros when it does not say, or does
+/// not answer at once.
+pub fn least_size_of(hwnd: u64, t: Trim) -> Point needs { User } {
+    if User.is_hung(hwnd) != 0 { return Point {} }
+    let limits = Limits {}
+    let result: u64 = 0
+    // 0x24: WM_GETMINMAXINFO; 2: SMTO_ABORTIFHUNG.
+    if User.ask_limits(hwnd, 0x24, 0, mut limits, 2, 60, mut result) == 0 { return Point {} }
+    Point { x: std.num.max(limits.least.x - t.left - t.right, 0), y: std.num.max(limits.least.y - t.top - t.bottom, 0) }
+}
+
+/// Whether a window is there to be used: not gone, hidden, minimised or on another virtual desktop.
+pub fn is_there(hwnd: u64) -> bool needs { User, Dwm } {
+    User.is_window(hwnd) != 0 && User.is_window_visible(hwnd) != 0 && User.is_iconic(hwnd) == 0 && !is_cloaked(hwnd)
+}
+
 /// Every top-level window, front to back.
 pub fn top_windows() -> Vec<u64> needs { User } {
     let out: Vec<u64> = []

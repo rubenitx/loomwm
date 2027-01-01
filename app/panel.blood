@@ -16,6 +16,8 @@ enum Later {
     Unstrike
     /// The welcome, once the icons it is going to show have been read.
     Greet
+    /// Looks whether every window took the size it was asked to.
+    Measure
     /// The panel under the clock looks again at what it shows.
     Pulse
     /// The model shows what a shortcut does.
@@ -61,6 +63,7 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             }
             .Pulse => r.look_around(now)
             .Greet => if r.desk.unread.is_empty() { r.obey(.Welcome, now) } else { r.soon(now + SECOND / 5, .Greet) }
+            .Measure => if r.desk.learn_sizes() { r.refresh(now) }
             .Unstrike => {
                 let held = mods_held()
                 if r.tour() is .Some(t) { r.with_panel() { p => p.tour = .Some(Tour { struck: 0, held, ..t }) } }
@@ -113,6 +116,7 @@ fn Running.adopt(mut r: Running, move s: loom.Settings, now: u64) needs { Outsid
     r.desk.settings = move s
     if keys { r.bind_keys() }
     if rules { r.desk.judge_again() }
+    r.dress_taskbar(r.desk.settings.taskbar)
     r.refresh(now)
 }
 
@@ -127,7 +131,7 @@ fn Running.start_panel(mut r: Running, page: Page, tour: Option<Tour>, now: u64)
     let p = Panel {
         page, tour, model: Model.new(r.desk.world.monitors, r.desk.settings.layout, r.desk.faces(), 4)
         settings: r.desk.settings.clone(), lang: r.lang, theme: r.theme()
-        programs: r.desk.lines(), autostart: win.starts_with_windows()
+        programs: r.desk.lines(), autostart: win.starts_with_windows(), taken: r.taken.clone(), can_clear: win.taskbar_can_clear()
     }
     for m in r.desk.world.monitors {
         if m.id == r.open_on { p.fit((m.bounds.w.to_f64() / m.scale).to_f32(), (m.bounds.h.to_f64() / m.scale).to_f32()) }
@@ -145,7 +149,7 @@ fn Running.end_panel(mut r: Running, back: bool, now: u64) needs { Outside, std.
     r.forget(.Try(.Quit))
     r.draw_islands(now)
     win.hide(r.typing)
-    if back { r.desk.focus_real() }
+    if back { r.desk.focus_real(true) }
 }
 
 /// Folds whatever is open, to open something else.
@@ -169,7 +173,9 @@ fn Running.renew_panel(mut r: Running, now: u64) needs { Outside, std.Unsafe, gl
     let settings = r.desk.settings.clone()
     let lines = r.desk.lines()
     let theme = r.theme()
+    let taken = r.taken.clone()
     r.with_panel() { p =>
+        p.taken = taken.clone()
         p.model.world.configure(settings.layout.clone())
         p.settings = settings.clone()
         p.programs = lines.clone()
@@ -335,7 +341,7 @@ fn Running.end_status(mut r: Running, back: bool, now: u64) needs { Outside, std
     r.forget(.Pulse)
     r.draw_islands(now)
     win.hide(r.typing)
-    if back { r.desk.focus_real() }
+    if back { r.desk.focus_real(true) }
 }
 
 fn Running.with_status(mut r: Running, change: (mut Status) -> ()) {

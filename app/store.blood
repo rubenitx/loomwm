@@ -91,7 +91,7 @@ const EXPLAINED_ES: str = r##"# Ajustes de loomwm. Todo es opcional: lo que falt
 # double_tap = {}
 
 [taskbar]
-# "transparent" deja ver el fondo a través de la barra de tareas.
+# "hidden" la esconde hasta que llevas el ratón al borde. "transparent" deja ver el fondo (hasta Windows 11 21H2).
 # style = "default"
 
 # Un escritorio con nombre, y siempre en la misma pantalla:
@@ -153,7 +153,7 @@ const EXPLAINED_EN: str = r##"# loomwm settings. Everything is optional: what is
 # double_tap = {}
 
 [taskbar]
-# "transparent" lets the wallpaper show through the taskbar.
+# "hidden" puts it away until you point at the edge. "transparent" lets the wallpaper through (up to Windows 11 21H2).
 # style = "default"
 
 # A workspace with a name, always on the same monitor:

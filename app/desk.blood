@@ -12,6 +12,10 @@ struct Known {
     at: Option<loom.Rect>
     /// Where it was before us, to give it back.
     before: loom.Rect
+    /// The smallest it can be.
+    least: win.Point
+    /// The shell knows that it takes the whole monitor.
+    full: bool = false
 }
 
 /// What we remember of a program once, not once per window.
@@ -89,8 +93,10 @@ fn Desk.consider(mut d: Desk, id: u64) -> Option<loom.Opening> needs { win.Os } 
     if verdict.ignore { return .None }
     let program = d.meet(path, exe)
     let rect = to_rect(win.frame_of(id))
-    d.known.insert(id, Known { id, program, trim: win.trim_of(id), at: .Some(rect), before: rect })
-    .Some(loom.Opening { id, rect, floating: verdict.floating || !win.is_resizable(id), space: verdict.space, share: verdict.share })
+    let trim = win.trim_of(id)
+    let least = win.least_size_of(id, trim)
+    d.known.insert(id, Known { id, program, trim, at: .Some(rect), before: rect, least })
+    .Some(loom.Opening { id, rect, floating: verdict.floating || !win.is_resizable(id), space: verdict.space, share: verdict.share, least_w: least.x, least_h: least.y })
 }
 
 fn file_start(path: str) -> u64 {
@@ -353,7 +359,7 @@ fn Desk.bystanders(d: Desk, bounds: loom.Rect) -> Vec<(u64, loom.Rect)> needs { 
 
 /// Puts the real windows where the model says: once, and without waiting for any of them.
 /// A window that shrinks keeps its size until the journey ends (`last`), so its image stays whole.
-pub fn Desk.place_real(mut d: Desk, last: bool) needs { win.Os } {
+pub fn Desk.place_real(mut d: Desk, last: bool) needs { win.Os, std.Unsafe } {
     for s in d.scene.seats {
         let .Some(k) = d.known.lookup(s.id) else { continue }
         let bounds = d.bounds_of(s.monitor)
@@ -363,9 +369,29 @@ pub fn Desk.place_real(mut d: Desk, last: bool) needs { win.Os } {
             if k.at is .Some(now) { target = loom.Rect { w: std.num.max(target.w, now.w), h: std.num.max(target.h, now.h), ..target } }
         }
         if k.at == .Some(target) { continue }
-        seat(s.id, target, k.trim, s.kind is .Fullscreen)
-        d.known.insert(s.id, Known { at: .Some(target), ..k })
+        let full = s.kind is .Fullscreen && wanted.is_some()
+        if full != k.full { win.tell_fullscreen(s.id, full) }
+        seat(s.id, target, k.trim)
+        d.known.insert(s.id, Known { at: .Some(target), full, ..k })
     }
+}
+
+/// Looks for windows that did not take the size they were asked to, and makes room for them. True when
+/// that moves anything.
+pub fn Desk.learn_sizes(mut d: Desk) -> bool needs { win.Os } {
+    let moved = false
+    for s in d.scene.seats.clone() {
+        let .Some(k) = d.known.lookup(s.id) else { continue }
+        if !(s.kind is .Tiled) || !s.shown || k.at != .Some(s.rect) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }
+        let real = to_rect(win.frame_of(s.id))
+        if real.w <= s.rect.w + 2 && real.h <= s.rect.h + 2 { continue }
+        let least = win.Point { x: if real.w > s.rect.w + 2 { real.w } else { k.least.x }, y: if real.h > s.rect.h + 2 { real.h } else { k.least.y } }
+        // It has been tried already, and it is as it is.
+        if least == k.least { continue }
+        d.known.insert(s.id, Known { least, ..k })
+        if d.world.at_least(s.id, least.x, least.y) { moved = true }
+    }
+    moved
 }
 
 fn Desk.bounds_of(d: Desk, monitor: u64) -> loom.Rect {
@@ -397,11 +423,10 @@ fn parked(r: loom.Rect, own: loom.Rect, monitors: Vec<loom.Monitor>) -> loom.Rec
 }
 
 /// Asks a window to take a place. It answers in its own time.
-fn seat(id: u64, r: loom.Rect, t: win.Trim, full: bool) needs { win.User } {
+fn seat(id: u64, r: loom.Rect, b: win.Trim) needs { win.User } {
     // A maximised window ignores its size until it is a normal one again.
     if win.User.is_zoomed(id) != 0 { let _ = win.User.show_window_async(id, 4) }
     let flags = win.SWP_NOACTIVATE | win.SWP_NOZORDER | win.SWP_NOOWNERZORDER | win.SWP_ASYNCWINDOWPOS
-    let b = if full { win.Trim { ..t } } else { t }
     let _ = win.User.set_window_pos(id, 0, r.x - b.left, r.y - b.top, r.w + b.left + b.right, r.h + b.top + b.bottom, flags)
 }
 
@@ -411,7 +436,7 @@ fn Desk.let_go(mut d: Desk, id: u64) needs { win.Os } {
     if seat_in(d.scene, id) is .Some(s) {
         let m = d.bounds_of(s.monitor)
         let at = if s.shown && s.rect.touches(m) { s.rect.kept_in(m) } else { k.before.kept_in(m) }
-        seat(id, at, k.trim, false)
+        seat(id, at, k.trim)
     }
     let _ = d.left(id)
 }
@@ -427,8 +452,9 @@ pub fn Desk.judge_again(mut d: Desk) needs { win.Os } {
         if verdict.ignore {
             d.let_go(s.id)
         } else if floats != (s.kind is .Floating) && !(s.kind is .Fullscreen) {
+            let least = if d.known.lookup(s.id) is .Some(k) { k.least } else { win.Point {} }
             let _ = d.world.close(s.id)
-            let _ = d.world.open(loom.Opening { id: s.id, rect: s.rect, floating: floats, space: .Some(s.space), focus: false })
+            let _ = d.world.open(loom.Opening { id: s.id, rect: s.rect, floating: floats, space: .Some(s.space), focus: false, least_w: least.x, least_h: least.y })
         }
     }
     for id in win.top_windows() { let _ = d.appeared(id) }
@@ -467,11 +493,30 @@ pub fn Desk.faces(d: Desk) -> Vec<(u64, u32)> {
     out
 }
 
+/// A minimised window goes back to where it was when it is opened again; if that is where we had put
+/// it away, it would open out of sight.
+fn bring_near(screens: Vec<loom.Monitor>) needs { win.Os } {
+    for id in win.top_windows() {
+        if win.User.is_iconic(id) == 0 || win.class_of(id) == win.CLASS_NAME { continue }
+        let p = win.Placement {}
+        if win.User.placement(id, mut p) == 0 { continue }
+        let r = to_rect(p.normal)
+        let seen = false
+        for m in screens { if m.bounds.touches(r) { seen = true } }
+        if seen || screens.is_empty() || r.w <= 0 { continue }
+        let at = r.kept_in(screens[0].work)
+        p.normal = win.RectL { left: at.x, top: at.y, right: at.right(), bottom: at.bottom() }
+        let _ = win.User.set_placement(id, p)
+    }
+}
+
 /// Gives every window back to where it was, or at least to where it can be seen.
-pub fn Desk.give_back(mut d: Desk) needs { win.Os } {
+pub fn Desk.give_back(mut d: Desk) needs { win.Os, std.Unsafe } {
+    bring_near(d.world.monitors)
     for s in d.scene.seats {
         let .Some(k) = d.known.lookup(s.id) else { continue }
-        seat(s.id, d.home_of(s, k), k.trim, false)
+        if k.full { win.tell_fullscreen(s.id, false) }
+        seat(s.id, d.home_of(s, k), k.trim)
     }
 }
 
@@ -493,10 +538,17 @@ pub fn Desk.places(d: Desk) -> Vec<Place> {
 
 // ---------------------------------------------------------------- focus
 
-/// Gives the keyboard to the window the model says, or to the desktop when there is none.
-pub fn Desk.focus_real(d: Desk) needs { win.Os } {
+/// Gives the keyboard to the window the model says, or to the desktop when there is none. Somebody
+/// else's window (a launcher, a dialog, the Start menu) only gives way when the user has asked for
+/// something: `insist`.
+pub fn Desk.focus_real(d: Desk, insist: bool) needs { win.Os } {
     let goal = d.scene.focus ?? win.User.find_window(win.wide("Progman"), 0)
-    if goal == 0 || win.User.foreground() == goal { return }
+    let front = win.User.foreground()
+    if goal == 0 || front == goal { return }
+    if !insist && front != 0 && !d.manages(front) {
+        let class = win.class_of(front)
+        if class != win.CLASS_NAME && class != "Progman" && class != "WorkerW" { return }
+    }
     // Windows only lets the program that got the last input change the focus.
     let _ = win.User.send_input(1, [win.Input { kind: 0 }], 40)
     let _ = win.User.set_foreground(goal)

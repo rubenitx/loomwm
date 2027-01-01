@@ -29,6 +29,9 @@ pub struct Strand {
     priv lower_at: u64 = 0
     /// The slider being dragged.
     priv sliding: u64 = 0
+    /// Somebody else's program has the whole monitor, as the shell tells it.
+    pub covered: bool = false
+    priv away: bool = false
 }
 
 const CANVAS_H: f32 = 84.0
@@ -102,7 +105,9 @@ pub fn Strand.raise(s: Strand) needs { win.Os } {
 }
 
 /// Takes everything off the screen, for a program in full screen, or puts it back.
-pub fn Strand.hide(s: Strand, away: bool) needs { win.Os } {
+pub fn Strand.step_aside(mut s: Strand, away: bool) needs { win.Os } {
+    if away == s.away { return }
+    s.away = away
     if away { win.hide(s.picture) } else { win.show(s.picture) }
     for t in s.touch { if away || !t.shown { win.hide(t.hwnd) } else { win.show(t.hwnd) } }
 }
@@ -127,6 +132,12 @@ pub fn Strand.point(s: Strand, m: win.Msg) -> Option<(i32, i32)> {
         if t.hwnd == m.hwnd { return .Some((t.at.x + x, t.at.y + y)) }
     }
     .None
+}
+
+/// Whether a message is the shell saying that a program has taken this whole monitor, or left it.
+pub fn Strand.fullscreen_news(s: Strand, m: win.Msg) -> Option<bool> {
+    // 2: ABN_FULLSCREENAPP.
+    if m.hwnd == s.anchor && m.message == win.WM_RELAY && m.wparam == 2 { .Some(m.lparam != 0) } else { .None }
 }
 
 pub fn Strand.owns(s: Strand, hwnd: u64) -> bool {

@@ -150,6 +150,8 @@ pub enum Role {
     Touch
     /// A panel you type in: it takes the keyboard while it is open.
     Panel
+    /// Light under somebody else's window: like a picture, but not above everything.
+    Glow
 }
 
 /// A window of ours with no frame and no redirection bitmap: the compositor is all it shows.
@@ -159,6 +161,7 @@ pub fn create(role: Role, title: str, x: i32, y: i32, w: i32, h: i32) -> u64 nee
         .Picture => base | EX_NOACTIVATE | EX_LAYERED | EX_TRANSPARENT
         .Touch => base | EX_NOACTIVATE
         .Panel => base
+        .Glow => EX_NOREDIRECTIONBITMAP | EX_TOOLWINDOW | EX_NOACTIVATE | EX_LAYERED | EX_TRANSPARENT
     }
     User.create_window(ex, wide(CLASS_NAME), wide(title), WS_POPUP, x, y, w, h, 0, 0, Kernel.module_handle(0), 0)
 }

@@ -297,6 +297,11 @@ fn Running.follow(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.R
 
 fn Running.settle(mut r: Running, insist: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.regroup = 0
+    // Paused, windows are where their user wants them; only what we show changes.
+    if r.paused {
+        r.draw_islands(now)
+        return
+    }
     r.desk.arrange(mut r.kit, now)
     r.hands.watch(r.desk.scene)
     r.cover_strands()
@@ -730,11 +735,20 @@ fn Running.through_lens(mut r: Running, m: win.Msg, now: u64) needs { Outside, s
 
 fn Running.tapped(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     match t {
-        .Window(id) => {
+        .Window(id) => if r.paused {
+            r.fold(now)
+            let _ = win.User.set_foreground(id)
+        } else {
             let _ = r.desk.world.focused_by_os(id)
+            // The overview or whatever else is open gets out of the way of the window asked for.
+            r.fold(now)
             r.follow(now)
         }
-        .Space(n) => r.obey(.Space(n), now)
+        .Space(n) => {
+            // The overview goes to workspaces; an open island is left behind.
+            if r.is_open() { r.fold(now) }
+            r.obey(.Space(n), now)
+        }
         .Shut(id) => { let _ = win.User.post_message(id, win.WM_CLOSE, 0, 0) }
         .Peek(id) => if id != r.peek {
             r.peek = id
@@ -898,7 +912,7 @@ fn Running.choose(mut r: Running, i: u64, now: u64) needs { Outside, std.Unsafe,
 }
 
 fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
-    if r.paused && c != .Pause && c != .Quit { return }
+    if r.paused && !runs_paused(c) { return }
     if r.practise(c, now) { return }
     match r.desk.world.run(c) {
         .None => {}
@@ -929,6 +943,14 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
             _ => {}
         }
     }
+}
+
+/// Paused, what is only ours still opens and answers; what moves windows waits.
+fn runs_paused(c: loom.Command) -> bool { c is .Pause | .Quit | .Settings | .Welcome | .Clock | .Reload }
+
+test "paused, every button of ours still answers and no window moves" {
+    for c in [loom.Command.Pause, .Quit, .Settings, .Welcome, .Clock, .Reload] { assert runs_paused(c) }
+    for c in [loom.Command.Focus(.Left), .Space(2), .Carry(.Right), .Close, .Wide] { assert !runs_paused(c) }
 }
 
 /// Windows that come and go, as the taskbar hears about them.
@@ -1094,6 +1116,7 @@ fn Running.resume(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.R
     r.carried = 0
     r.hint.close(r.kit)
     r.desk.catch_up()
+    r.desk.judge_again()
     r.refresh(now)
 }
 

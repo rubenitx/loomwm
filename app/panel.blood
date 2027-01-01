@@ -83,7 +83,7 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
             .Unveil => r.unveil(now)
             .LookOver => {
                 if r.desk.stop_watching(now) is .Some(until) { r.soon(until, .LookOver) }
-                if !r.dragging && !r.desk.far && r.desk.look_over(now) { r.refresh(now) }
+                if !r.paused && !r.dragging && !r.desk.far && r.desk.look_over(now) { r.refresh(now) }
                 // Seen from afar nothing is put away until the camera is back.
                 if r.desk.painted_by() is .Some(by) { r.soon(if by > now { by } else { now + SECOND }, .LookOver) }
             }
@@ -151,7 +151,8 @@ fn Running.adopt(mut r: Running, move s: loom.Settings, now: u64) needs { Outsid
     r.kit.pace = s.look.motion.to_f32()
     r.desk.settings = move s
     if keys { r.bind_keys() }
-    if rules { r.desk.judge_again() }
+    // Paused, the rules wait for the way back.
+    if rules && !r.paused { r.desk.judge_again() }
     if input { r.listen_input() }
     r.dress_taskbar(r.desk.settings.taskbar)
     r.refresh(now)

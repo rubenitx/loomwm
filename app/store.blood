@@ -10,6 +10,8 @@ pub struct Store {
     pub watch: u64 = 0
     /// There was no file: it is the first time.
     pub fresh: bool = false
+    /// There is one that cannot be read: somebody has it open, or it is not UTF-8.
+    pub shut: bool = false
 }
 
 pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs, win.Kernel } {
@@ -19,21 +21,31 @@ pub fn Store.open() -> Store needs { std.sys.Env, std.sys.Fs, win.Kernel } {
     // 1: names, 16: writes. All ones: it failed.
     let watch = win.Kernel.watch_folder(win.wide(folder), 0, 1 | 16)
     if watch != std.u64.MAX { s.watch = watch }
-    s.fresh = !s.read()
+    let _ = s.read()
     s
 }
 
 /// Reads it again. True when it says something new.
 pub fn Store.read(mut s: Store) -> bool needs { std.sys.Fs } {
     let found: Option<str> = try std.sys.Fs.read_text(s.path)
-    let .Some(text) = move found else { return false }
+    let there = found.is_some() || (std.sys.Fs.exists(s.path) ?? true)
+    s.fresh = !there
+    s.shut = there && found.is_none()
+    let .Some(read) = move found else { return false }
+    // Some editors sign what they write in UTF-8 with an invisible character at the start.
+    let text: str = if read.starts_with("\u{FEFF}") { read[3..].clone() } else { move read }
     if text == s.text { return false }
-    s.text = text
+    s.text = move text
     true
 }
 
-/// Writes it whole or not at all: first beside it, then in its place.
-pub fn Store.write(s: Store) -> bool needs { std.sys.Fs } {
+/// Writes it whole or not at all: first beside it, then in its place. One that could not be read is
+/// not lost: it stays there too, with another name.
+pub fn Store.write(mut s: Store) -> bool needs { std.sys.Fs } {
+    if s.shut {
+        if (try std.sys.Fs.rename(s.path, "${s.path}.old")) is .Err(_) { return false }
+        s.shut = false
+    }
     let fresh = "${s.path}.new"
     let bytes: [u8] = s.text
     if (try std.sys.Fs.write(fresh, bytes.to_vec())) is .Err(_) { return false }
@@ -191,5 +203,32 @@ test "the explained file changes nothing, and what it explains is what happens a
         assert shown.input.natural_scroll == plain.input.natural_scroll && shown.input.remap.is_empty()
         // The two examples of tables are read as such.
         assert shown.layout.pins.len() == 1 && shown.rules.len() == 1
+    }
+}
+
+test "a file that cannot be read is neither the first time nor lost" {
+    provide { std.sys.MemFs } {
+        let s = Store { path: "settings.toml" }
+        // UTF-16, as some editors and the old PowerShell write it.
+        let theirs: Vec<u8> = [0xFF, 0xFE, '[', 0, 'l', 0, 'o', 0, 'o', 0, 'k', 0, ']', 0]
+        assert (try std.sys.Fs.write("settings.toml", theirs.clone())) is .Ok(_)
+        assert !s.read() && !s.fresh && s.shut
+        s.text = "[look]\n"
+        assert s.write() && !s.shut
+        assert (std.sys.Fs.read("settings.toml.old") ?? []) == theirs
+        assert (std.sys.Fs.read_text("settings.toml") ?? "") == "[look]\n"
+    }
+}
+
+test "only a file that is not there is the first time" {
+    provide { std.sys.MemFs } {
+        let s = Store { path: "settings.toml" }
+        assert !s.read() && s.fresh && !s.shut
+        assert (try std.sys.Fs.write("settings.toml", [])) is .Ok(_)
+        assert !s.read() && !s.fresh && !s.shut
+        assert (try std.sys.Fs.write("settings.toml", b"[look]\n".to_vec())) is .Ok(_)
+        assert s.read() && !s.fresh && s.text == "[look]\n" && !s.read()
+        assert (try std.sys.Fs.write("settings.toml", std.bytes.of_str("\u{FEFF}[look]\n"))) is .Ok(_)
+        assert !s.read() && !s.shut && s.text == "[look]\n"
     }
 }

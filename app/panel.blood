@@ -107,7 +107,10 @@ fn Running.tell(mut r: Running, text: str, now: u64) needs { Outside, std.Unsafe
 
 /// Reads the file again and says what is wrong with it, if anything is.
 fn Running.read_settings(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
-    if !r.store.read() { return }
+    if !r.store.read() {
+        if r.store.shut { r.tell_shut(now) }
+        return
+    }
     let (s, problems) = loom.Settings.load(r.store.text)
     if !problems.is_empty() {
         let p = problems[0]
@@ -118,6 +121,11 @@ fn Running.read_settings(mut r: Running, now: u64) needs { Outside, std.Unsafe, 
     }
     r.adopt(move s, now)
     r.renew_panel(now)
+}
+
+/// The file is there and cannot be read: what we have goes on.
+fn Running.tell_shut(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.tell(r.lang.say("settings.toml no se puede leer: guárdalo como UTF-8", "settings.toml cannot be read: save it as UTF-8"), now)
 }
 
 /// Lives by new settings, wherever they came from.
@@ -264,7 +272,7 @@ fn Running.act(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe, gl
             r.draw_islands(now)
         }
         .OpenFile => {
-            let _ = r.store.write()
+            if !r.store.shut { let _ = r.store.write() }
             r.end_panel(false, now)
             if !win.open_target(r.store.path) { let _ = win.open_with("notepad.exe", r.store.path) }
         }

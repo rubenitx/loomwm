@@ -119,6 +119,8 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     r.refresh(win.now_ns())
     if r.store.fresh {
         r.soon(win.now_ns() + SECOND * 8 / 10, .Greet)
+    } else if r.store.shut {
+        r.tell_shut(win.now_ns())
     } else if !problems.is_empty() {
         r.tell("settings.toml · ${problems[0].path} ${problems[0].message}", win.now_ns())
     }

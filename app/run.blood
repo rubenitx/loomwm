@@ -67,6 +67,9 @@ struct Running {
     hint: Hint = Hint {}
     /// Until when we say who has the keyboard: the window you were in has just gone.
     hold: u64 = 0
+    /// When to arrange what windows that have left leave behind, and no later than when.
+    regroup: u64 = 0
+    regroup_by: u64 = 0
     /// Windows whose program is asking for you.
     calls: Vec<u64> = []
     /// The window whose icon the pointer is over.
@@ -147,6 +150,7 @@ fn Running.rest(mut r: Running) needs { win.Os, std.Unsafe } {
     for (due, _) in r.later { next = std.num.min(next, due) }
     if r.hands.due() is .Some(due) { next = std.num.min(next, due) }
     if r.carried != 0 { next = std.num.min(next, r.next_look) }
+    if r.regroup != 0 { next = std.num.min(next, r.regroup) }
     if r.hint.tick(mut r.kit, now) is .Some(due) { next = std.num.min(next, due) }
     for s in mut r.strands { if s.tick(mut r.kit, now) is .Some(due) { next = std.num.min(next, due) } }
     if !r.desk.unread.is_empty() || !r.wanted.is_empty() || r.stale_haze || r.stale_menu { next = now }
@@ -176,6 +180,7 @@ fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Rul
     }
     if down { r.mark_focus() }
     if !r.later.is_empty() { r.do_later(now) }
+    if r.regroup != 0 && now >= r.regroup { r.refresh(now) }
     let waiting = std.mem.replace(mut r.newcomers, [])
     let changed = false
     for (due, id, tries) in waiting {
@@ -215,6 +220,7 @@ fn Running.refresh(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.
 fn Running.follow(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } { r.settle(true, now) }
 
 fn Running.settle(mut r: Running, insist: bool, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.regroup = 0
     r.desk.arrange(mut r.kit, now)
     r.hands.watch(r.desk.scene)
     r.cover_strands()
@@ -478,9 +484,14 @@ fn Running.hear(mut r: Running, m: win.Msg) needs { Outside, std.Unsafe, glass.R
                 r.draw_islands(now)
             }
             if r.screens_changed() { r.refresh(now) }
+            // Windows takes a moment to have done with them: parked ones may have come back on screen.
+            if !r.paused { r.soon(now + SECOND, .LookOver) }
         }
         if m.message == win.WM_RELAY + win.WM_ENDSESSION && m.wparam != 0 { r.leaving = true }
-        if m.message == win.WM_RELAY + win.WM_POWERBROADCAST { r.draw_islands(now) }
+        if m.message == win.WM_RELAY + win.WM_POWERBROADCAST {
+            r.draw_islands(now)
+            if !r.paused { r.soon(now + SECOND, .LookOver) }
+        }
         return
     }
     if m.hwnd == r.typing && r.typed(m, now) { return }
@@ -581,7 +592,8 @@ fn Running.tapped(mut r: Running, t: Tap, now: u64) needs { Outside, std.Unsafe,
             r.peek = id
             r.draw_islands(now)
         }
-        .Menu => r.obey(.Settings, now)
+        // Paused, the island shows the sign of it, and clicking that sign is the way back.
+        .Menu => r.obey(if r.paused { .Pause } else { .Settings }, now)
         .Found(i) => r.choose(i, now)
         _ => r.act(t, now)
     }
@@ -745,7 +757,15 @@ fn Running.obey(mut r: Running, c: loom.Command, now: u64) needs { Outside, std.
                 r.paused = !r.paused
                 r.listen_input()
                 r.hush_windows(!r.paused)
-                r.draw_islands(now)
+                r.bind_keys()
+                if r.paused {
+                    r.newcomers.clear()
+                    r.regroup = 0
+                    r.forget(.LookOver)
+                    r.draw_islands(now)
+                } else {
+                    r.resume(now)
+                }
             }
             .Settings => if r.panel.is_some() && r.tour().is_none() { r.end_panel(true, now) } else { r.start_panel(.Strip, .None, now) }
             .Welcome => r.start_panel(.General, .Some(Tour {}), now)
@@ -786,13 +806,21 @@ fn Running.came(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, 
     if r.desk.appeared(id) { r.refresh(now) } else if !r.desk.manages(id) { r.newcomers.push((now + 40_000_000, id, 0)) }
 }
 
-/// A window has gone, or is out of sight for a while. The one beside it gets the keyboard.
+/// A window has gone, or is out of sight for a while. The one beside it gets the keyboard at once. The
+/// rest is arranged once for all that leave together: after "show desktop" nothing of ours must show up
+/// half way, which would end it for Windows.
 fn Running.gone(mut r: Running, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     let mine = r.desk.scene.focus == .Some(id)
     if !r.desk.left(id) { return }
     r.calls.retain { x => x != id }
-    if mine { r.hold = now + SECOND / 4 }
-    r.refresh(now)
+    r.desk.scene.focus = r.desk.world.scene().focus
+    if mine {
+        r.hold = now + SECOND / 4
+        r.aura.dim()
+        if r.desk.scene.focus.is_some() && !r.desk.far && !r.is_open() { r.desk.focus_real(false) }
+    }
+    if r.regroup == 0 { r.regroup_by = now + SECOND / 5 }
+    r.regroup = std.num.min(now + SECOND / 20, r.regroup_by)
 }
 
 /// The title of the window in hand is another one. Some programs write there many times a second what
@@ -892,6 +920,15 @@ fn Running.screens_changed(mut r: Running) -> bool needs { win.Os, std.Unsafe } 
     true
 }
 
+/// Looks at what happened while we were not looking.
+fn Running.resume(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.dragging = false
+    r.carried = 0
+    r.hint.close(r.kit)
+    r.desk.catch_up()
+    r.refresh(now)
+}
+
 /// Lets go of every shortcut.
 fn Running.free_keys(mut r: Running) needs { win.Os } {
     for i in 0..r.hotkeys.len() { let _ = win.User.unregister_hotkey(r.control, i.to_i32()) }
@@ -902,8 +939,9 @@ fn Running.bind_keys(mut r: Running) needs { win.Os } {
     r.free_keys()
     r.taken.clear()
     for s in r.desk.settings.shortcuts {
-        // Win32 numbers them alt 1, ctrl 2, shift 4, win 8, like ours; 0x4000: once per press.
-        if win.User.register_hotkey(r.control, r.hotkeys.len().to_i32(), s.chord.mods.to_u32() | 0x4000, s.chord.vk().to_u32()) == 0 { r.taken.push(s.command) }
+        // Paused, only the way back is ours; the others are for whoever wants them. Win32 numbers them
+        // alt 1, ctrl 2, shift 4, win 8, like ours; 0x4000: once per press.
+        if (!r.paused || s.command == .Pause) && win.User.register_hotkey(r.control, r.hotkeys.len().to_i32(), s.chord.mods.to_u32() | 0x4000, s.chord.vk().to_u32()) == 0 { r.taken.push(s.command) }
         r.hotkeys.push(s.command)
     }
 }

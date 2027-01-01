@@ -238,6 +238,23 @@ pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os } {
     d.world.shelve(id)
 }
 
+/// Takes the desk as it is after a while of not looking: nothing is held any more, what has gone or
+/// is out of sight leaves, what is new or back comes in, and every window is to be placed again.
+pub fn Desk.catch_up(mut d: Desk) needs { win.Os } {
+    d.held = .None
+    for s in d.scene.seats.clone() {
+        if !win.is_there(s.id) {
+            let _ = d.left(s.id)
+        } else if d.known.lookup(s.id) is .Some(k) {
+            // A floating window is wherever it has been taken; the others go back to their place.
+            if s.kind is .Floating && s.shown { let _ = d.world.resized(s.id, to_rect(win.frame_of(s.id))) }
+            d.known.insert(s.id, Known { at: .None, ..k })
+        }
+    }
+    for id in win.top_windows() { let _ = d.appeared(id) }
+    let _ = d.world.focused_by_os(win.User.foreground())
+}
+
 /// A window put aside has died.
 fn Desk.forget_aside(mut d: Desk, id: u64) {
     d.world.forget_shelved(id)
@@ -752,8 +769,21 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
     d.rescue()
     for s in d.scene.seats.clone() {
         let .Some(k) = d.known.lookup(s.id) else { continue }
-        if now < k.calm_at || !s.shown || d.held == .Some(s.id) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }
+        if now < k.calm_at || d.held == .Some(s.id) || win.User.is_hung(s.id) != 0 || win.User.is_iconic(s.id) != 0 { continue }
         let real = to_rect(win.frame_of(s.id))
+        if k.at is .Some(put) {
+            if !in_sight(d.world.monitors, put) {
+                // Parked, and somebody has brought it back on screen: a monitor off and on, its program.
+                if !in_sight(d.world.monitors, real) {
+                    if k.strays != 0 { d.known.insert(s.id, Known { strays: 0, ..k }) }
+                } else if !k.alone && k.strays < 3 {
+                    d.known.insert(s.id, Known { at: .None, strays: k.strays + 1, ..k })
+                    changed = true
+                }
+                continue
+            }
+        }
+        if !s.shown { continue }
         let whole = win.User.is_zoomed(s.id) == 0 && covers(real, d.bounds_of(s.monitor))
         if k.alone != whole && (k.alone || !(s.kind is .Fullscreen)) {
             d.known.insert(s.id, Known { alone: whole, at: if whole { .Some(real) } else { .None }, calm_at: now + SECOND / 4, ..k })
@@ -1000,7 +1030,8 @@ pub fn Desk.focus_real(d: Desk, insist: bool) needs { win.Os } {
     let seat = d.scene.focus ?? win.User.find_window(win.wide("Progman"), 0)
     let front = win.User.foreground()
     // A dialog of the window speaks for it.
-    if seat == 0 || front == seat || win.root_owner(front) == seat { return }
+    // One being minimised along with the rest is not handed the keyboard.
+    if seat == 0 || front == seat || win.root_owner(front) == seat || win.User.is_iconic(seat) != 0 { return }
     let popup = win.User.last_popup(seat)
     let goal = if popup != 0 && win.is_there(popup) { popup } else { seat }
     if !insist && win.is_there(front) && !d.manages(win.root_owner(front)) {

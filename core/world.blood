@@ -1,0 +1,548 @@
+/// The model: monitors, the workspaces on them, every managed window and where each one goes.
+/// Every public change ends settled, so [[World.scene]] only reads.
+namespace loom
+
+@derive(Eq, Show)
+pub struct Monitor {
+    pub id: u64
+    pub name: str
+    pub bounds: Rect
+    /// `bounds` without the taskbar and the islands.
+    pub work: Rect
+    pub scale: f64 = 1.0
+    pub primary: bool = false
+}
+
+/// A workspace with a name or a home monitor of its own; it survives being empty.
+@derive(Eq, Show)
+pub struct Pin {
+    pub number: u32
+    pub name: Option<str> = .None
+    pub monitor: Option<str> = .None
+}
+
+pub struct Layout {
+    /// Pixels at 100 % scale.
+    pub gap: i32 = 12
+    pub centering: Centering = .Never
+    pub solo_fills: bool = true
+    /// Ascending shares that the width commands step through.
+    pub widths: Vec<f64> = [0.3333, 0.5, 0.6667, 1.0]
+    pub default_share: f64 = 0.5
+    pub pins: Vec<Pin> = []
+}
+
+/// A window off the strip, or the last place it floated.
+@derive(Copy, Eq, Show)
+pub struct Float {
+    pub id: u64
+    pub rect: Rect
+}
+
+pub struct Space {
+    /// 1..9; higher only when there are more monitors than free numbers.
+    pub number: u32
+    pub name: Option<str> = .None
+    /// Id of the monitor it is on.
+    pub host: u64
+    /// Name of the monitor it returns to when that one is plugged again.
+    pub home: str
+    pub strip: Strip
+    pub mosaic: bool = false
+    /// Back to front.
+    pub floats: Vec<Float> = []
+    pub full: Option<u64> = .None
+    pub floating_focus: bool = false
+    /// Column kept in the middle by `Center` while it has the focus.
+    pub centred: Option<u64> = .None
+}
+
+/// The one window put away; `out` while it floats on a workspace.
+@derive(Copy)
+pub struct Pocket {
+    pub id: u64
+    pub out: bool
+}
+
+@derive(Eq, Show)
+pub struct Remembered {
+    pub monitor: str
+    pub number: u32
+}
+
+pub struct World {
+    pub layout: Layout
+    /// Primary first, then left to right, top to bottom.
+    pub monitors: Vec<Monitor> = []
+    /// Ordered by number.
+    pub spaces: Vec<Space> = []
+    /// Number shown by each monitor, in the order of `monitors`.
+    pub shown: Vec<u32> = []
+    /// Index of the focused monitor.
+    pub active: u64 = 0
+    pub previous: Option<u32> = .None
+    pub pocket: Option<Pocket> = .None
+    pub memory: Vec<Float> = []
+    /// What each monitor name showed last, for when it is plugged again.
+    pub remembered: Vec<Remembered> = []
+}
+
+/// A window to start managing.
+pub struct Opening {
+    pub id: u64
+    pub rect: Rect = Rect {}
+    pub floating: bool = false
+    pub space: Option<u32> = .None
+    pub monitor: Option<u64> = .None
+    pub share: Option<f64> = .None
+    pub focus: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Tiled
+    Floating
+    Fullscreen
+}
+
+/// Where one window belongs. `rect` may lie outside the monitor; a hidden window keeps the rect it
+/// would have if shown.
+@derive(Copy, Eq, Show)
+pub struct Seat {
+    pub id: u64
+    pub rect: Rect
+    pub monitor: u64
+    pub space: u32
+    pub kind: Kind
+    pub shown: bool
+}
+
+/// Every managed window once, and the one with the focus.
+@derive(Eq, Show)
+pub struct Scene {
+    pub seats: Vec<Seat>
+    pub focus: Option<u64>
+}
+
+pub fn World.new(move layout: Layout) -> World { World { layout } }
+
+pub fn World.focused_monitor(w: World) -> Option<u64> {
+    if w.monitors.is_empty() { return .None }
+    .Some(w.monitors[w.active].id)
+}
+
+/// The number of the space a monitor shows.
+pub fn World.shown_on(w: World, monitor: u64) -> Option<u32> {
+    let .Some(m) = monitor_index(w, monitor) else { return .None }
+    .Some(w.shown[m])
+}
+
+/// The window with the focus in this space.
+pub fn Space.focused(s: Space) -> Option<u64> {
+    if !s.floats.is_empty() && (s.floating_focus || s.strip.is_empty()) {
+        return .Some(s.floats[s.floats.len() - 1].id)
+    }
+    s.strip.focused()
+}
+
+pub fn Space.is_empty(s: Space) -> bool { s.strip.is_empty() && s.floats.is_empty() }
+
+pub fn Space.holds(s: Space, id: u64) -> bool { s.strip.contains(id) || float_index(s, id).is_some() }
+
+// ---------------------------------------------------------------- lookups
+
+fn float_index(s: Space, id: u64) -> Option<u64> {
+    for i in 0..s.floats.len() {
+        if s.floats[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn monitor_index(w: World, id: u64) -> Option<u64> {
+    for i in 0..w.monitors.len() {
+        if w.monitors[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn monitor_named(w: World, name: str) -> Option<u64> {
+    for i in 0..w.monitors.len() {
+        if w.monitors[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+fn monitor_at(w: World, x: i32, y: i32) -> Option<u64> {
+    for i in 0..w.monitors.len() {
+        if w.monitors[i].bounds.contains(x, y) { return .Some(i) }
+    }
+    .None
+}
+
+fn space_index(w: World, number: u32) -> Option<u64> {
+    for i in 0..w.spaces.len() {
+        if w.spaces[i].number == number { return .Some(i) }
+    }
+    .None
+}
+
+fn locate(w: World, id: u64) -> Option<u64> {
+    for i in 0..w.spaces.len() {
+        if w.spaces[i].holds(id) { return .Some(i) }
+    }
+    .None
+}
+
+fn current_number(w: World) -> Option<u32> {
+    if w.monitors.is_empty() { return .None }
+    .Some(w.shown[w.active])
+}
+
+fn focused_window(w: World) -> Option<u64> {
+    let .Some(n) = current_number(w) else { return .None }
+    let .Some(s) = space_index(w, n) else { return .None }
+    w.spaces[s].focused()
+}
+
+fn pin_of(w: World, number: u32) -> Option<u64> {
+    for i in 0..w.layout.pins.len() {
+        if w.layout.pins[i].number == number { return .Some(i) }
+    }
+    .None
+}
+
+/// The connected monitor a number is pinned to.
+fn pinned_monitor(w: World, number: u32) -> Option<u64> {
+    let .Some(p) = pin_of(w, number) else { return .None }
+    let .Some(name) = w.layout.pins[p].monitor else { return .None }
+    monitor_named(w, name)
+}
+
+/// Whether a number is pinned to a monitor, connected or not.
+fn has_home(w: World, number: u32) -> bool {
+    let .Some(p) = pin_of(w, number) else { return false }
+    w.layout.pins[p].monitor.is_some()
+}
+
+// ---------------------------------------------------------------- spaces
+
+/// The index of space `number`, created on its pinned monitor, else on monitor `fallback`.
+fn ensure_space(mut w: World, number: u32, fallback: u64) -> u64 {
+    if space_index(w, number) is .Some(s) { return s }
+    let m = pinned_monitor(w, number) ?? fallback
+    let home = w.monitors[m].name.clone()
+    let name: Option<str> = .None
+    if pin_of(w, number) is .Some(p) {
+        name = w.layout.pins[p].name.clone()
+        if w.layout.pins[p].monitor is .Some(pinned) { home = pinned.clone() }
+    }
+    let at: u64 = 0
+    while at < w.spaces.len() && w.spaces[at].number < number { at += 1 }
+    place(mut w.spaces, at, Space { number, name, host: w.monitors[m].id, home, strip: Strip.new() })
+    at
+}
+
+/// Shows space `number` where it lives and focuses that monitor.
+fn show_space(mut w: World, number: u32) {
+    if w.monitors.is_empty() { return }
+    let s = ensure_space(mut w, number, w.active)
+    let m = monitor_index(w, w.spaces[s].host) ?? 0
+    w.shown[m] = number
+    w.active = m
+}
+
+/// A number with no space, for a monitor that needs one.
+fn free_number(w: World, m: u64) -> Option<u32> {
+    for n in 1..=LAST_SPACE {
+        if space_index(w, n).is_none() && pinned_monitor(w, n) == .Some(m) { return .Some(n) }
+    }
+    for n in 1..=LAST_SPACE {
+        if space_index(w, n).is_none() && !has_home(w, n) { return .Some(n) }
+    }
+    for n in 1..=LAST_SPACE {
+        if space_index(w, n).is_none() { return .Some(n) }
+    }
+    .None
+}
+
+/// The number monitor `m` should show: what it showed, else one it hosts, else a new one.
+fn pick_shown(mut w: World, m: u64, taken: Vec<u32>) -> u32 {
+    let id = w.monitors[m].id
+    for r in w.remembered {
+        if r.monitor != w.monitors[m].name || taken.contains(r.number) { continue }
+        if space_index(w, r.number) is .Some(s) {
+            if w.spaces[s].host == id { return r.number }
+        } else {
+            let n = r.number
+            let _ = ensure_space(mut w, n, m)
+            if w.spaces[space_index(w, n) ?? 0].host == id { return n }
+        }
+    }
+    for full in [true, false] {
+        for s in w.spaces {
+            if s.host == id && !taken.contains(s.number) && s.is_empty() != full { return s.number }
+        }
+    }
+    let n: u32 = 0
+    if free_number(w, m) is .Some(free) {
+        n = free
+    } else {
+        // Every number is in use: borrow a hidden space, and past that go beyond 9.
+        for s in 0..w.spaces.len() {
+            let number = w.spaces[s].number
+            if !taken.contains(number) && !w.shown.contains(number) {
+                rehome(mut w, s, m)
+                return number
+            }
+        }
+        n = w.spaces[w.spaces.len() - 1].number + 1
+    }
+    let s = ensure_space(mut w, n, m)
+    w.spaces[s].host = id
+    n
+}
+
+fn rehome(mut w: World, s: u64, m: u64) {
+    let from: Rect = if monitor_index(w, w.spaces[s].host) is .Some(old) { w.monitors[old].work } else { w.monitors[m].work }
+    move_floats(mut w.spaces[s], from, w.monitors[m].work)
+    w.spaces[s].host = w.monitors[m].id
+    w.spaces[s].home = w.monitors[m].name.clone()
+}
+
+/// Keeps floating windows where they were relative to the work area, and inside it.
+fn move_floats(mut s: Space, from: Rect, to: Rect) {
+    if from == to { return }
+    for f in mut s.floats { f.rect = moved_between(f.rect, from, to) }
+}
+
+fn moved_between(r: Rect, from: Rect, to: Rect) -> Rect {
+    Rect { x: r.x - from.x + to.x, y: r.y - from.y + to.y, ..r }.kept_in(to)
+}
+
+// ---------------------------------------------------------------- settling
+
+fn stage_of(w: World, s: u64) -> Stage {
+    let m = monitor_index(w, w.spaces[s].host) ?? 0
+    Stage {
+        area: w.monitors[m].work
+        gap: (w.layout.gap.to_f64() * w.monitors[m].scale).round().to_i32()
+        centering: w.layout.centering
+        solo_fills: w.layout.solo_fills
+    }
+}
+
+/// The tiled windows of a space, as a strip or a mosaic.
+fn tiled_slots(w: World, s: u64) -> Vec<Slot> {
+    let stage = stage_of(w, s)
+    let slots = w.spaces[s].strip.slots(stage)
+    if !w.spaces[s].mosaic || slots.is_empty() { return slots }
+    let rects = mosaic(stage.area, stage.gap, w.spaces[s].strip.columns[0].share, slots.len())
+    for i in 0..slots.len() { slots[i].rect = rects[i] }
+    slots
+}
+
+fn settle(mut w: World) {
+    let i: u64 = 0
+    while i < w.spaces.len() {
+        let pinned = pin_of(w, w.spaces[i].number).is_some()
+        if w.spaces[i].is_empty() && !pinned && !w.shown.contains(w.spaces[i].number) {
+            let _ = w.spaces.try_remove(i)
+        } else {
+            i += 1
+        }
+    }
+    for s in 0..w.spaces.len() {
+        let focused = w.spaces[s].focused()
+        if w.spaces[s].full.is_some() && w.spaces[s].full != focused { w.spaces[s].full = .None }
+        if w.spaces[s].floats.is_empty() { w.spaces[s].floating_focus = false }
+        let stage = stage_of(w, s)
+        w.spaces[s].strip.reveal(stage)
+        if w.spaces[s].centred.is_none() { continue }
+        if w.spaces[s].centred != focused || w.spaces[s].mosaic || w.spaces[s].strip.is_empty() {
+            w.spaces[s].centred = .None
+        } else {
+            let at = w.spaces[s].strip.reaches(stage)[w.spaces[s].strip.focus]
+            w.spaces[s].strip.view = at.x - (stage.inner_w() - at.w) / 2
+        }
+    }
+}
+
+/// Settles after a change and notes where the user came from.
+fn finish(mut w: World, from: Option<u32>) {
+    settle(mut w)
+    if from.is_some() && current_number(w) != from { w.previous = from }
+}
+
+// ---------------------------------------------------------------- opening, closing, focus
+
+/// Focuses a window of space `s`; a floating one comes to the front.
+fn focus_in(mut w: World, s: u64, id: u64) {
+    if w.spaces[s].strip.focus_on(id) {
+        w.spaces[s].floating_focus = false
+        return
+    }
+    let .Some(i) = float_index(w.spaces[s], id) else { return }
+    let .Some(f) = w.spaces[s].floats.try_remove(i) else { return }
+    w.spaces[s].floats.push(f)
+    w.spaces[s].floating_focus = true
+}
+
+/// Shows the space of a window and focuses it.
+fn reveal_window(mut w: World, id: u64) {
+    let .Some(s) = locate(w, id) else { return }
+    let number = w.spaces[s].number
+    show_space(mut w, number)
+    focus_in(mut w, space_index(w, number) ?? 0, id)
+}
+
+/// The space an opening goes to: the rule's, else the one shown where the window is.
+fn target_space(mut w: World, o: Opening) -> u64 {
+    let m = w.active
+    if monitor_at(w, o.rect.center_x(), o.rect.center_y()) is .Some(at) { m = at }
+    if o.monitor is .Some(id) { m = monitor_index(w, id) ?? m }
+    let number = w.shown[m]
+    if o.space is .Some(n) {
+        if n >= 1 && n <= LAST_SPACE { number = n }
+    }
+    ensure_space(mut w, number, w.active)
+}
+
+fn is_managed(w: World, id: u64) -> bool {
+    locate(w, id).is_some() || (w.pocket is .Some(p) && p.id == id)
+}
+
+fn add_float(mut w: World, s: u64, id: u64, rect: Rect, focus: bool) {
+    let area = stage_of(w, s).area
+    let f = Float { id, rect: rect.kept_in(area) }
+    if !focus && w.spaces[s].floating_focus && !w.spaces[s].floats.is_empty() {
+        let under = w.spaces[s].floats.len() - 1
+        place(mut w.spaces[s].floats, under, f)
+    } else {
+        w.spaces[s].floats.push(f)
+    }
+    if focus { w.spaces[s].floating_focus = true }
+}
+
+/// Before tiled windows join a space that only has floating ones, keeps the focus on the float.
+fn hold_float_focus(mut w: World, s: u64) {
+    if w.spaces[s].strip.is_empty() && !w.spaces[s].floats.is_empty() { w.spaces[s].floating_focus = true }
+}
+
+/// Starts managing a window. False when it is already managed or there is no monitor yet.
+pub fn World.open(mut w: World, o: Opening) -> bool {
+    if w.monitors.is_empty() || is_managed(w, o.id) { return false }
+    let from = current_number(w)
+    let s = target_space(mut w, o)
+    let share = o.share ?? w.layout.default_share
+    if o.floating {
+        add_float(mut w, s, o.id, o.rect, o.focus)
+    } else if o.focus {
+        w.spaces[s].strip.open(o.id, share)
+        w.spaces[s].floating_focus = false
+    } else {
+        hold_float_focus(mut w, s)
+        let at: u64 = if w.spaces[s].strip.is_empty() { 0 } else { w.spaces[s].strip.focus + 1 }
+        w.spaces[s].strip.insert_column(at, Column { tiles: [Tile { id: o.id }], share: std.num.clamp(share, MIN_SHARE, 1.0) })
+    }
+    if o.focus { reveal_window(mut w, o.id) }
+    finish(mut w, from)
+    true
+}
+
+/// Takes over the windows already there at startup, left to right, without moving the focus.
+/// Their `focus` is not read.
+pub fn World.adopt(mut w: World, move list: Vec<Opening>) {
+    if w.monitors.is_empty() { return }
+    let sorted: Vec<Opening> = []
+    for o in move list {
+        let at: u64 = 0
+        for other in sorted {
+            if other.rect.x <= o.rect.x { at += 1 }
+        }
+        place(mut sorted, at, move o)
+    }
+    for o in sorted {
+        if is_managed(w, o.id) { continue }
+        let s = target_space(mut w, o)
+        if o.floating {
+            add_float(mut w, s, o.id, o.rect, false)
+        } else {
+            w.spaces[s].strip.append(o.id, o.share ?? w.layout.default_share)
+        }
+    }
+    settle(mut w)
+}
+
+/// A window lifted out of its space, with what it needs to land in another.
+@derive(Copy)
+struct Taken {
+    id: u64
+    floating: Option<Rect>
+    share: f64 = 0.5
+    wide: bool = false
+    full: bool = false
+    area: Rect
+}
+
+fn take_window(mut w: World, id: u64) -> Option<Taken> {
+    let .Some(s) = locate(w, id) else { return .None }
+    let area = stage_of(w, s).area
+    let full = w.spaces[s].full == .Some(id)
+    if full { w.spaces[s].full = .None }
+    if w.spaces[s].strip.find(id) is .Some((c, _)) {
+        let share = w.spaces[s].strip.columns[c].share
+        let wide = w.spaces[s].strip.columns[c].wide
+        let _ = w.spaces[s].strip.close(id)
+        return .Some(Taken { id, floating: .None, share, wide, full, area })
+    }
+    let .Some(i) = float_index(w.spaces[s], id) else { return .None }
+    if i + 1 == w.spaces[s].floats.len() && !w.spaces[s].strip.is_empty() { w.spaces[s].floating_focus = false }
+    let .Some(f) = w.spaces[s].floats.try_remove(i) else { return .None }
+    .Some(Taken { id, floating: .Some(f.rect), share: w.layout.default_share, full, area })
+}
+
+fn forget(mut w: World, id: u64) {
+    for i in 0..w.memory.len() {
+        if w.memory[i].id == id {
+            let _ = w.memory.try_remove(i)
+            return
+        }
+    }
+}
+
+fn recall(w: World, id: u64) -> Option<Rect> {
+    for f in w.memory {
+        if f.id == id { return .Some(f.rect) }
+    }
+    .None
+}
+
+fn memorise(mut w: World, id: u64, rect: Rect) {
+    forget(mut w, id)
+    w.memory.push(Float { id, rect })
+}
+
+/// Stops managing a window. False when it was not managed.
+pub fn World.close(mut w: World, id: u64) -> bool {
+    if !is_managed(w, id) { return false }
+    let from = current_number(w)
+    let _ = take_window(mut w, id)
+    if w.pocket is .Some(p) {
+        if p.id == id { w.pocket = .None }
+    }
+    forget(mut w, id)
+    finish(mut w, from)
+    true
+}
+
+/// The system gave a window the focus: follow it to its space. False for unknown ids.
+pub fn World.focused_by_os(mut w: World, id: u64) -> bool {
+    if !is_managed(w, id) { return false }
+    let from = current_number(w)
+    if w.pocket is .Some(p) {
+        if p.id == id && !p.out { bring_out(mut w, id) }
+    }
+    reveal_window(mut w, id)
+    finish(mut w, from)
+    true
+}

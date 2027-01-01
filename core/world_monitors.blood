@@ -1,0 +1,80 @@
+/// Monitors coming and going, and new settings, without losing a window.
+namespace loom
+
+fn monitor_before(a: Monitor, b: Monitor) -> bool {
+    if a.primary != b.primary { return a.primary }
+    if a.bounds.x != b.bounds.x { return a.bounds.x < b.bounds.x }
+    a.bounds.y < b.bounds.y
+}
+
+fn remember(mut w: World, monitor: str, number: u32) {
+    for r in mut w.remembered {
+        if r.monitor == monitor {
+            r.number = number
+            return
+        }
+    }
+    w.remembered.push(Remembered { monitor: monitor.clone(), number })
+}
+
+/// The monitors as the system reports them now. Spaces of a missing monitor wait on the primary
+/// one and return with it. An empty list is ignored.
+pub fn World.set_monitors(mut w: World, move list: Vec<Monitor>) {
+    let sorted: Vec<Monitor> = []
+    for m in move list {
+        let at: u64 = 0
+        let known = false
+        for other in sorted {
+            if other.id == m.id { known = true }
+            if !monitor_before(m, other) { at += 1 }
+        }
+        if !known { place(mut sorted, at, move m) }
+    }
+    if sorted.is_empty() { return }
+    let from = current_number(w)
+    let active_name: str = ""
+    if !w.monitors.is_empty() { active_name = w.monitors[w.active].name.clone() }
+    for m in 0..w.monitors.len() {
+        let name = w.monitors[m].name.clone()
+        remember(mut w, name, w.shown[m])
+    }
+    let old = std.mem.replace(mut w.monitors, move sorted)
+    w.shown = []
+    w.active = monitor_named(w, active_name) ?? 0
+    for s in 0..w.spaces.len() {
+        // Home, else the monitor it is on while that one stays, else the primary.
+        let stays: Option<u64> = .None
+        let was: Rect = Rect {}
+        for o in old {
+            if o.id == w.spaces[s].host {
+                stays = monitor_named(w, o.name)
+                was = o.work
+            }
+        }
+        let m = monitor_named(w, w.spaces[s].home) ?? stays ?? 0
+        if !was.is_empty() { move_floats(mut w.spaces[s], was, w.monitors[m].work) }
+        w.spaces[s].host = w.monitors[m].id
+    }
+    for m in 0..w.monitors.len() {
+        let taken = w.shown.clone()
+        let n = pick_shown(mut w, m, taken)
+        w.shown.push(n)
+    }
+    finish(mut w, from)
+}
+
+/// New settings for what is already open.
+pub fn World.configure(mut w: World, move layout: Layout) {
+    w.layout = move layout
+    for s in 0..w.spaces.len() {
+        let name: Option<str> = .None
+        if pin_of(w, w.spaces[s].number) is .Some(p) {
+            name = w.layout.pins[p].name.clone()
+            if w.layout.pins[p].monitor is .Some(pinned) { w.spaces[s].home = pinned.clone() }
+        }
+        w.spaces[s].name = move name
+    }
+    if w.monitors.is_empty() { return }
+    let list = w.monitors.clone()
+    w.set_monitors(move list)
+}

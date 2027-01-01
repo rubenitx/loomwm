@@ -1,0 +1,429 @@
+/// Commands: arrows, workspaces, sizes, floating and the pocket.
+namespace loom
+
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    /// Nothing to do, an edge for example.
+    None
+    /// Read the scene again.
+    Changed
+    /// For the application, not the engine.
+    Ask(Command)
+}
+
+/// What tells whether a command changed anything.
+@derive(Eq)
+struct Glance {
+    scene: Scene
+    active: u64
+    shown: Vec<u32>
+    mosaic: bool
+}
+
+fn glance(w: World) -> Glance {
+    let n = current_number(w) ?? 0
+    let mosaic = false
+    if space_index(w, n) is .Some(s) { mosaic = w.spaces[s].mosaic }
+    Glance { scene: w.scene(), active: w.active, shown: w.shown.clone(), mosaic }
+}
+
+pub fn World.run(mut w: World, c: Command) -> Effect {
+    match c {
+        .Close | .Overview | .Search | .Settings | .Welcome | .Pause | .Reload | .Quit => return .Ask(c)
+        _ => {}
+    }
+    if w.monitors.is_empty() { return .None }
+    let before = glance(w)
+    let from = current_number(w)
+    act(mut w, c)
+    finish(mut w, from)
+    if glance(w) == before { .None } else { .Changed }
+}
+
+/// Index of the focused monitor's space.
+fn here(w: World) -> u64 { space_index(w, w.shown[w.active]) ?? 0 }
+
+fn act(mut w: World, c: Command) {
+    match c {
+        .Focus(way) => go(mut w, way)
+        .Carry(way) => carry_way(mut w, way)
+        .FocusFirst => focus_end(mut w, false)
+        .FocusLast => focus_end(mut w, true)
+        .Space(n) => {
+            if n >= 1 && n <= LAST_SPACE { show_space(mut w, n) }
+        }
+        .SendTo(n) => send_to(mut w, n)
+        .SpaceNext => {
+            if adjacent_space(w, true) is .Some(n) { show_space(mut w, n) }
+        }
+        .SpacePrevious => {
+            if adjacent_space(w, false) is .Some(n) { show_space(mut w, n) }
+        }
+        .SpaceBack => {
+            if w.previous is .Some(n) { show_space(mut w, n) }
+        }
+        .MonitorNext => w.active = (w.active + 1) % w.monitors.len()
+        .CarryMonitorNext => carry_to_next_monitor(mut w)
+        .Stack => stack(mut w)
+        .Unstack => unstack(mut w)
+        .WidthNext => resize_focused(mut w, .Next)
+        .WidthPrevious => resize_focused(mut w, .Previous)
+        .Wider => resize_focused(mut w, .Wider)
+        .Narrower => resize_focused(mut w, .Narrower)
+        .Taller => resize_focused(mut w, .Taller)
+        .Shorter => resize_focused(mut w, .Shorter)
+        .Wide => resize_focused(mut w, .Wide)
+        .Fullscreen => toggle_full(mut w)
+        .Center => center(mut w)
+        .EvenOut => {
+            let s = here(w)
+            w.spaces[s].strip.even_out(w.layout.default_share)
+            w.spaces[s].centred = .None
+        }
+        .Mosaic => {
+            let s = here(w)
+            w.spaces[s].mosaic = !w.spaces[s].mosaic
+        }
+        .Float => toggle_float(mut w)
+        .Pocket => use_pocket(mut w)
+        .Close | .Overview | .Search | .Settings | .Welcome | .Pause | .Reload | .Quit => {}
+    }
+}
+
+// ---------------------------------------------------------------- arrows
+
+fn step_of(way: Way) -> i32 {
+    match way {
+        .Left | .Up => -1
+        .Right | .Down => 1
+    }
+}
+
+fn is_sideways(way: Way) -> bool { way is .Left | .Right }
+
+/// The monitor on that side of the focused one.
+fn monitor_toward(w: World, way: Way) -> Option<u64> {
+    let bounds: Vec<Rect> = []
+    for m in w.monitors { bounds.push(m.bounds) }
+    neighbour(bounds, w.active, way)
+}
+
+/// The previous or next space of the focused monitor. Past the last one, the next free number,
+/// once the current one has windows.
+fn adjacent_space(w: World, forward: bool) -> Option<u32> {
+    let id = w.monitors[w.active].id
+    let now = w.shown[w.active]
+    let found: Option<u32> = .None
+    for s in w.spaces {
+        if s.host != id { continue }
+        if forward && s.number > now { return .Some(s.number) }
+        if !forward && s.number < now { found = .Some(s.number) }
+    }
+    if !forward { return found }
+    if now >= LAST_SPACE || w.spaces[here(w)].is_empty() { return .None }
+    for n in (now + 1)..=LAST_SPACE {
+        if space_index(w, n).is_some() { continue }
+        if pinned_monitor(w, n) is .Some(m) {
+            if m != w.active { continue }
+        }
+        return .Some(n)
+    }
+    .None
+}
+
+/// A window's position along the axis of `way`; floating ones sort after tiled ones at the same spot.
+@derive(Copy)
+struct Mark {
+    at: i32
+    layer: u32
+    id: u64
+}
+
+fn mark(way: Way, rect: Rect, layer: u32, id: u64) -> Mark {
+    Mark { at: if is_sideways(way) { rect.center_x() } else { rect.center_y() }, layer, id }
+}
+
+fn mark_before(a: Mark, b: Mark) -> bool {
+    if a.at != b.at { return a.at < b.at }
+    if a.layer != b.layer { return a.layer < b.layer }
+    a.id < b.id
+}
+
+/// The nearest window of space `s` that way from the focused one, looking at floating windows and,
+/// when the focus floats, at tiled ones too.
+fn beyond(w: World, s: u64, way: Way) -> Option<u64> {
+    let .Some(id) = w.spaces[s].focused() else { return .None }
+    let floating = float_index(w.spaces[s], id)
+    let marks: Vec<Mark> = []
+    for f in w.spaces[s].floats { marks.push(mark(way, f.rect, 1, f.id)) }
+    if floating.is_some() {
+        for slot in tiled_slots(w, s) { marks.push(mark(way, slot.rect, 0, slot.id)) }
+    }
+    let from = mark(way, tiled_rect(w, s, id), 0, id)
+    if floating is .Some(i) { from = mark(way, w.spaces[s].floats[i].rect, 1, id) }
+    let forward = step_of(way) > 0
+    let best: Option<Mark> = .None
+    for m in marks {
+        if m.id == id { continue }
+        let ahead = if forward { mark_before(from, m) } else { mark_before(m, from) }
+        if !ahead { continue }
+        if best is .Some(b) {
+            let nearer = if forward { mark_before(m, b) } else { mark_before(b, m) }
+            if !nearer { continue }
+        }
+        best = .Some(m)
+    }
+    let .Some(b) = best else { return .None }
+    .Some(b.id)
+}
+
+/// The window seen that way in a mosaic.
+fn mosaic_neighbour(w: World, s: u64, way: Way) -> Option<u64> {
+    let .Some(id) = w.spaces[s].strip.focused() else { return .None }
+    let slots = tiled_slots(w, s)
+    let rects: Vec<Rect> = []
+    let from: u64 = 0
+    for i in 0..slots.len() {
+        rects.push(slots[i].rect)
+        if slots[i].id == id { from = i }
+    }
+    let .Some(at) = neighbour(rects, from, way) else { return .None }
+    .Some(slots[at].id)
+}
+
+/// Whether the focus sits on a floating window of space `s`.
+fn on_float(w: World, s: u64) -> bool {
+    let .Some(id) = w.spaces[s].focused() else { return false }
+    float_index(w.spaces[s], id).is_some()
+}
+
+fn go(mut w: World, way: Way) {
+    let s = here(w)
+    if !on_float(w, s) {
+        if w.spaces[s].mosaic {
+            if mosaic_neighbour(w, s, way) is .Some(id) {
+                focus_in(mut w, s, id)
+                return
+            }
+        } else {
+            let moved = if is_sideways(way) {
+                w.spaces[s].strip.focus_step(step_of(way))
+            } else {
+                w.spaces[s].strip.focus_row(step_of(way))
+            }
+            if moved {
+                w.spaces[s].floating_focus = false
+                return
+            }
+        }
+    }
+    if beyond(w, s, way) is .Some(id) {
+        focus_in(mut w, s, id)
+        return
+    }
+    if is_sideways(way) {
+        if monitor_toward(w, way) is .Some(m) { w.active = m }
+    } else if adjacent_space(w, step_of(way) > 0) is .Some(n) {
+        show_space(mut w, n)
+    }
+}
+
+fn focus_end(mut w: World, last: bool) {
+    let s = here(w)
+    if w.spaces[s].strip.is_empty() { return }
+    let column: u64 = if last { w.spaces[s].strip.columns.len() - 1 } else { 0 }
+    let _ = w.spaces[s].strip.focus_column(column)
+    w.spaces[s].floating_focus = false
+}
+
+// ---------------------------------------------------------------- carrying
+
+/// Where a carried window enters the strip it arrives at.
+@derive(Copy)
+enum Entry {
+    Start
+    End
+    Beside
+}
+
+fn put_window(mut w: World, t: Taken, number: u32, entry: Entry) {
+    let s = ensure_space(mut w, number, w.active)
+    if t.floating is .Some(rect) {
+        let area = stage_of(w, s).area
+        add_float(mut w, s, t.id, moved_between(rect, t.area, area), true)
+    } else {
+        let count = w.spaces[s].strip.columns.len()
+        let at: u64 = match entry {
+            .Start => 0
+            .End => count
+            .Beside => if count == 0 { 0 } else { w.spaces[s].strip.focus + 1 }
+        }
+        w.spaces[s].strip.insert_column(at, Column { tiles: [Tile { id: t.id }], share: t.share, wide: t.wide })
+        w.spaces[s].strip.focus = at
+        w.spaces[s].floating_focus = false
+    }
+    if t.full { w.spaces[s].full = .Some(t.id) }
+}
+
+/// Moves a window to space `number` and goes with it.
+fn move_window(mut w: World, id: u64, number: u32, entry: Entry) {
+    let .Some(t) = take_window(mut w, id) else { return }
+    put_window(mut w, t, number, entry)
+    show_space(mut w, number)
+    focus_in(mut w, space_index(w, number) ?? 0, id)
+}
+
+fn send_to(mut w: World, number: u32) {
+    if number < 1 || number > LAST_SPACE || number == w.shown[w.active] { return }
+    let .Some(id) = focused_window(w) else { return }
+    move_window(mut w, id, number, .Beside)
+}
+
+fn carry_to_next_monitor(mut w: World) {
+    if w.monitors.len() < 2 { return }
+    let .Some(id) = focused_window(w) else { return }
+    let next = (w.active + 1) % w.monitors.len()
+    move_window(mut w, id, w.shown[next], .Beside)
+}
+
+/// Swaps the places of two tiled windows, in one space or two.
+fn swap_tiles(mut w: World, a: u64, b: u64) {
+    let .Some(sa) = locate(w, a) else { return }
+    let .Some(sb) = locate(w, b) else { return }
+    let .Some((ac, ar)) = w.spaces[sa].strip.find(a) else { return }
+    let .Some((bc, br)) = w.spaces[sb].strip.find(b) else { return }
+    w.spaces[sa].strip.columns[ac].tiles[ar].id = b
+    w.spaces[sb].strip.columns[bc].tiles[br].id = a
+}
+
+fn carry_way(mut w: World, way: Way) {
+    let s = here(w)
+    let .Some(id) = w.spaces[s].focused() else { return }
+    if !on_float(w, s) {
+        if w.spaces[s].mosaic {
+            if mosaic_neighbour(w, s, way) is .Some(other) {
+                swap_tiles(mut w, id, other)
+                focus_in(mut w, s, id)
+                w.spaces[s].full = .None
+                return
+            }
+        } else {
+            let moved = if is_sideways(way) {
+                w.spaces[s].strip.carry(step_of(way))
+            } else {
+                w.spaces[s].strip.carry_row(step_of(way))
+            }
+            if moved {
+                w.spaces[s].full = .None
+                return
+            }
+        }
+    }
+    if is_sideways(way) {
+        let .Some(m) = monitor_toward(w, way) else { return }
+        let entry: Entry = if way is .Right { .Start } else { .End }
+        move_window(mut w, id, w.shown[m], entry)
+    } else {
+        let .Some(n) = adjacent_space(w, step_of(way) > 0) else { return }
+        move_window(mut w, id, n, .Beside)
+    }
+}
+
+// ---------------------------------------------------------------- shape
+
+fn stack(mut w: World) {
+    let s = here(w)
+    if w.spaces[s].mosaic || on_float(w, s) { return }
+    if !w.spaces[s].strip.stack(-1) { let _ = w.spaces[s].strip.stack(1) }
+}
+
+fn unstack(mut w: World) {
+    let s = here(w)
+    if w.spaces[s].mosaic || on_float(w, s) { return }
+    let _ = w.spaces[s].strip.unstack(true)
+}
+
+@derive(Copy)
+enum Sizing { Next, Previous, Wider, Narrower, Taller, Shorter, Wide }
+
+const SIZE_STEP: f64 = 0.1
+
+/// Sizes the focused column; in a mosaic only the widths, which move its lead.
+fn resize_focused(mut w: World, how: Sizing) {
+    let s = here(w)
+    if on_float(w, s) || w.spaces[s].strip.is_empty() { return }
+    let mosaic = w.spaces[s].mosaic
+    if mosaic && (how is .Taller | .Shorter | .Wide) { return }
+    let focus = w.spaces[s].strip.focus
+    if mosaic { w.spaces[s].strip.focus = 0 }
+    match how {
+        .Next => w.spaces[s].strip.cycle_width(w.layout.widths, true)
+        .Previous => w.spaces[s].strip.cycle_width(w.layout.widths, false)
+        .Wider => w.spaces[s].strip.nudge_width(SIZE_STEP)
+        .Narrower => w.spaces[s].strip.nudge_width(-SIZE_STEP)
+        .Taller => { let _ = w.spaces[s].strip.nudge_height(SIZE_STEP) }
+        .Shorter => { let _ = w.spaces[s].strip.nudge_height(-SIZE_STEP) }
+        .Wide => w.spaces[s].strip.toggle_wide()
+    }
+    w.spaces[s].strip.focus = focus
+}
+
+fn toggle_full(mut w: World) {
+    let s = here(w)
+    let .Some(id) = w.spaces[s].focused() else { return }
+    let full: Option<u64> = if w.spaces[s].full == .Some(id) { .None } else { .Some(id) }
+    w.spaces[s].full = full
+}
+
+fn center(mut w: World) {
+    let s = here(w)
+    let .Some(id) = w.spaces[s].focused() else { return }
+    if float_index(w.spaces[s], id) is .Some(i) {
+        let area = stage_of(w, s).area
+        w.spaces[s].floats[i].rect = w.spaces[s].floats[i].rect.centered_in(area)
+    } else if !w.spaces[s].mosaic {
+        w.spaces[s].centred = .Some(id)
+    }
+}
+
+fn toggle_float(mut w: World) {
+    let s = here(w)
+    let .Some(id) = w.spaces[s].focused() else { return }
+    if float_index(w.spaces[s], id) is .Some(i) {
+        memorise(mut w, id, w.spaces[s].floats[i].rect)
+        let _ = take_window(mut w, id)
+        w.spaces[s].strip.open(id, w.layout.default_share)
+        w.spaces[s].floating_focus = false
+        // Tiling the pocketed window empties the pocket.
+        if w.pocket is .Some(p) {
+            if p.id == id { w.pocket = .None }
+        }
+    } else {
+        let rect = floating_place(w, s, id)
+        let _ = take_window(mut w, id)
+        add_float(mut w, s, id, rect, true)
+    }
+}
+
+fn put_away(mut w: World, id: u64) {
+    let .Some(s) = locate(w, id) else { return }
+    let rect = if float_index(w.spaces[s], id) is .Some(i) { w.spaces[s].floats[i].rect } else { floating_place(w, s, id) }
+    memorise(mut w, id, rect)
+    let _ = take_window(mut w, id)
+    w.pocket = .Some(Pocket { id, out: false })
+}
+
+fn use_pocket(mut w: World) {
+    let focused = focused_window(w)
+    if w.pocket is .Some(p) {
+        if p.out && focused == .Some(p.id) {
+            put_away(mut w, p.id)
+        } else {
+            // Out but without the focus: it comes to this workspace.
+            let _ = take_window(mut w, p.id)
+            bring_out(mut w, p.id)
+        }
+    } else if focused is .Some(id) {
+        put_away(mut w, id)
+    }
+}

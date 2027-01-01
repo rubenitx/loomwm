@@ -1,0 +1,87 @@
+/// Random use of the world, checked after every step.
+namespace loom.world_tests
+
+// ---------------------------------------------------------------- property
+
+fn check_world(w: loom.World, live: Vec<u64>) {
+    let scene = w.scene()
+    assert scene.seats.len() == live.len()
+    for id in live { assert count(w, id) == 1 }
+    for m in w.monitors {
+        let n = w.shown_on(m.id) ?? 0
+        let showing: u64 = 0
+        for s in w.spaces {
+            if s.number == n && s.host == m.id { showing += 1 }
+        }
+        assert showing == 1
+    }
+    for i in 0..w.monitors.len() {
+        for j in 0..i { assert w.shown_on(w.monitors[i].id) != w.shown_on(w.monitors[j].id) }
+    }
+    for s in w.spaces {
+        let alive = false
+        for m in w.monitors {
+            if m.id == s.host { alive = true }
+        }
+        assert alive
+    }
+    if scene.focus is .Some(id) {
+        let s = seat(w, id)
+        assert s.shown && w.focused_monitor() == .Some(s.monitor) && w.shown_on(s.monitor) == .Some(s.space)
+    }
+}
+
+test "property: random use never loses a window or a monitor's space" (seed: u64, mut t: std.Tape) {
+    let w = one()
+    let live: Vec<u64> = []
+    let next: u64 = 1
+    let commands = loom.Command.every()
+    for _ in 0..80 {
+        match t.pick(9) {
+            0 => {
+                let opening = loom.Opening {
+                    id: next
+                    rect: loom.Rect.of(t.pick(5000).to_i64().to_i32() - 2500, 100, 500, 400)
+                    floating: t.bool()
+                    space: if t.bool() { .Some(t.pick(9).to_u32() + 1) } else { .None }
+                    focus: t.bool()
+                }
+                assert w.open(opening)
+                live.push(next)
+                next += 1
+            }
+            1 => {
+                if !live.is_empty() {
+                    let at = t.pick(live.len())
+                    assert w.close(live[at])
+                    let _ = live.try_remove(at)
+                }
+            }
+            2 => {
+                let some: Vec<loom.Monitor> = [a()]
+                if t.bool() { some.push(b()) }
+                if t.bool() { some.push(c()) }
+                w.set_monitors(if t.pick(5) == 0 { [b()] } else { some })
+            }
+            3 => {
+                if !live.is_empty() { let _ = w.focused_by_os(live[t.pick(live.len())]) }
+            }
+            4 => {
+                if !live.is_empty() {
+                    let id = live[t.pick(live.len())]
+                    let x = t.pick(6000).to_i64().to_i32() - 2500
+                    let y = t.pick(1100).to_i64().to_i32()
+                    let _ = w.land(id, w.drop_at(id, x, y))
+                }
+            }
+            5 => {
+                if !live.is_empty() {
+                    let x = t.pick(6000).to_i64().to_i32() - 2500
+                    let _ = w.resized(live[t.pick(live.len())], loom.Rect.of(x, 60, 100 + t.pick(2000).to_i64().to_i32(), 500))
+                }
+            }
+            _ => { let _ = w.run(commands[t.pick(commands.len())]) }
+        }
+        check_world(w, live)
+    }
+}

@@ -184,6 +184,10 @@ pub fn Holder.due(mut h: Holder, want: u8, held: u8, button: bool) -> bool {
     h.stage == HOLD_SHOWN
 }
 
+/// Something else has come to the front, where your key may be let go without us hearing it. A hold that is
+/// spent stays so: Alt Tab brings something to the front too, and Alt is still down.
+pub fn Holder.front_changed(mut h: Holder) { if h.stage != HOLD_SPENT { h.stage = 0 } }
+
 // ---------------------------------------------------------------- Windows
 
 @derive(Copy)
@@ -451,6 +455,13 @@ fn drop_hold() needs { User, std.Unsafe } {
     follow_hold(b, was)
 }
 
+fn front_changed() needs { User, std.Unsafe } {
+    let b = block()
+    let was = b.hold.stage
+    b.hold.front_changed()
+    follow_hold(b, was)
+}
+
 fn follow_hold(move b: Block, was: u8) needs { User, std.Unsafe } {
     let now = b.hold.stage
     if now != was {
@@ -607,11 +618,14 @@ fn serve() needs { User, Kernel, Hook, HookEntry, Entry, std.Unsafe } {
     keep(b)
     // EVENT_SYSTEM_DESKTOPSWITCH: on the lock screen we never hear a held key come up.
     let desktops = listen(0x0020, 0x0020, 0)
+    let fronts = listen(EVENT_FOREGROUND, EVENT_FOREGROUND, 0)
     sync()
     while User.get_message(mut m, 0, 0, 0) > 0 {
         if m.message == 0x00FF {
             raw_input(m.lparam.to_u64(), m.time)
             let _ = User.dispatch_message(m)
+        } else if m.message == WM_EVENT && m.hwnd == 0 && m.lparam == EVENT_FOREGROUND.to_i64() {
+            front_changed()
         } else if m.message == WM_EVENT && m.hwnd == 0 {
             release_keys()
             end_drag()
@@ -632,6 +646,7 @@ fn serve() needs { User, Kernel, Hook, HookEntry, Entry, std.Unsafe } {
         }
     }
     let _ = User.unhook_events(desktops)
+    let _ = User.unhook_events(fronts)
     let end = block()
     if end.key_hook != 0 { let _ = Hook.unhook(end.key_hook) }
     if end.mouse_hook != 0 { let _ = Hook.unhook(end.mouse_hook) }
@@ -809,6 +824,17 @@ test "a modifier tapped twice fires once, within the times" {
     assert taps(mut win.Tapper {}, [(2, true, 1000), (2, false, 1100), (2, true, 1200), (2, false, 1450)]) == 0
 }
 
+test "C10 something else coming to the front ends the hold, and the next one counts" {
+    for stage in [win.HOLD_TIMED, win.HOLD_SHOWN] {
+        // Let go in front of a program run as administrator, which nobody tells us of.
+        let h = win.Holder { stage }
+        h.front_changed()
+        assert h.stage == 0
+        h.key(1, 1, 1, true, false)
+        assert h.stage == win.HOLD_TIMED
+    }
+}
+
 /// What a holder of `want` says after these keys, each with the modifiers down once it has happened.
 fn holding(want: u8, events: [(u8, u8, bool)]) -> u8 {
     let h = win.Holder {}
@@ -846,6 +872,9 @@ test "C10 anything else spends the hold until your key is let go and held again"
     // Shown, and then something is pressed.
     let h = win.Holder { stage: win.HOLD_SHOWN }
     h.key(1, 1, 0, true, false)
+    assert h.stage == win.HOLD_SPENT
+    // Alt Tab brings a window to the front with Alt still held.
+    h.front_changed()
     assert h.stage == win.HOLD_SPENT
     // Typing without your key, Shift among it, and AltGr, which is not Alt.
     assert holding(1, [(0, 0, true), (0, 0, false), (4, 4, true), (4, 0, true), (0, 4, false)]) == 0

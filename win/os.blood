@@ -1,0 +1,215 @@
+/// The Win32 functions loomwm uses, as one service per area.
+namespace win
+
+@target(os: "windows")
+pub shareable extern service User {
+    fn register_class(wc: WndClassEx) -> u16 = "RegisterClassExW"
+    fn create_window(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, inst: u64, param: u64) -> u64 = "CreateWindowExW"
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
+    fn def_window_proc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 = "DefWindowProcW"
+    fn show_window(hwnd: u64, cmd: i32) -> i32 = "ShowWindow"
+    fn show_window_async(hwnd: u64, cmd: i32) -> i32 = "ShowWindowAsync"
+    fn set_window_pos(hwnd: u64, after: i64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn get_window_rect(hwnd: u64, mut r: RectL) -> i32 = "GetWindowRect"
+    fn is_window(hwnd: u64) -> i32 = "IsWindow"
+    fn is_window_visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic"
+    fn is_zoomed(hwnd: u64) -> i32 = "IsZoomed"
+    fn is_hung(hwnd: u64) -> i32 = "IsHungAppWindow"
+    fn get_window(hwnd: u64, rel: u32) -> u64 = "GetWindow"
+    fn get_ancestor(hwnd: u64, flags: u32) -> u64 = "GetAncestor"
+    fn get_window_long(hwnd: u64, index: i32) -> i64 = "GetWindowLongPtrW"
+    fn set_window_long(hwnd: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
+    fn get_class_name(hwnd: u64, @ptr mut buf: [u16], cap: i32) -> i32 = "GetClassNameW"
+    fn get_window_text(hwnd: u64, @ptr mut buf: [u16], cap: i32) -> i32 = "GetWindowTextW"
+    fn get_window_thread_process(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
+    fn foreground() -> u64 = "GetForegroundWindow"
+    fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn bring_to_top(hwnd: u64) -> i32 = "BringWindowToTop"
+    fn window_from_point(at: u64) -> u64 = "WindowFromPoint"
+    fn cursor_pos(mut p: Point) -> i32 = "GetCursorPos"
+    fn load_cursor(inst: u64, id: u64) -> u64 = "LoadCursorW"
+    fn set_cursor(cursor: u64) -> u64 = "SetCursor"
+    fn get_message(mut m: Msg, hwnd: u64, lo: u32, hi: u32) -> i32 = "GetMessageW"
+    fn peek_message(mut m: Msg, hwnd: u64, lo: u32, hi: u32, remove: u32) -> i32 = "PeekMessageW"
+    fn translate_message(m: Msg) -> i32 = "TranslateMessage"
+    fn dispatch_message(m: Msg) -> i64 = "DispatchMessageW"
+    fn post_message(hwnd: u64, msg: u32, w: u64, l: i64) -> i32 = "PostMessageW"
+    fn post_thread_message(tid: u32, msg: u32, w: u64, l: i64) -> i32 = "PostThreadMessageW"
+    fn post_quit(code: i32) = "PostQuitMessage"
+    fn wait_for_input(count: u32, @ptr handles: [u64], ms: u32, mask: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx"
+    fn set_timer(hwnd: u64, id: u64, ms: u32, proc: u64) -> u64 = "SetTimer"
+    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer"
+    fn system_metric(i: i32) -> i32 = "GetSystemMetrics"
+    fn dpi_for_window(hwnd: u64) -> u32 = "GetDpiForWindow"
+    fn set_capture(hwnd: u64) -> u64 = "SetCapture"
+    fn release_capture() -> i32 = "ReleaseCapture"
+    fn track_mouse_leave(mut t: TrackMouse) -> i32 = "TrackMouseEvent"
+    fn top_window(parent: u64) -> u64 = "GetTopWindow"
+    fn find_window(@ptr class: [u16], title: u64) -> u64 = "FindWindowW"
+    fn find_child(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW"
+    fn register_message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW"
+    fn register_shell_hook(hwnd: u64) -> i32 = "RegisterShellHookWindow"
+    fn deregister_shell_hook(hwnd: u64) -> i32 = "DeregisterShellHookWindow"
+    fn hook_events(lo: u32, hi: u32, module: u64, proc: u64, pid: u32, tid: u32, flags: u32) -> u64 = "SetWinEventHook"
+    fn unhook_events(hook: u64) -> i32 = "UnhookWinEvent"
+    fn register_hotkey(hwnd: u64, id: i32, mods: u32, key: u32) -> i32 = "RegisterHotKey"
+    fn unregister_hotkey(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    fn enum_display(device: u64, i: u32, mut out: DisplayDevice, flags: u32) -> i32 = "EnumDisplayDevicesW"
+    fn display_mode(@ptr device: [u16], mode: u32, mut out: DisplayMode) -> i32 = "EnumDisplaySettingsW"
+    fn monitor_from_point(at: u64, flags: u32) -> u64 = "MonitorFromPoint"
+    fn monitor_from_window(hwnd: u64, flags: u32) -> u64 = "MonitorFromWindow"
+    fn monitor_info(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoW"
+    fn send_input(n: u32, @ptr inputs: [Input], size: i32) -> u32 = "SendInput"
+    fn key_state(vk: i32) -> i16 = "GetAsyncKeyState"
+    fn allow_foreground(pid: u32) -> i32 = "AllowSetForegroundWindow"
+}
+
+/// `DISPLAY_DEVICEW`; the names are UTF-16 text inside the struct.
+@derive(Copy)
+@repr(C)
+pub struct DisplayDevice {
+    pub size: u32 = 840
+    pub name: [u16; 32] = [0; 32]
+    pub label: [u16; 128] = [0; 128]
+    pub state: u32 = 0
+    pub id: [u16; 128] = [0; 128]
+    pub key: [u16; 128] = [0; 128]
+}
+
+/// `DEVMODEW`, of which we only read the position, the size and the rate.
+@derive(Copy)
+@repr(C)
+pub struct DisplayMode {
+    pub device: [u16; 32] = [0; 32]
+    pub spec: u16 = 0
+    pub driver: u16 = 0
+    pub size: u16 = 220
+    pub extra: u16 = 0
+    pub fields: u32 = 0
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub turn: u32 = 0
+    pub fixed: u32 = 0
+    pub other: [u16; 5] = [0; 5]
+    pub form: [u16; 32] = [0; 32]
+    pub log_pixels: u16 = 0
+    pub bits: u32 = 0
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub flags: u32 = 0
+    pub rate: u32 = 0
+    pub rest: [u32; 8] = [0; 8]
+}
+
+@derive(Copy)
+@repr(C)
+pub struct MonitorInfo {
+    pub size: u32 = 104
+    pub bounds: RectL = RectL {}
+    pub work: RectL = RectL {}
+    /// 1: the primary monitor.
+    pub flags: u32 = 0
+    pub device: [u16; 32] = [0; 32]
+}
+
+/// `INPUT` for a key (`kind` 1).
+@derive(Copy)
+@repr(C)
+pub struct Input {
+    pub kind: u32 = 1
+    pub pad: u32 = 0
+    pub vk: u16 = 0
+    pub scan: u16 = 0
+    pub flags: u32 = 0
+    pub time: u32 = 0
+    pub pad2: u32 = 0
+    pub extra: u64 = 0
+    pub rest: u64 = 0
+}
+
+@derive(Copy)
+@repr(C)
+pub struct TrackMouse {
+    pub size: u32 = 24
+    /// `TME_LEAVE`
+    pub flags: u32 = 2
+    pub hwnd: u64 = 0
+    pub hover_ms: u32 = 0
+}
+
+@target(os: "windows")
+pub shareable extern service Kernel {
+    fn tick_ns(mut t: u64) -> i32 = "QueryPerformanceCounter"
+    fn tick_rate(mut t: u64) -> i32 = "QueryPerformanceFrequency"
+    fn module_handle(name: u64) -> u64 = "GetModuleHandleW"
+    fn current_thread() -> u32 = "GetCurrentThreadId"
+    fn local_alloc(flags: u32, bytes: u64) -> u64 = "LocalAlloc"
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn process_path(process: u64, flags: u32, @ptr mut path: [u16], mut len: u32) -> i32 = "QueryFullProcessImageNameW"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn current_process_id() -> u32 = "GetCurrentProcessId"
+}
+
+@target(os: "windows")
+pub shareable extern service Rt {
+    fn initialize(kind: u32) -> i32 = "RoInitialize"
+    fn create_string(@ptr src: [u16], len: u32, mut out: u64) -> i32 = "WindowsCreateString"
+    fn activate(class: u64, mut out: u64) -> i32 = "RoActivateInstance"
+    fn factory(class: u64, iid: Guid, mut out: u64) -> i32 = "RoGetActivationFactory"
+    fn dispatcher_queue(o: DispatcherQueueOptions, mut out: u64) -> i32 = "CreateDispatcherQueueController"
+}
+
+@target(os: "windows")
+pub shareable extern service Draw {
+    fn d3d11_device(adapter: u64, kind: u32, software: u64, flags: u32, levels: u64, n: u32, sdk: u32, mut dev: u64, level: u64, context: u64) -> i32 = "D3D11CreateDevice"
+    fn d2d_factory(kind: u32, iid: Guid, options: u64, mut out: u64) -> i32 = "D2D1CreateFactory"
+    fn dwrite_factory(kind: u32, iid: Guid, mut out: u64) -> i32 = "DWriteCreateFactory"
+    fn stage_device(rendering: u64, iid: Guid, mut out: u64) -> i32 = "DCompositionCreateDevice3"
+}
+
+/// A 32-bit value passed by address.
+@derive(Copy)
+@repr(C)
+pub struct Word { pub value: u32 }
+
+@target(os: "windows")
+pub shareable extern service Dwm {
+    fn set_attribute(hwnd: u64, attr: u32, value: Word, size: u32) -> i32 = "DwmSetWindowAttribute"
+    fn flush() -> i32 = "DwmFlush"
+    fn get_rect(hwnd: u64, attr: u32, mut value: RectL, size: u32) -> i32 = "DwmGetWindowAttribute"
+    fn register_thumbnail(to: u64, from: u64, mut id: u64) -> i32 = "DwmRegisterThumbnail"
+    fn unregister_thumbnail(id: u64) -> i32 = "DwmUnregisterThumbnail"
+    fn update_thumbnail(id: u64, p: ThumbnailProps) -> i32 = "DwmUpdateThumbnailProperties"
+    fn thumbnail_size(id: u64, mut size: Point) -> i32 = "DwmQueryThumbnailSourceSize"
+}
+
+/// Everything above, for one `provide` at the top of the program.
+pub layer Os = { User, Kernel, Rt, Draw, Dwm, Com, Entry, Dyn, Shell, Gdi, Scale, Version, System, Launch }
+
+/// UTF-16 with its terminator, as the `W` functions read it.
+pub fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+/// A handle to text the Windows Runtime keeps. We make one per name and hold it for good.
+pub fn hstring(s: str) -> u64 needs { Rt } {
+    let w = wide(s)
+    let out: u64 = 0
+    let _ = Rt.create_string(w, (w.len() - 1).to_u32(), mut out)
+    out
+}
+
+/// Nanoseconds on the clock the display uses.
+pub fn now_ns() -> u64 needs { Kernel } {
+    let t: u64 = 0
+    let rate: u64 = 1
+    let _ = Kernel.tick_ns(mut t)
+    let _ = Kernel.tick_rate(mut rate)
+    (t / rate) * 1_000_000_000 + (t % rate) * 1_000_000_000 / rate
+}
+
+/// Functions Windows exports without a name or only in some versions.
+@target(os: "windows")
+pub shareable extern service Dyn {
+    fn load(@ptr name: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn find(module: u64, ordinal: u64) -> u64 = "GetProcAddress"
+}

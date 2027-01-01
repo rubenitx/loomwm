@@ -1,0 +1,189 @@
+/// The C structs that cross into Windows.
+namespace win
+
+@derive(Copy, Eq, Show, Default)
+@repr(C)
+pub struct RectL {
+    pub left: i32 = 0
+    pub top: i32 = 0
+    pub right: i32 = 0
+    pub bottom: i32 = 0
+}
+
+@derive(Copy, Eq, Show, Default)
+@repr(C)
+pub struct Point {
+    pub x: i32 = 0
+    pub y: i32 = 0
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Guid {
+    pub a: u32
+    pub b: u16
+    pub c: u16
+    pub d0: u8
+    pub d1: u8
+    pub d2: u8
+    pub d3: u8
+    pub d4: u8
+    pub d5: u8
+    pub d6: u8
+    pub d7: u8
+}
+
+/// A `Guid` from the two words `win.abi` stores.
+pub fn guid(id: (u64, u64)) -> Guid {
+    let (hi, lo) = id
+    Guid {
+        a: (hi >> 32).to_u32(), b: (hi >> 16).to_u16(), c: hi.to_u16()
+        d0: (lo >> 56).to_u8(), d1: (lo >> 48).to_u8(), d2: (lo >> 40).to_u8(), d3: (lo >> 32).to_u8()
+        d4: (lo >> 24).to_u8(), d5: (lo >> 16).to_u8(), d6: (lo >> 8).to_u8(), d7: lo.to_u8()
+    }
+}
+
+@derive(Copy)
+@repr(C)
+pub struct WndClassEx {
+    pub size: u32 = 80
+    pub style: u32 = 0
+    pub wndproc: u64 = 0
+    pub cls_extra: i32 = 0
+    pub wnd_extra: i32 = 0
+    pub instance: u64 = 0
+    pub icon: u64 = 0
+    pub cursor: u64 = 0
+    pub background: u64 = 0
+    pub menu_name: u64 = 0
+    pub class_name: u64 = 0
+    pub icon_small: u64 = 0
+}
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Msg {
+    pub hwnd: u64 = 0
+    pub message: u32 = 0
+    pub wparam: u64 = 0
+    pub lparam: i64 = 0
+    pub time: u32 = 0
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub pad: u32 = 0
+}
+
+@derive(Copy)
+@repr(C)
+pub struct DispatcherQueueOptions {
+    pub size: u32 = 12
+    /// 2: the calling thread.
+    pub thread: u32 = 2
+    pub apartment: u32 = 0
+}
+
+// ---------------------------------------------------------------- numbers for the compositor
+
+@derive(Copy, Eq, Show)
+@repr(C)
+pub struct Vec3 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+}
+
+/// Two floats in the one register the Windows x64 ABI passes them in.
+@inline
+pub fn vec2(x: f32, y: f32) -> u64 { x.to_bits().to_u64() | (y.to_bits().to_u64() << 32) }
+
+/// `0xAARRGGBB` as the byte order of `Windows.UI.Color` (A, R, G, B).
+@inline
+pub fn color_abi(argb: u32) -> u32 { argb.swap_bytes() }
+
+// ---------------------------------------------------------------- Direct2D
+
+@derive(Copy)
+@repr(C)
+pub struct ColorF {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+pub fn ColorF.of(argb: u32) -> ColorF {
+    ColorF {
+        r: ((argb >> 16) & 255).to_f32() / 255.0
+        g: ((argb >> 8) & 255).to_f32() / 255.0
+        b: (argb & 255).to_f32() / 255.0
+        a: (argb >> 24).to_f32() / 255.0
+    }
+}
+
+@derive(Copy)
+@repr(C)
+pub struct RectF {
+    pub left: f32
+    pub top: f32
+    pub right: f32
+    pub bottom: f32
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Matrix3x2 {
+    pub m11: f32 = 1.0
+    pub m12: f32 = 0.0
+    pub m21: f32 = 0.0
+    pub m22: f32 = 1.0
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+}
+
+/// `D2D1_BITMAP_PROPERTIES1` for premultiplied BGRA.
+@derive(Copy)
+@repr(C)
+pub struct BitmapProps {
+    /// `DXGI_FORMAT_B8G8R8A8_UNORM`
+    pub format: u32 = 87
+    /// Premultiplied.
+    pub alpha: u32 = 1
+    pub dpi_x: f32 = 96.0
+    pub dpi_y: f32 = 96.0
+    pub options: u32 = 0
+    pub color_context: u64 = 0
+}
+
+@derive(Copy, Default)
+@repr(C)
+pub struct TextMetrics {
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub width: f32 = 0.0
+    pub width_trailing: f32 = 0.0
+    pub height: f32 = 0.0
+    pub layout_width: f32 = 0.0
+    pub layout_height: f32 = 0.0
+    pub max_bidi: u32 = 0
+    pub lines: u32 = 0
+}
+
+/// `DWM_THUMBNAIL_PROPERTIES`, which Windows packs to one byte: its two `BOOL`s sit unaligned
+/// after the opacity, so they are spelled out byte by byte.
+@derive(Copy)
+@repr(C)
+pub struct ThumbnailProps {
+    /// 1 destination, 2 source, 4 opacity, 8 visible, 16 client area only.
+    pub flags: u32
+    pub to: RectL = RectL {}
+    pub from: RectL = RectL {}
+    pub opacity: u8 = 255
+    pub visible: u8 = 1
+    pub visible1: u8 = 0
+    pub visible2: u8 = 0
+    pub visible3: u8 = 0
+    pub client: u8 = 0
+    pub client1: u8 = 0
+    pub client2: u8 = 0
+    pub client3: u8 = 0
+}

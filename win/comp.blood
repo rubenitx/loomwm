@@ -1,0 +1,344 @@
+/// The system compositor. What we build here lives in the desktop window manager's process: once a
+/// move is started it runs there at the monitor's own rate, and ours can go back to sleep.
+namespace win
+
+/// The thread's compositor with what every layer needs from it.
+pub struct Compositor {
+    pub raw: u64
+    priv c2: u64
+    priv c3: u64
+    priv c4: u64
+    priv c7: u64
+    priv interop: u64
+    priv desktop: u64
+    /// Turns our pixels into compositor surfaces (`win/paint.blood` sets it).
+    pub graphics: u64 = 0
+    pub names: Names
+}
+
+/// Animatable properties, by the names the compositor knows them.
+@derive(Copy)
+pub struct Names {
+    pub offset: u64
+    pub size: u64
+    pub opacity: u64
+    pub scale: u64
+    pub color: u64
+    pub left: u64
+    pub top: u64
+    pub right: u64
+    pub bottom: u64
+    pub angle: u64
+    priv inset_left: u64
+    priv inset_top: u64
+    priv inset_right: u64
+    priv inset_bottom: u64
+}
+
+/// How much a stretchable drawing scales its corners, one name per side.
+pub fn Names.inset_scales(n: Names) -> [u64; 4] { [n.inset_left, n.inset_top, n.inset_right, n.inset_bottom] }
+
+/// One layer on screen: the same object through the interfaces we use it by.
+@derive(Copy)
+pub struct Layer {
+    pub sprite: u64 = 0
+    pub visual: u64 = 0
+    pub object: u64 = 0
+    pub kids: u64 = 0
+}
+
+/// Starts the compositor on this thread. `None` before Windows 10 1809 or without a desktop.
+pub fn Compositor.open() -> Option<Compositor> needs { Rt, Com, std.Unsafe } {
+    let _ = Rt.initialize(0)
+    let queue: u64 = 0
+    if Rt.dispatcher_queue(DispatcherQueueOptions {}, mut queue) < 0 { return .None }
+    let any: u64 = 0
+    if Rt.activate(hstring("Windows.UI.Composition.Compositor"), mut any) < 0 { return .None }
+    Compositor.adopt(any)
+}
+
+/// Takes over a compositor object through the interfaces we use; its own reference is released.
+pub fn Compositor.adopt(any: u64) -> Option<Compositor> needs { Rt, Com, std.Unsafe } {
+    let c = Compositor {
+        raw: query(any, abi.COMPOSITOR)
+        c2: query(any, abi.COMPOSITOR2)
+        c3: query(any, abi.COMPOSITOR3)
+        c4: query(any, abi.COMPOSITOR4)
+        c7: query(any, abi.COMPOSITOR7)
+        interop: query(any, abi.COMPOSITOR_INTEROP)
+        desktop: query(any, abi.COMPOSITOR_DESKTOP_INTEROP)
+        names: Names {
+            offset: hstring("Offset"), size: hstring("Size"), opacity: hstring("Opacity"), scale: hstring("Scale")
+            color: hstring("Color"), left: hstring("Left"), top: hstring("Top"), right: hstring("Right")
+            bottom: hstring("Bottom"), angle: hstring("RotationAngleInDegrees")
+            inset_left: hstring("LeftInsetScale"), inset_top: hstring("TopInsetScale")
+            inset_right: hstring("RightInsetScale"), inset_bottom: hstring("BottomInsetScale")
+        }
+    }
+    release(any)
+    if c.raw == 0 || c.desktop == 0 || c.interop == 0 { return .None }
+    .Some(move c)
+}
+
+/// Shows `root` in `hwnd`. Returns the target that keeps it there; releasing it empties the window.
+pub fn Compositor.attach(c: Compositor, hwnd: u64, root: Layer) -> u64 needs { Com, std.Unsafe } {
+    let target: u64 = 0
+    if Com.pi_out(slot(c.desktop, abi.COMPOSITOR_DESKTOP_INTEROP_CREATE_DESKTOP_WINDOW_TARGET), c.desktop, hwnd, 1, mut target) < 0 { return 0 }
+    let t = query(target, abi.COMPOSITION_TARGET)
+    let _ = set(t, abi.COMPOSITION_TARGET_PUT_ROOT, root.visual)
+    release(target)
+    t
+}
+
+pub fn Compositor.graphics_for(c: Compositor, device: u64) -> u64 needs { Com, std.Unsafe } {
+    make_with(c.interop, abi.COMPOSITOR_INTEROP_CREATE_GRAPHICS_DEVICE, device)
+}
+
+// ---------------------------------------------------------------- layers
+
+pub fn Compositor.layer(c: Compositor) -> Layer needs { Com, std.Unsafe } {
+    let sprite = make(c.raw, abi.COMPOSITOR_CREATE_SPRITE_VISUAL)
+    let holder = query(sprite, abi.CONTAINER_VISUAL)
+    let l = Layer {
+        sprite
+        visual: query(sprite, abi.VISUAL)
+        object: query(sprite, abi.COMPOSITION_OBJECT)
+        kids: make(holder, abi.CONTAINER_VISUAL_GET_CHILDREN)
+    }
+    release(holder)
+    l
+}
+
+pub fn Layer.free(l: Layer) needs { Com, std.Unsafe } {
+    release(l.kids)
+    release(l.object)
+    release(l.visual)
+    release(l.sprite)
+}
+
+pub fn Layer.add_top(l: Layer, kid: Layer) needs { Com, std.Unsafe } {
+    let _ = set(l.kids, abi.VISUAL_COLLECTION_INSERT_AT_TOP, kid.visual)
+}
+
+pub fn Layer.add_bottom(l: Layer, kid: Layer) needs { Com, std.Unsafe } {
+    let _ = set(l.kids, abi.VISUAL_COLLECTION_INSERT_AT_BOTTOM, kid.visual)
+}
+
+pub fn Layer.take_out(l: Layer, kid: Layer) needs { Com, std.Unsafe } {
+    let _ = set(l.kids, abi.VISUAL_COLLECTION_REMOVE, kid.visual)
+}
+
+pub fn Layer.place(l: Layer, x: f32, y: f32) needs { Com, std.Unsafe } {
+    let _ = set_v3(l.visual, abi.VISUAL_PUT_OFFSET, x, y, 0.0)
+}
+
+pub fn Layer.resize(l: Layer, w: f32, h: f32) needs { Com, std.Unsafe } {
+    let _ = set(l.visual, abi.VISUAL_PUT_SIZE, vec2(w, h))
+}
+
+pub fn Layer.fade_to(l: Layer, alpha: f32) needs { Com, std.Unsafe } {
+    let _ = set_f(l.visual, abi.VISUAL_PUT_OPACITY, alpha)
+}
+
+/// Scale and rotation turn around this point of the layer.
+pub fn Layer.pivot(l: Layer, x: f32, y: f32) needs { Com, std.Unsafe } {
+    let _ = set_v3(l.visual, abi.VISUAL_PUT_CENTER_POINT, x, y, 0.0)
+}
+
+pub fn Layer.scale(l: Layer, s: f32) needs { Com, std.Unsafe } {
+    let _ = set_v3(l.visual, abi.VISUAL_PUT_SCALE, s, s, 1.0)
+}
+
+/// Follows its parent's size, `grow` larger on every side (negative to shrink).
+pub fn Layer.fill_parent(l: Layer, grow: f32) needs { Com, std.Unsafe } {
+    let v2 = query(l.visual, abi.VISUAL2)
+    let _ = set(v2, abi.VISUAL2_PUT_RELATIVE_SIZE_ADJUSTMENT, vec2(1.0, 1.0))
+    release(v2)
+    l.place(-grow, -grow)
+    l.resize(grow * 2.0, grow * 2.0)
+}
+
+pub fn Layer.paint_with(l: Layer, brush: u64) needs { Com, std.Unsafe } {
+    let _ = set(l.sprite, abi.SPRITE_VISUAL_PUT_BRUSH, brush)
+}
+
+// ---------------------------------------------------------------- brushes
+
+/// A brush with its `ICompositionBrush` face and the object its colour animates on.
+pub fn Compositor.color(c: Compositor, argb: u32) -> u64 needs { Com, std.Unsafe } {
+    if c.raw == 0 { return 0 }
+    let out: u64 = 0
+    let _ = Com.i_out(slot(c.raw, abi.COMPOSITOR_CREATE_COLOR_BRUSH_WITH_COLOR), c.raw, color_abi(argb).to_i32(), mut out)
+    out
+}
+
+pub fn as_brush(raw: u64) -> u64 needs { Com, std.Unsafe } {
+    let b = query(raw, abi.COMPOSITION_BRUSH)
+    release(raw)
+    b
+}
+
+/// Draws a surface at its own size, never stretched.
+pub fn Compositor.picture(c: Compositor, surface: u64) -> u64 needs { Com, std.Unsafe } {
+    let b = make_with(c.raw, abi.COMPOSITOR_CREATE_SURFACE_BRUSH_WITH_SURFACE, surface)
+    let _ = set_i(b, abi.COMPOSITION_SURFACE_BRUSH_PUT_STRETCH, 0)
+    let _ = set_f(b, abi.COMPOSITION_SURFACE_BRUSH_PUT_HORIZONTAL_ALIGNMENT_RATIO, 0.0)
+    let _ = set_f(b, abi.COMPOSITION_SURFACE_BRUSH_PUT_VERTICAL_ALIGNMENT_RATIO, 0.0)
+    as_brush(b)
+}
+
+/// Draws a surface stretched over the whole layer.
+pub fn Compositor.stretched(c: Compositor, surface: u64) -> u64 needs { Com, std.Unsafe } {
+    let b = make_with(c.raw, abi.COMPOSITOR_CREATE_SURFACE_BRUSH_WITH_SURFACE, surface)
+    let _ = set_i(b, abi.COMPOSITION_SURFACE_BRUSH_PUT_STRETCH, 1)
+    as_brush(b)
+}
+
+/// Draws `brush` keeping its outer `inset` pixels unscaled, so one small drawing serves every size.
+pub fn Compositor.nine(c: Compositor, brush: u64, inset: f32) -> u64 needs { Com, std.Unsafe } {
+    let b = make(c.c2, abi.COMPOSITOR2_CREATE_NINE_GRID_BRUSH)
+    let _ = set(b, abi.COMPOSITION_NINE_GRID_BRUSH_PUT_SOURCE, brush)
+    let _ = set_f(b, abi.COMPOSITION_NINE_GRID_BRUSH_SET_INSETS, inset)
+    as_brush(b)
+}
+
+/// `source` seen only where `mask` is opaque.
+pub fn Compositor.masked(c: Compositor, source: u64, mask: u64) -> u64 needs { Com, std.Unsafe } {
+    let b = make(c.c2, abi.COMPOSITOR2_CREATE_MASK_BRUSH)
+    let _ = set(b, abi.COMPOSITION_MASK_BRUSH_PUT_SOURCE, source)
+    let _ = set(b, abi.COMPOSITION_MASK_BRUSH_PUT_MASK, mask)
+    as_brush(b)
+}
+
+/// Top to bottom.
+pub fn Compositor.gradient(c: Compositor, top: u32, bottom: u32) -> u64 needs { Com, std.Unsafe } {
+    let b = make(c.c4, abi.COMPOSITOR4_CREATE_LINEAR_GRADIENT_BRUSH)
+    let _ = set(b, abi.COMPOSITION_LINEAR_GRADIENT_BRUSH_PUT_START_POINT, vec2(0.0, 0.0))
+    let _ = set(b, abi.COMPOSITION_LINEAR_GRADIENT_BRUSH_PUT_END_POINT, vec2(0.0, 1.0))
+    let g = query(b, abi.COMPOSITION_GRADIENT_BRUSH)
+    let list = make(g, abi.COMPOSITION_GRADIENT_BRUSH_GET_COLOR_STOPS)
+    let stops = query(list, STOP_VECTOR)
+    c.add_stop(stops, 0.0, top)
+    c.add_stop(stops, 1.0, bottom)
+    release(stops)
+    release(list)
+    release(g)
+    as_brush(b)
+}
+
+/// `IVector<CompositionColorGradientStop>`, which the SDK only names as a template instance.
+const STOP_VECTOR: (u64, u64) = (0xbf2e107ef3db56cd, 0x91edc1129406d552)
+
+/// `Append` of `IVector<T>`, which every WinRT list shares.
+const VECTOR_APPEND: u64 = 13
+
+priv fn Compositor.add_stop(c: Compositor, stops: u64, at: f32, argb: u32) needs { Com, std.Unsafe } {
+    if c.c4 == 0 || stops == 0 { return }
+    let stop: u64 = 0
+    let _ = Com.f_i_out(slot(c.c4, abi.COMPOSITOR4_CREATE_COLOR_GRADIENT_STOP_WITH_OFFSET_AND_COLOR), c.c4, at, color_abi(argb).to_i32(), mut stop)
+    let _ = set(stops, VECTOR_APPEND, stop)
+    release(stop)
+}
+
+/// What is behind the window, already blurred by the system. `0` where Windows has none.
+pub fn Compositor.behind(c: Compositor) -> u64 needs { Com, std.Unsafe } {
+    as_brush(make(c.c3, abi.COMPOSITOR3_CREATE_HOST_BACKDROP_BRUSH))
+}
+
+// ---------------------------------------------------------------- clips
+
+/// A rounded clip for a layer, with the object its edges animate on.
+@derive(Copy)
+pub struct Clip {
+    pub raw: u64 = 0
+    pub object: u64 = 0
+}
+
+pub fn Compositor.clip(c: Compositor, l: Layer, w: f32, h: f32, radius: f32) -> Clip needs { Com, std.Unsafe } {
+    let raw = make(c.c7, abi.COMPOSITOR7_CREATE_RECTANGLE_CLIP)
+    let k = Clip { raw, object: query(raw, abi.COMPOSITION_OBJECT) }
+    let _ = set_f(raw, abi.RECTANGLE_CLIP_PUT_RIGHT, w)
+    let _ = set_f(raw, abi.RECTANGLE_CLIP_PUT_BOTTOM, h)
+    k.round(radius)
+    let as_clip = query(raw, abi.COMPOSITION_CLIP)
+    let _ = set(l.visual, abi.VISUAL_PUT_CLIP, as_clip)
+    release(as_clip)
+    k
+}
+
+pub fn Clip.round(k: Clip, radius: f32) needs { Com, std.Unsafe } {
+    let r = vec2(radius, radius)
+    let _ = set(k.raw, abi.RECTANGLE_CLIP_PUT_TOP_LEFT_RADIUS, r)
+    let _ = set(k.raw, abi.RECTANGLE_CLIP_PUT_TOP_RIGHT_RADIUS, r)
+    let _ = set(k.raw, abi.RECTANGLE_CLIP_PUT_BOTTOM_LEFT_RADIUS, r)
+    let _ = set(k.raw, abi.RECTANGLE_CLIP_PUT_BOTTOM_RIGHT_RADIUS, r)
+}
+
+pub fn Clip.fit(k: Clip, w: f32, h: f32) needs { Com, std.Unsafe } {
+    let _ = set_f(k.raw, abi.RECTANGLE_CLIP_PUT_RIGHT, w)
+    let _ = set_f(k.raw, abi.RECTANGLE_CLIP_PUT_BOTTOM, h)
+}
+
+pub fn Clip.free(k: Clip) needs { Com, std.Unsafe } {
+    release(k.object)
+    release(k.raw)
+}
+
+// ---------------------------------------------------------------- motion
+
+/// A key of an animation: `at` in 0..1 of its duration.
+@derive(Copy)
+pub struct Cue { pub at: f32, pub x: f32, pub y: f32 }
+
+/// 100 ns units, the Windows `TimeSpan`.
+pub fn timespan(seconds: f32) -> u64 { (seconds.to_f64() * 10_000_000.0).to_u64() }
+
+priv fn timed(anim: u64, seconds: f32, delay: f32) -> u64 needs { Com, std.Unsafe } {
+    let k = query(anim, abi.KEY_FRAME_ANIMATION)
+    let _ = set(k, abi.KEY_FRAME_ANIMATION_PUT_DURATION, timespan(std.num.max(seconds, 0.001)))
+    if delay > 0.0 { let _ = set(k, abi.KEY_FRAME_ANIMATION_PUT_DELAY_TIME, timespan(delay)) }
+    release(k)
+    let a = query(anim, abi.COMPOSITION_ANIMATION)
+    release(anim)
+    a
+}
+
+/// Plays `anim` on a property and lets go of it.
+pub fn play(object: u64, name: u64, anim: u64) needs { Com, std.Unsafe } {
+    if object == 0 || anim == 0 { return }
+    let _ = Com.pp(slot(object, abi.COMPOSITION_OBJECT_START_ANIMATION), object, name, anim)
+    release(anim)
+}
+
+/// A scalar through `cues` (their `x`). Without one at 0 it leaves from wherever it is now.
+pub fn Compositor.scalar(c: Compositor, cues: [Cue], seconds: f32, delay: f32 = 0.0) -> u64 needs { Com, std.Unsafe } {
+    let a = make(c.raw, abi.COMPOSITOR_CREATE_SCALAR_KEY_FRAME_ANIMATION)
+    if a == 0 { return 0 }
+    let put = slot(a, abi.SCALAR_KEY_FRAME_ANIMATION_INSERT_KEY_FRAME)
+    for k in cues { let _ = Com.ff(put, a, k.at, k.x) }
+    timed(a, seconds, delay)
+}
+
+pub fn Compositor.pair(c: Compositor, cues: [Cue], seconds: f32, delay: f32 = 0.0) -> u64 needs { Com, std.Unsafe } {
+    let a = make(c.raw, abi.COMPOSITOR_CREATE_VECTOR2_KEY_FRAME_ANIMATION)
+    if a == 0 { return 0 }
+    let put = slot(a, abi.VECTOR2_KEY_FRAME_ANIMATION_INSERT_KEY_FRAME)
+    for k in cues { let _ = Com.f_p(put, a, k.at, vec2(k.x, k.y)) }
+    timed(a, seconds, delay)
+}
+
+/// The same cues as a point (`z` 0) or a scale (`z` 1).
+pub fn Compositor.triple(c: Compositor, cues: [Cue], z: f32, seconds: f32, delay: f32 = 0.0) -> u64 needs { Com, std.Unsafe } {
+    let a = make(c.raw, abi.COMPOSITOR_CREATE_VECTOR3_KEY_FRAME_ANIMATION)
+    if a == 0 { return 0 }
+    let put = slot(a, abi.VECTOR3_KEY_FRAME_ANIMATION_INSERT_KEY_FRAME)
+    for k in cues { let _ = Com.f_v3(put, a, k.at, Vec3 { x: k.x, y: k.y, z }) }
+    timed(a, seconds, delay)
+}
+
+pub fn Compositor.tint(c: Compositor, argb: u32, seconds: f32) -> u64 needs { Com, std.Unsafe } {
+    let a = make(c.raw, abi.COMPOSITOR_CREATE_COLOR_KEY_FRAME_ANIMATION)
+    if a == 0 { return 0 }
+    let _ = Com.f_i(slot(a, abi.COLOR_KEY_FRAME_ANIMATION_INSERT_KEY_FRAME), a, 1.0, color_abi(argb).to_i32())
+    timed(a, seconds, 0.0)
+}

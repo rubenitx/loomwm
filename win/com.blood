@@ -1,0 +1,107 @@
+/// Calling COM objects. An object is its interface pointer; `0` means "not there", and calling
+/// it answers `E_POINTER` instead of reading through null, so a missing feature degrades.
+namespace win
+
+pub const E_POINTER: i32 = -2147467261
+
+/// One operation per distinct C signature. `fp` is the method, `o` the object itself.
+pub shareable extern service Com {
+    @indirect fn query(fp: u64, o: u64, iid: Guid, mut out: u64) -> i32
+    @indirect fn plain(fp: u64, o: u64) -> i32
+    @indirect fn p(fp: u64, o: u64, a: u64) -> i32
+    @indirect fn pp(fp: u64, o: u64, a: u64, b: u64) -> i32
+    @indirect fn i(fp: u64, o: u64, a: i32) -> i32
+    @indirect fn f(fp: u64, o: u64, a: f32) -> i32
+    @indirect fn ff(fp: u64, o: u64, a: f32, b: f32) -> i32
+    @indirect fn ffff(fp: u64, o: u64, a: f32, b: f32, c: f32, d: f32) -> i32
+    @indirect fn v3(fp: u64, o: u64, a: Vec3) -> i32
+    @indirect fn out(fp: u64, o: u64, mut r: u64) -> i32
+    @indirect fn p_out(fp: u64, o: u64, a: u64, mut r: u64) -> i32
+    @indirect fn i_out(fp: u64, o: u64, a: i32, mut r: u64) -> i32
+    @indirect fn pp_out(fp: u64, o: u64, a: u64, b: u64, mut r: u64) -> i32
+    @indirect fn pi_out(fp: u64, o: u64, a: u64, b: i32, mut r: u64) -> i32
+    @indirect fn f_p(fp: u64, o: u64, a: f32, b: u64) -> i32
+    @indirect fn f_i(fp: u64, o: u64, a: f32, b: i32) -> i32
+    @indirect fn f_v3(fp: u64, o: u64, a: f32, b: Vec3) -> i32
+    @indirect fn f_i_out(fp: u64, o: u64, a: f32, b: i32, mut r: u64) -> i32
+    @indirect fn p_f(fp: u64, o: u64, a: u64, b: f32) -> i32
+    @indirect fn surface_new(fp: u64, o: u64, size: u64, format: i32, alpha: i32, mut r: u64) -> i32
+    @indirect fn surface_begin(fp: u64, o: u64, rect: u64, iid: Guid, mut target: u64, mut at: Point) -> i32
+    @indirect fn clear(fp: u64, o: u64, c: ColorF) -> i32
+    @indirect fn transform(fp: u64, o: u64, m: Matrix3x2) -> i32
+    @indirect fn solid_brush(fp: u64, o: u64, c: ColorF, props: u64, mut r: u64) -> i32
+    @indirect fn bitmap_new(fp: u64, o: u64, size: u64, @ptr data: [u8], pitch: u32, props: BitmapProps, mut r: u64) -> i32
+    @indirect fn bitmap_draw(fp: u64, o: u64, bitmap: u64, to: RectF, opacity: f32, mode: u32, from: u64, perspective: u64) -> i32
+    @indirect fn text_draw(fp: u64, o: u64, at: u64, layout: u64, brush: u64, options: u32) -> i32
+    @indirect fn text_format(fp: u64, o: u64, family: u64, fonts: u64, weight: u32, style: u32, stretch: u32, size: f32, locale: u64, mut r: u64) -> i32
+    @indirect fn text_layout(fp: u64, o: u64, @ptr text: [u16], len: u32, format: u64, w: f32, h: f32, mut r: u64) -> i32
+    @indirect fn text_metrics(fp: u64, o: u64, mut m: TextMetrics) -> i32
+    /// `DwmpCreateSharedThumbnailVisual`, exported by ordinal only.
+    @indirect fn shared_thumbnail(fp: u64, to: u64, from: u64, flags: u32, props: ThumbnailProps, device: u64, mut visual: u64, mut id: u64) -> i32
+    /// `IInteropCompositorFactoryPartner.CreateInteropCompositor`.
+    @indirect fn interop_compositor(fp: u64, o: u64, device: u64, callback: u64, iid: Guid, mut r: u64) -> i32
+    @indirect fn m32(fp: u64, o: u64, m: Matrix3x2) -> i32
+    @indirect fn add_visual(fp: u64, o: u64, kid: u64, above: i32, sibling: u64) -> i32
+    @indirect fn bind_handler(fp: u64, o: u64, context: u64, kind: Guid, iid: Guid, mut r: u64) -> i32
+    @indirect fn next_item(fp: u64, o: u64, n: u32, mut item: u64, mut got: u32) -> i32
+    @indirect fn font_memory(fp: u64, o: u64, factory: u64, @ptr data: [u8], len: u32, owner: u64, mut r: u64) -> i32
+}
+
+/// The function in slot `i` of the object's vtable.
+@inline
+pub fn slot(o: u64, i: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(o).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(i)
+}
+
+pub fn query(o: u64, iid: (u64, u64)) -> u64 needs { Com, std.Unsafe } {
+    if o == 0 { return 0 }
+    let out: u64 = 0
+    let hr = Com.query(slot(o, 0), o, guid(iid), mut out)
+    if hr < 0 { 0 } else { out }
+}
+
+pub fn release(o: u64) needs { Com, std.Unsafe } {
+    if o != 0 { let _ = Com.plain(slot(o, 2), o) }
+}
+
+/// Releases and forgets.
+pub fn drop_ref(mut o: u64) needs { Com, std.Unsafe } {
+    release(o)
+    o = 0
+}
+
+pub fn call(o: u64, i: u64) -> i32 needs { Com, std.Unsafe } {
+    if o == 0 { E_POINTER } else { Com.plain(slot(o, i), o) }
+}
+
+pub fn set(o: u64, i: u64, a: u64) -> i32 needs { Com, std.Unsafe } {
+    if o == 0 { E_POINTER } else { Com.p(slot(o, i), o, a) }
+}
+
+pub fn set_i(o: u64, i: u64, a: i32) -> i32 needs { Com, std.Unsafe } {
+    if o == 0 { E_POINTER } else { Com.i(slot(o, i), o, a) }
+}
+
+pub fn set_f(o: u64, i: u64, a: f32) -> i32 needs { Com, std.Unsafe } {
+    if o == 0 { E_POINTER } else { Com.f(slot(o, i), o, a) }
+}
+
+pub fn set_v3(o: u64, i: u64, x: f32, y: f32, z: f32) -> i32 needs { Com, std.Unsafe } {
+    if o == 0 { E_POINTER } else { Com.v3(slot(o, i), o, Vec3 { x, y, z }) }
+}
+
+/// Calls a method whose only argument is the object it returns.
+pub fn make(o: u64, i: u64) -> u64 needs { Com, std.Unsafe } {
+    if o == 0 { return 0 }
+    let out: u64 = 0
+    let hr = Com.out(slot(o, i), o, mut out)
+    if hr < 0 { 0 } else { out }
+}
+
+pub fn make_with(o: u64, i: u64, a: u64) -> u64 needs { Com, std.Unsafe } {
+    if o == 0 { return 0 }
+    let out: u64 = 0
+    let hr = Com.p_out(slot(o, i), o, a, mut out)
+    if hr < 0 { 0 } else { out }
+}

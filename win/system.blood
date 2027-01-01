@@ -1,0 +1,95 @@
+/// Time, power and the strip of screen we ask Windows to keep free.
+namespace win
+
+@derive(Copy)
+@repr(C)
+pub struct Clock {
+    pub year: u16 = 0
+    pub month: u16 = 0
+    pub weekday: u16 = 0
+    pub day: u16 = 0
+    pub hour: u16 = 0
+    pub minute: u16 = 0
+    pub second: u16 = 0
+    pub ms: u16 = 0
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Power {
+    pub plugged: u8 = 0
+    pub flags: u8 = 0
+    pub percent: u8 = 0
+    pub saver: u8 = 0
+    pub seconds: u32 = 0
+    pub full_seconds: u32 = 0
+}
+
+/// `APPBARDATA`.
+@derive(Copy)
+@repr(C)
+pub struct AppBar {
+    pub size: u32 = 48
+    pub hwnd: u64 = 0
+    pub message: u32 = 0
+    /// 1: the top edge.
+    pub edge: u32 = 1
+    pub rect: RectL = RectL {}
+    pub lparam: i64 = 0
+}
+
+@target(os: "windows")
+pub shareable extern service System {
+    fn local_time(mut t: Clock) = "GetLocalTime"
+    fn date_text(locale: u64, flags: u32, date: u64, @ptr format: [u16], @ptr mut out: [u16], cap: i32, calendar: u64) -> i32 = "GetDateFormatEx"
+    fn time_text(locale: u64, flags: u32, time: u64, format: u64, @ptr mut out: [u16], cap: i32) -> i32 = "GetTimeFormatEx"
+    fn power(mut p: Power) -> i32 = "GetSystemPowerStatus"
+    fn app_bar(message: u32, mut data: AppBar) -> u64 = "SHAppBarMessage"
+}
+
+fn from_call(n: i32, buf: Vec<u16>) -> str { text_until_zero(buf.view_of()[0..std.num.clamp(n, 0, buf.len().to_i32()).to_u64()]) }
+
+/// The time as the user's region writes it, without seconds.
+pub fn time_text() -> str needs { System } {
+    let buf: Vec<u16> = Vec.filled(64, 0)
+    // 2: TIME_NOSECONDS
+    let n = System.time_text(0, 2, 0, 0, mut buf, 64)
+    from_call(n, buf)
+}
+
+/// The date, short: "vie 1 ene".
+pub fn date_text() -> str needs { System } {
+    let buf: Vec<u16> = Vec.filled(64, 0)
+    let n = System.date_text(0, 0, 0, wide("ddd d MMM"), mut buf, 64, 0)
+    from_call(n, buf).replace(".", "")
+}
+
+/// Percent and whether it is charging, on computers with a battery.
+pub fn battery() -> Option<(u32, bool)> needs { System } {
+    let p = Power {}
+    if System.power(mut p) == 0 || (p.flags & 128) != 0 || p.percent > 100 { return .None }
+    .Some((p.percent.to_u32(), p.plugged == 1))
+}
+
+/// Seconds until the clock on the island changes.
+pub fn until_next_minute() -> u32 needs { System } {
+    let t = Clock {}
+    System.local_time(mut t)
+    60 - std.num.min(t.second.to_u32(), 59)
+}
+
+/// Reserves the top `height` pixels of a monitor, so maximised windows start below the islands.
+/// `hwnd` is a window of ours that stands for the reservation.
+pub fn reserve_top(hwnd: u64, monitor: RectL, height: i32, message: u32) needs { System } {
+    let d = AppBar { hwnd, message }
+    let _ = System.app_bar(0, mut d)
+    d.rect = RectL { bottom: monitor.top + height, ..monitor }
+    let _ = System.app_bar(2, mut d)
+    d.rect.bottom = d.rect.top + height
+    let _ = System.app_bar(3, mut d)
+}
+
+pub fn release_top(hwnd: u64) needs { System } {
+    let d = AppBar { hwnd }
+    let _ = System.app_bar(1, mut d)
+}

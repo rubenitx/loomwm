@@ -119,6 +119,8 @@ pub fn Desk.read_screens(mut d: Desk, k: Kit) -> bool needs { win.Os, std.Unsafe
             id: s.id, name: s.name.clone(), bounds: to_rect(s.bounds), work: to_rect(s.work), scale: s.scale.to_f64(), primary: s.primary
         })
     }
+    // Windows lists them in an order of its own.
+    let list = loom.ordered(move list)
     if list.is_empty() || list == d.world.monitors { return false }
     d.world.set_monitors(move list)
     for s in mut d.stages { s.close(k) }
@@ -151,10 +153,9 @@ fn Desk.consider(mut d: Desk, id: u64) -> Option<loom.Opening> needs { win.Os } 
     .Some(loom.Opening { id, rect, floating: verdict.floating || !win.is_resizable(id), space: verdict.space, share: verdict.share, least_w: least.x, least_h: least.y })
 }
 
-/// Scale of the monitor that has the middle of a rect.
+/// Scale of the monitor a rect belongs to.
 fn Desk.scale_at(d: Desk, r: loom.Rect) -> f32 {
-    for m in d.world.monitors { if m.bounds.contains(r.center_x(), r.center_y()) { return m.scale.to_f32() } }
-    if d.world.monitors.is_empty() { 1.0 } else { d.world.monitors[0].scale.to_f32() }
+    if loom.monitor_for(d.world.monitors, r) is .Some(i) { d.world.monitors[i].scale.to_f32() } else { 1.0 }
 }
 
 /// The borders a window will have on a monitor of another scale.
@@ -350,7 +351,8 @@ pub fn Desk.arrange(mut d: Desk, mut k: Kit, now: u64) needs { win.Os, std.Unsaf
     d.showed.clear()
     for m in 0..d.world.monitors.len() { d.showed.push((d.world.monitors[m].id, d.world.shown[m])) }
     d.scene = move next
-    d.place_with(!plays, followers)
+    // With no stage up there is no end of a journey to wait for.
+    d.place_with(d.stages.find_index(|s| s.is_up()).is_none(), followers)
 }
 
 /// The same, with the camera far away or on its way back.
@@ -809,7 +811,9 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os } {
         let trim = win.trim_of(s.id)
         if trim != k.trim {
             // Its borders are not what we counted on, so it is a few pixels off.
-            d.known.insert(s.id, Known { trim, scale: d.scale_at(real), at: if s.kind is .Floating { .Some(real) } else { .None }, ..k })
+            let scale: f32 = k.scale
+            for m in d.world.monitors { if m.id == s.monitor { scale = m.scale.to_f32() } }
+            d.known.insert(s.id, Known { trim, scale, at: if s.kind is .Floating { .Some(real) } else { .None }, ..k })
             if !(s.kind is .Floating) && real != put { changed = true }
             continue
         }
@@ -1134,4 +1138,17 @@ pub fn Desk.drop_held(mut d: Desk, id: u64, at: loom.Rect, sized: bool, x: i32, 
         let _ = d.world.resized(id, at)
     }
     let _ = d.world.focused_by_os(id)
+}
+
+test "a window takes the scale of the monitor that has most of it, or of the nearest one" {
+    let (settings, _) = loom.Settings.load("")
+    let d = Desk.new(move settings, .En)
+    d.world.set_monitors([
+        loom.Monitor { id: 1, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }
+        loom.Monitor { id: 2, name: "B", bounds: loom.Rect.of(1920, 0, 2560, 1440), work: loom.Rect.of(1920, 66, 2560, 1326), scale: 1.5 }
+    ])
+    assert d.scale_at(loom.Rect.of(100, 100, 800, 600)) == 1.0 && d.scale_at(loom.Rect.of(1800, 100, 800, 600)) == 1.5
+    // Its middle on no screen: most of it, or the one next to it.
+    assert d.scale_at(loom.Rect.of(2200, 1300, 900, 900)) == 1.5 && d.scale_at(loom.Rect.of(2200, 2000, 900, 900)) == 1.5
+    assert d.scale_at(loom.Rect.of(100, 2000, 900, 900)) == 1.0
 }

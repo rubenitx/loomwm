@@ -63,6 +63,13 @@ test "a rect belongs to the monitor that has most of it, or to the nearest one" 
     assert loom.monitor_for([], loom.Rect {}).is_none()
 }
 
+test "the same monitors in another order are the same ones" {
+    assert loom.ordered([b(), c(), a()]) == [a(), b(), c()] && loom.ordered([c(), a(), b(), a()]) == loom.ordered([a(), b(), c()])
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([b(), a()])
+    assert loom.ordered([b(), a()]) == w.monitors
+}
+
 test "E1 monitors are ordered primary first, then left to right" {
     let w = loom.World.new(loom.Layout {})
     w.set_monitors([c(), b(), a()])

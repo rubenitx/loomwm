@@ -1106,6 +1106,11 @@ pub fn Desk.look_over(mut d: Desk, now: u64) -> bool needs { win.Os, std.Unsafe 
             }
             continue
         }
+        if k.rigid && s.kind is .Tiled {
+            // Taken to the strip by hand: from now on it floats only when told to.
+            d.known.insert(s.id, Known { rigid: false, ..k })
+            continue
+        }
         if s.kind is .Floating && k.rigid && win.is_resizable(s.id) {
             // That was its program loading. This is its window, and it goes with the others.
             let had = d.scene.focus == .Some(s.id)
@@ -1277,6 +1282,7 @@ pub fn Desk.judge_again(mut d: Desk) needs { win.Os, std.Unsafe } {
         if !loom.verdict_changed(old, d.settings.rules, app, win.title_of(s.id), win.class_of(s.id)) { continue }
         let verdict = loom.judge(d.settings.rules, app, win.title_of(s.id), win.class_of(s.id))
         let floats = verdict.floating || !win.is_resizable(s.id)
+        if verdict.floating && d.known.lookup(s.id) is .Some(k) { d.known.insert(s.id, Known { rigid: false, ..k }) }
         if verdict.ignore {
             d.let_go(s.id)
         } else if floats != (s.kind is .Floating) && !(s.kind is .Fullscreen) {

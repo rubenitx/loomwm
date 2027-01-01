@@ -128,9 +128,3 @@ pub fn Settings.load(text: str) -> (Settings, Vec<Problem>) {
     }
     (s, problems)
 }
-
-/// Writes one value, `raw` being TOML text, and keeps everything else of the file, comments
-/// included. `None` when the file cannot be edited.
-pub fn write_setting(text: str, path: str, raw: str) -> Option<str> {
-    (try toml.set_value(text, path, raw)).ok()
-}

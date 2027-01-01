@@ -298,15 +298,26 @@ fn read_island(mut island: Island, entries: Vec<toml.Entry>, mut problems: Vec<P
     }
 }
 
-/// A key that can be remapped: a modifier, Caps Lock or any shortcut key.
+/// Keys that only make sense remapped, left and right told apart.
+const REMAP_KEYS: [(str, u8); 10] = [
+    ("capslock", 0x14), ("ctrl", 0xA2), ("shift", 0xA0), ("alt", 0xA4), ("win", 0x5B)
+    ("rightctrl", 0xA3), ("rightshift", 0xA1), ("altgr", 0xA5), ("rightwin", 0x5C), ("menu", 0x5D)
+]
+
+/// A key that can be remapped: one of those or any shortcut key.
 fn remap_key(name: str) -> Option<u8> {
     let lower = std.text.ascii_lower_str(name)
-    if lower == "capslock" { return .Some(0x14) }
-    if lower == "ctrl" { return .Some(0xA2) }
-    if lower == "shift" { return .Some(0xA0) }
-    if lower == "alt" { return .Some(0xA4) }
-    if lower == "win" { return .Some(0x5B) }
+    for (known, code) in REMAP_KEYS {
+        if lower == known { return .Some(code) }
+    }
     key_code(lower)
+}
+
+fn remap_name(code: u8) -> str {
+    for (name, known) in REMAP_KEYS {
+        if code == known { return name.clone() }
+    }
+    key_name(code)
 }
 
 fn read_input(mut input: Input, entries: Vec<toml.Entry>, mut problems: Vec<Problem>) {

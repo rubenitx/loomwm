@@ -86,6 +86,17 @@ pub fn Chord.parse(text: str, mod_key: u8) -> Option<Chord> {
     .Some(Chord { mods, key })
 }
 
+/// Its key, without the modifiers.
+pub fn Chord.vk(c: Chord) -> u8 { c.key }
+
+/// Whether it can be a shortcut: a key with a name, and something held with it unless it is a
+/// function key.
+pub fn Chord.usable(c: Chord) -> bool {
+    let named = !key_name(c.key).is_empty()
+    let function = c.key >= 0x70 && c.key <= 0x87
+    named && (function || (c.mods & ~MOD_SHIFT) != 0)
+}
+
 /// The text [[Chord.parse]] reads back, with `mod` where its modifiers are held.
 pub fn Chord.show(c: Chord, mod_key: u8) -> str {
     let out = ""

@@ -1,0 +1,164 @@
+/// Changing the settings file from the program. Everything else in it stays as the user wrote it,
+/// and a change that would not read back is not made.
+namespace loom
+
+/// What loomwm does with the windows of a program.
+@derive(Copy, Eq, Show)
+pub enum Manner {
+    Tiled
+    Floating
+    Ignored
+}
+
+/// Writes one value, `raw` being TOML text. `None` when the file cannot be edited.
+pub fn write_setting(text: str, path: str, raw: str) -> Option<str> { (try toml.set_value(text, path, raw)).ok() }
+
+/// The entries of `section`, or of `section.inner`; empty when it is not there.
+fn tables_of(text: str, name: str, inner: str) -> Vec<toml.Entry> {
+    let .Ok(root) = (try toml.parse(text)) else { return [] }
+    let quiet: Vec<Problem> = []
+    let outer = section(root, name, mut quiet)
+    if inner.is_empty() { return outer }
+    for e in outer {
+        if e.key == inner { return entries_of(e.value.clone(), "", mut quiet) }
+    }
+    []
+}
+
+/// Gives `command` a shortcut of its own, or none. Its old ones go, and so does whatever `chord`
+/// did before.
+pub fn write_shortcut(text: str, command: Command, chord: Option<Chord>) -> Option<str> {
+    let (before, _) = Settings.load(text)
+    let out = text.clone()
+    if chord is .Some(c) {
+        let .Some(put) = put_shortcut(out, before.mod_key, c, command.name()) else { return .None }
+        out = put
+    }
+    // The defaults come back by themselves when nothing takes their place, so they are refused by name.
+    for _ in 0..8u64 {
+        let (now, _) = Settings.load(out)
+        let spare: Option<Chord> = .None
+        for s in now.shortcuts {
+            if s.command == command && chord != .Some(s.chord) { spare = .Some(s.chord) }
+        }
+        let .Some(old) = spare else { return .Some(out) }
+        let .Some(put) = put_shortcut(out, before.mod_key, old, "none") else { return .None }
+        out = put
+    }
+    .None
+}
+
+/// Writes a chord's line, in the user's own spelling when they already have one.
+fn put_shortcut(text: str, mod_key: u8, chord: Chord, name: str) -> Option<str> {
+    let key = chord.show(mod_key)
+    for e in tables_of(text, "shortcuts", "") {
+        if Chord.parse(e.key, mod_key) == .Some(chord) { key = e.key.clone() }
+    }
+    write_setting(text, "shortcuts.\"$key\"", "\"$name\"")
+}
+
+/// Makes one key act as another; `to` 0 gives it its own meaning back.
+pub fn write_remap(text: str, from: u8, to: u8) -> Option<str> {
+    let key = remap_name(from)
+    let there = false
+    for e in tables_of(text, "input", "remap") {
+        if remap_key(e.key) == .Some(from) {
+            key = e.key.clone()
+            there = true
+        }
+    }
+    if to == 0 || to == from {
+        if !there { return .Some(text.clone()) }
+        return (try toml.delete_path(text, "input.remap.\"$key\"")).ok()
+    }
+    write_setting(text, "input.remap.\"$key\"", "\"${remap_name(to)}\"")
+}
+
+/// Treats every window of a program in one way: in the first rule that is only about the program,
+/// or in a new one.
+pub fn write_manner(text: str, app: str, m: Manner) -> Option<str> {
+    let .Ok(root) = (try toml.parse(text)) else { return .None }
+    let quiet: Vec<Problem> = []
+    let rules = list(root, "rule", mut quiet)
+    for i in 0..rules.len() {
+        let about = false
+        let wide = true
+        for e in entries_of(rules[i].clone(), "", mut quiet) {
+            if e.key == "app" {
+                if e.value is .Str(s) { about = std.text.ascii_lower_str(s) == std.text.ascii_lower_str(app) }
+            }
+            if e.key == "title" || e.key == "class" { wide = false }
+        }
+        if !about || !wide { continue }
+        let .Some(out) = write_setting(text, "rule[$i].floating", "${m == .Floating}") else { return .None }
+        return write_setting(out, "rule[$i].ignore", "${m == .Ignored}")
+    }
+    let out = text.clone()
+    if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+    if !out.is_empty() { out.push("\n") }
+    out.push("[[rule]]\napp = ${toml.format_toml_string(app)}\nfloating = ${m == .Floating}\nignore = ${m == .Ignored}\n")
+    let .Ok(_) = (try toml.parse(out)) else { return .None }
+    .Some(out)
+}
+
+fn chords_in(text: str, c: Command) -> Vec<str> {
+    let (s, _) = Settings.load(text)
+    let out: Vec<str> = []
+    for x in s.shortcuts { if x.command == c { out.push(x.chord.show(s.mod_key)) } }
+    out
+}
+
+test "a new shortcut replaces the default one and keeps the comments" {
+    let text = "# mine\n[shortcuts]\n\"mod+t\" = \"float\" # as in my other computer\n"
+    let out = write_shortcut(text, .Mosaic, .Some(Chord { mods: MOD_ALT, key: 0x42 })) ?? ""
+    assert chords_in(out, .Mosaic) == ["mod+b"]
+    assert chords_in(out, .Float).contains("mod+t")
+    assert out.contains("# mine") && out.contains("# as in my other computer")
+}
+
+test "a shortcut taken from another command leaves that one without it" {
+    let out = write_shortcut("", .Pocket, Chord.parse("mod+m", MOD_ALT)) ?? ""
+    assert chords_in(out, .Pocket) == ["mod+m"] && chords_in(out, .Mosaic).is_empty()
+    // And back again, with the line already there.
+    let back = write_shortcut(out, .Mosaic, Chord.parse("mod+m", MOD_ALT)) ?? ""
+    assert chords_in(back, .Mosaic) == ["mod+m"] && chords_in(back, .Pocket).is_empty()
+}
+
+test "a command can be left without shortcut" {
+    let out = write_shortcut("", .Close, .None) ?? ""
+    assert chords_in(out, .Close).is_empty() && !chords_in(out, .Overview).is_empty()
+}
+
+test "remapped keys are written, rewritten and given back" {
+    let one = write_remap("[input]\nnatural_scroll = true\n", 0x14, 0xA2) ?? ""
+    let (s, problems) = Settings.load(one)
+    assert problems.is_empty() && s.input.natural_scroll && s.input.remap == [Remap { from: 0x14, to: 0xA2 }]
+    let two = write_remap(one, 0x14, 0x1B) ?? ""
+    let (t, _) = Settings.load(two)
+    assert t.input.remap == [Remap { from: 0x14, to: 0x1B }]
+    let (u, _) = Settings.load(write_remap(two, 0x14, 0) ?? "")
+    assert u.input.remap.is_empty() && u.input.natural_scroll
+}
+
+test "every key that can be remapped has a name that reads back" {
+    for vk in [0x14u8, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C, 0x5D, 0x1B, 0x41, 0x31, 0xBA] {
+        assert remap_key(remap_name(vk)) == .Some(vk)
+    }
+}
+
+test "a program's manner changes its own rule or adds one" {
+    let text = "[[rule]]\napp = \"mspaint.exe\"\ntitle = \"Print\"\nfloating = true\n"
+    let out = write_manner(text, "mspaint.exe", .Ignored) ?? ""
+    let (s, problems) = Settings.load(out)
+    assert problems.is_empty() && s.rules.len() == 2
+    assert judge(s.rules, "MSPAINT.EXE", "Untitled", "").ignore
+    let again = write_manner(out, "MSPaint.exe", .Floating) ?? ""
+    let (t, _) = Settings.load(again)
+    assert t.rules.len() == 2
+    assert judge(t.rules, "mspaint.exe", "Untitled", "") == Verdict { floating: true, ignore: false, space: .None, share: .None }
+}
+
+test "a launcher can be put on the strip" {
+    let (s, _) = Settings.load(write_manner("", "raycast.exe", .Tiled) ?? "")
+    assert !judge(s.rules, "Raycast.exe", "", "").ignore
+}

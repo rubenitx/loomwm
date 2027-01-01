@@ -234,10 +234,15 @@ fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Rul
     for (due, id, tries) in waiting {
         if due > now {
             r.newcomers.push((due, id, tries))
-        } else if r.desk.appeared(id) {
-            changed = true
-        } else if tries < 8 && win.User.is_window(id) != 0 && !r.desk.manages(id) {
-            r.newcomers.push((now + 60_000_000 * (1u64 << tries), id, tries + 1))
+        } else {
+            let was = r.desk.scene.focus
+            if r.desk.appeared(id) {
+                // After so long nobody is waiting for it: the keyboard stays where it is.
+                if tries > 4 && win.User.foreground() != id && was is .Some(w) { let _ = r.desk.world.focused_by_os(w) }
+                changed = true
+            } else if tries < 8 && win.User.is_window(id) != 0 && !r.desk.manages(id) {
+                r.newcomers.push((now + 60_000_000 * (1u64 << tries), id, tries + 1))
+            }
         }
     }
     if changed { r.refresh(now) } else if now >= r.minute { r.draw_islands(now) }

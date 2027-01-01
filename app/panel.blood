@@ -24,6 +24,8 @@ enum Later {
     LookOver
     /// The same once more, when what has just been asked for is done.
     LookAgain
+    /// Nobody had the keyboard a moment ago.
+    Nobody
     /// Listens again to the program in hand, and sees what it has done meanwhile.
     Heed
     /// The window that has just got the keyboard has had time to put its own edge: now ours.
@@ -102,9 +104,9 @@ fn Running.do_later(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass
                 // Seen from afar nothing is put away until the camera is back.
                 if !r.paused && r.desk.painted_by() is .Some(by) { r.soon(if by > now { by } else { now + SECOND }, .LookOver) }
                 if r.desk.again > now { r.soon(r.desk.again, .LookOver) }
-                // Windows may leave the keyboard with nobody when who had it goes in the middle of something.
-                if !r.paused && !r.is_open() && !r.desk.far && win.User.foreground() == 0 { r.desk.focus_real(true) }
+                if r.nobody_has_it() { r.soon(now + SECOND * 3 / 10, .Nobody) }
             }
+            .Nobody => if r.nobody_has_it() { r.desk.focus_real(true) }
             .Edge => r.aura.insist()
             .Heed => {
                 r.desk.heed(r.desk.scene.focus)
@@ -244,6 +246,10 @@ fn Running.overtaken(mut r: Running, now: u64) needs { Outside, std.Unsafe, glas
     r.end_panel(false, now)
     r.end_status(false, now)
 }
+
+/// Whether the keyboard is with nobody. Windows leaves it so for an instant while it changes hands, and for
+/// good when who had it goes in the middle of something.
+fn Running.nobody_has_it(r: Running) -> bool needs { win.User } { !r.paused && !r.is_open() && !r.desk.far && win.User.foreground() == 0 }
 
 /// Our typing window gets the keyboard, and the island it is for is there even over a program in full
 /// screen.

@@ -157,3 +157,18 @@ pub fn Kit.read_haze(mut k: Kit) needs { win.Os, std.Unsafe } {
     }
     k.keep_picture(HAZE, glass.soften(px.bgra, px.w, px.h, 5, 0.62), px.w, px.h)
 }
+
+/// The number of a small sharp copy of the desktop picture, for the model in the settings.
+pub const WALL: u64 = 0x5741_4C4C
+
+pub fn Kit.read_wall(mut k: Kit) needs { win.Os, std.Unsafe } {
+    if k.has_picture(WALL) { return }
+    if win.preview_of(win.wallpaper_path(), 768, 432) is .Some(px) {
+        k.keep_picture(WALL, px.bgra, px.w, px.h)
+    } else {
+        k.keep_picture(WALL, [74, 52, 42, 255], 1, 1)
+    }
+}
+
+/// The number of the logo.
+pub const LOGO: u64 = 0x4C4F_474F

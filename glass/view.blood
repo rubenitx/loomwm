@@ -47,8 +47,9 @@ pub struct Frame {
     pub max_h: f32 = 100000.0
     /// Out of the flow, this far from the parent's corner.
     pub at: Option<(f32, f32)> = .None
-    /// Taller content scrolls inside.
+    /// Taller content scrolls inside, `offset` of it already past.
     pub scroll: bool = false
+    pub offset: f32 = 0.0
 }
 
 @derive(Copy, Eq, Show)
@@ -136,8 +137,10 @@ pub struct Node<M> {
     /// Its look under the pointer.
     pub hot: Option<Look> = .None
     pub press: Option<M> = .None
-    /// Sent with the pointer's place along the box (0..1) while it is dragged.
+    /// Keeps hearing about the pointer while it is dragged.
     pub slide: bool = false
+    /// Does not give under the finger when pressed.
+    pub firm: bool = false
     pub enter: Entry = .Fade
     /// Seconds to wait before coming in, for one-after-another entrances.
     pub delay: f32 = 0.0
@@ -253,6 +256,11 @@ pub fn View.picture<M>(mut v: View<M>, id: u64, size: f32, look: Look) {
     let _ = v.add(child_key(0x9C, id), .Stack, .Picture { id, size }, Frame { w: .Fixed(size), h: .Fixed(size) }, look)
 }
 
+/// A picture that fills its frame, like a wallpaper.
+pub fn View.image<M>(mut v: View<M>, id: u64, frame: Frame, look: Look) {
+    let _ = v.add(child_key(0x1A, id), .Stack, .Picture { id, size: 0.0 }, frame, look)
+}
+
 pub fn View.window<M>(mut v: View<M>, id: u64, frame: Frame, look: Look) {
     let _ = v.add(child_key(0x3B, id), .Stack, .Window { id }, frame, look)
 }
@@ -286,6 +294,20 @@ pub fn View.springs<M>(mut v: View<M>, s: motion.Spring) {
 pub fn View.slides<M>(mut v: View<M>) {
     let i = v.current()
     v.nodes[i].slide = true
+}
+
+/// It can be pressed but does not give, like a slider's track.
+pub fn View.still<M>(mut v: View<M>) {
+    let i = v.current()
+    v.nodes[i].firm = true
+}
+
+/// Makes the last chip added send `msg` when clicked.
+pub fn View.last_taps<M>(mut v: View<M>, move msg: M) {
+    // The chip is the box; its text came after it.
+    if v.nodes.len() < 2 { return }
+    let i = v.nodes.len() - 2
+    v.nodes[i].press = .Some(move msg)
 }
 
 /// The entrance of the leaf just added.

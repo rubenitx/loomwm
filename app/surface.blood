@@ -609,6 +609,7 @@ fn Surface.relook<M>(mut s: Surface<M>, mut k: Kit, key: u64, now: u64) needs { 
 /// The button went down: what is under it gives a little.
 pub fn Surface.press<M>(mut s: Surface<M>, k: Kit, now: u64) needs { win.Os, std.Unsafe } {
     s.down = s.hover
+    if s.view.find(s.down) is .Some(i) { if s.view.nodes[i].firm { return } }
     if s.at.lookup(s.down) is .Some(at) {
         let n = s.shown[at]
         grow(k, mut n, n.look.scale * 0.965, PRESS, now, 0.0)

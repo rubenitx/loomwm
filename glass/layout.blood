@@ -64,30 +64,42 @@ fn measure<M>(mut v: View<M>, kids: Vec<Vec<u64>>, i: u64, max_w: f32, max_h: f3
         along = w
         across = h
     } else {
-        // Rows hand out the width left by the children that know theirs.
-        let left = inner_w
+        // In a row, the children that fill share what the others leave, so those go last.
+        let row = v.nodes[i].flow is .Row
+        let shares: f32 = 0.0
         for k in kids[i] {
-            measure(mut v, kids, k, if v.nodes[i].flow is .Row { left } else { inner_w }, max_h, scale)
-            let n = v.nodes[k].wants
             if v.nodes[k].frame.at.is_some() { continue }
-            match v.nodes[i].flow {
-                .Row => {
-                    along += n.w
-                    across = std.num.max(across, n.h)
-                    left = std.num.max(left - n.w - f.gap, 0.0)
-                }
-                .Column => {
-                    along = std.num.max(along, n.w)
-                    across += n.h
-                }
-                .Stack => {
-                    along = std.num.max(along, n.w)
-                    across = std.num.max(across, n.h)
-                }
-            }
             count += 1.0
+            if v.nodes[k].frame.w is .Fill(s) { shares += s }
         }
         let gaps = std.num.max(count - 1.0, 0.0) * f.gap
+        let left = std.num.max(inner_w - gaps, 0.0)
+        for pass in 0..2u64 {
+            for k in kids[i] {
+                let out = v.nodes[k].frame.at.is_some()
+                let share: f32 = if v.nodes[k].frame.w is .Fill(s) { s } else { 0.0 }
+                if (row && !out && share > 0.0) != (pass == 1) { continue }
+                let most = if !row || out { inner_w } else if pass == 1 { left * share / shares } else { left }
+                measure(mut v, kids, k, most, max_h, scale)
+                let n = v.nodes[k].wants
+                if out { continue }
+                match v.nodes[i].flow {
+                    .Row => {
+                        along += n.w
+                        across = std.num.max(across, n.h)
+                        if pass == 0 { left = std.num.max(left - n.w, 0.0) }
+                    }
+                    .Column => {
+                        along = std.num.max(along, n.w)
+                        across += n.h
+                    }
+                    .Stack => {
+                        along = std.num.max(along, n.w)
+                        across = std.num.max(across, n.h)
+                    }
+                }
+            }
+        }
         if v.nodes[i].flow is .Row { along += gaps }
         if v.nodes[i].flow is .Column { across += gaps }
     }

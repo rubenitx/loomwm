@@ -47,6 +47,8 @@ pub struct Frame {
     pub max_h: f32 = 100000.0
     /// Out of the flow, this far from the parent's corner.
     pub at: Option<(f32, f32)> = .None
+    /// Keeps its distance to the middle of the parent, not to its corner, while the parent changes size.
+    pub centred: bool = false
     /// Taller content scrolls inside, `offset` of it already past.
     pub scroll: bool = false
     pub offset: f32 = 0.0

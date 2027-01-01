@@ -1,8 +1,25 @@
 /// The light of an app: the colour its icon is remembered by, bright enough to read as light.
 namespace glass
 
-/// For icons without a colour of their own.
-pub const PLAIN_LIGHT: u32 = 0xFFFFF1DE
+/// For icons without a colour of their own: a lamp at home.
+pub const PLAIN_LIGHT: u32 = 0xFFFFC873
+
+/// A light as it has to be to be seen on a material: obsidian takes any, on porcelain the pale ones
+/// need more colour.
+pub fn shine(light: u32, t: Theme) -> u32 {
+    if t.dark { return light }
+    let r = ((light >> 16) & 255).to_f64()
+    let g = ((light >> 8) & 255).to_f64()
+    let b = (light & 255).to_f64()
+    let top = std.num.max(r, std.num.max(g, b))
+    let (r1, g1, b1) = (deeper(r, top), deeper(g, top), deeper(b, top))
+    let bright = (0.2126 * r1 + 0.7152 * g1 + 0.0722 * b1) / 255.0
+    let k = if bright > 0.72 { 0.72 / bright } else { 1.0 }
+    0xFF00_0000 | (to_byte(r1 * k / 255.0).to_u32() << 16) | (to_byte(g1 * k / 255.0).to_u32() << 8) | to_byte(b1 * k / 255.0).to_u32()
+}
+
+/// A channel farther from the strongest one: more colour, same brightness at the top.
+fn deeper(x: f64, top: f64) -> f64 { std.num.max(top - (top - x) * 1.45, 0.0) }
 
 /// The light of an icon given as premultiplied BGRA pixels.
 pub fn light_of(bgra: [u8]) -> u32 {
@@ -54,6 +71,38 @@ fn hue(r: f64, g: f64, b: f64, top: f64, chroma: f64) -> f64 {
     (if h < 0.0 { h + 6.0 } else { h }) / 6.0
 }
 
+/// Light in the air: a round glow of `side` pixels that fades to nothing, as premultiplied BGRA.
+pub fn halo(side: u32, rgb: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>((side * side * 4).to_u64())
+    let half = side.to_f64() / 2.0
+    for row in 0..side {
+        for col in 0..side {
+            let x = (col.to_f64() + 0.5 - half) / half
+            let y = (row.to_f64() + 0.5 - half) / half
+            let far = std.num.min(std.f64.sqrt(x * x + y * y), 1.0)
+            // Half a turn of a cosine, squared: no edge anywhere, not even at the rim.
+            let fall = 0.5 + 0.5 * std.f64.cos(far * 3.141_592_653_6)
+            let a = fall * fall * 0.62
+            for shift in [0u32, 8, 16] { out.push(to_byte(((rgb >> shift) & 255).to_f64() / 255.0 * a)) }
+            out.push(to_byte(a))
+        }
+    }
+    out
+}
+
+/// Straight RGBA as the premultiplied BGRA the compositor takes.
+pub fn premultiplied(rgba: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(rgba.len())
+    let i: u64 = 0
+    while i + 3 < rgba.len() {
+        let a = rgba[i + 3].to_u32()
+        for c in [2u64, 1, 0] { out.push(((rgba[i + c].to_u32() * a + 127) / 255).to_u8()) }
+        out.push(rgba[i + 3])
+        i += 4
+    }
+    out
+}
+
 /// `argb` with another opacity, 0..1.
 pub fn with_alpha(argb: u32, alpha: f32) -> u32 {
     (argb & 0x00FF_FFFF) | (to_byte(alpha.to_f64()).to_u32() << 24)
@@ -83,6 +132,24 @@ test "grey, empty and transparent icons give plain light" {
     assert light_of(flat(128, 128, 128, 100)) == PLAIN_LIGHT
     assert light_of([]) == PLAIN_LIGHT
     assert light_of([0, 0, 0, 0, 0, 0, 0, 0]) == PLAIN_LIGHT
+}
+
+test "straight pixels turn round and take their opacity" {
+    assert premultiplied([200, 100, 50, 255, 255, 255, 255, 0, 255, 0, 0, 128]) == [50, 100, 200, 255, 0, 0, 0, 0, 0, 0, 128, 128]
+}
+
+test "a halo is brightest in the middle and gone at the rim" {
+    let h = halo(40, 0xFF8040)
+    assert h.len() == 6400 && h[(20 * 40 + 20) * 4 + 3] > 150 && h[3] == 0 && h[(20 * 40) * 4 + 3] <= 1
+    assert h[(20 * 40 + 20) * 4 + 2] > h[(20 * 40 + 20) * 4]
+}
+
+test "on porcelain a pale light takes colour and on obsidian it stays" {
+    assert shine(PLAIN_LIGHT, OBSIDIAN) == PLAIN_LIGHT
+    let amber = shine(PLAIN_LIGHT, PORCELAIN)
+    assert (amber & 255) < 60 && ((amber >> 16) & 255) > 230
+    // White has no colour to take, so it is toned down.
+    assert ((shine(0xFFFFFFFF, PORCELAIN) >> 8) & 255) < 200
 }
 
 test "opacity replaces the alpha byte" {

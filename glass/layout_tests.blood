@@ -35,6 +35,21 @@ test "fill takes what is left, by shares" {
     }
 }
 
+test "text beside a control wraps in what the control leaves, whatever their order" {
+    provide { glass.Ruler.Plain } {
+        let v = glass.View.new<u32>()
+        v.row("option", glass.Frame { w: .Fixed(300.0), gap: 20.0 }, glass.Look {}) { v =>
+            v.column("words", glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v =>
+                v.text("thirty letters of description..", glass.Face { size: 10.0, wrap: true }, 0xFFFFFFFF)
+            }
+            v.block("control", glass.Frame { w: .Fixed(200.0), h: .Fixed(20.0) }, glass.Look {})
+        }
+        let out = laid(move v, 800.0, 600.0)
+        assert area(out, 2) == (0.0, 0.0, 80.0, 25.0)
+        assert area(out, 3).0 == 100.0
+    }
+}
+
 test "justify spreads, centres and ends" {
     provide { glass.Ruler.Plain } {
         for j in [glass.Justify.Between, .Center, .End] {

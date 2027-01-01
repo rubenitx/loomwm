@@ -82,6 +82,16 @@ test "wrapped text makes its column taller" {
     }
 }
 
+test "a line that does not fit says so, and one that wraps never does" {
+    let cut: fn(f32, bool) -> bool = { room, wrap =>
+        let v = glass.View.new<u64>()
+        v.row("island", glass.Frame { max_w: room }, glass.Look {}) { v => v.text("Visual Studio Code", glass.Face { size: 13.0, wrap }, 0) }
+        provide { glass.Ruler.Plain } { v = (move v).laid(1000.0, 100.0) }
+        v.nodes[1].cut
+    }
+    assert !cut(900.0, false) && cut(60.0, false) && !cut(60.0, true)
+}
+
 test "keys tell things apart by name, number and place" {
     let build: fn(u64) -> glass.View<u32> = { n =>
         let v = glass.View.new<u32>()

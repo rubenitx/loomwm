@@ -268,7 +268,7 @@ fn Surface.create<M>(mut s: Surface<M>, mut k: Kit, i: u64, x: f32, y: f32, w: f
     if node.frame.centred { layer.hang_from_middle() }
     layer.place(x, y)
     decorate(mut k, mut n, node.look, w, h, s.scale)
-    draw_leaf(mut k, mut n, node.kind, w, h, s.scale)
+    draw_leaf(mut k, mut n, node.kind, node.cut, w, h, s.scale)
     let sp = node.spring
     let d = node.delay
     match node.enter {
@@ -327,7 +327,7 @@ fn Surface.update<M>(mut s: Surface<M>, mut k: Kit, i: u64, at: u64, x: f32, y: 
     }
     if look != n.look || ow != w || oh != h { s.restyle(mut k, mut n, look, w, h, spring, now) }
     let drawn = n.drawn
-    draw_leaf(mut k, mut n, s.view.nodes[i].kind, w, h, s.scale)
+    draw_leaf(mut k, mut n, s.view.nodes[i].kind, s.view.nodes[i].cut, w, h, s.scale)
     // A picture that has taken its time comes in, instead of being suddenly there.
     if s.view.nodes[i].kind is .Picture { .. } && n.drawn != drawn { come(k, mut n, 0.0, look.fade, now, 0.0) }
     s.shown[at] = n
@@ -578,11 +578,11 @@ fn Surface.exact_corners<M>(mut s: Surface<M>, mut k: Kit, at: u64) needs { win.
 
 // ---------------------------------------------------------------- leaves
 
-fn draw_leaf(mut k: Kit, mut n: Shown, kind: glass.Kind, w: f32, h: f32, scale: f32) needs { win.Os, std.Unsafe } {
+fn draw_leaf(mut k: Kit, mut n: Shown, kind: glass.Kind, cut: bool, w: f32, h: f32, scale: f32) needs { win.Os, std.Unsafe } {
     match kind {
         .Box => {}
         .Text { text, face, color } => {
-            let what = glass.child_key(glass.name_key(text), face.weight.to_u64() * 4096 + (face.size * 8.0).to_u64() + (if face.wrap { w.to_u64() << 32 } else { 0 }))
+            let what = glass.child_key(glass.name_key(text), face.weight.to_u64() * 4096 + (face.size * 8.0).to_u64() + (if face.wrap || cut { w.to_u64() << 32 } else { 0 }))
             if what != n.drawn {
                 n.drawn = what
                 // A box rounded to pixels may be one narrower than its text, and that is no reason to cut it

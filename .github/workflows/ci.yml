@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+      - uses: anomalyco/blood/.github/actions/setup-blood@e81cbcb1b714fe58b5f7105029795fb684385674
       - run: blood check
       - run: blood test core glass app win cli
       - name: random use, and titles in any writing
@@ -28,9 +28,8 @@ jobs:
       - name: Blood
         shell: pwsh
         run: |
-          $v = (Select-String 'toolchain: "(.+)"' workspace.blood).Matches[0].Groups[1].Value
-          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$v/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP/blood.ps1"
-          & "$env:RUNNER_TEMP/blood.ps1" -Version $v
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/e81cbcb1b714fe58b5f7105029795fb684385674/tools/install/install.ps1 -OutFile "$env:RUNNER_TEMP/blood.ps1"
+          & "$env:RUNNER_TEMP/blood.ps1" -Version 0.0.29 -ExpectedSha256 d171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
       - name: build
         shell: pwsh

@@ -65,6 +65,8 @@ $t.Add_Tick({ if (Test-Path "$PSScriptRoot\dialog.txt") { Remove-Item "$PSScript
 $t.Start()
 [System.Windows.Forms.Application]::Run()
 '@
+# The machines of GitHub may come with this dialog open, which would have a place among the windows of the test.
+Get-Process SystemPropertiesPerformance -ErrorAction SilentlyContinue | Stop-Process -Force
 $host_ = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-File', $forms -PassThru
 foreach ($t in 1..60) { if ((Window 'W5') -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 500 }
 Start-Sleep -Seconds 1

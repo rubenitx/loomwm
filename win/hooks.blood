@@ -306,6 +306,8 @@ struct Block {
     eaten: u8 = 0
     escape: u8 = 0
     raw_mouse: u8 = 0
+    /// One of our own windows has the keyboard: see [[WM_OURS]].
+    ours: u8 = 0
 }
 
 fn cell<T>(at: u64) -> std.ffi.MutPtr<T> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<T>(BASE + at) }
@@ -368,6 +370,12 @@ pub fn Listener.stop(move l: Listener) needs { User, Kernel, Hook, std.Unsafe } 
     // A thread that will not end keeps its block: freeing it under its feet would be worse.
     if Hook.wait(l.thread, 2000) == 0 { let _ = Hook.free(BASE, 0, 0x8000) }
     let _ = Kernel.close(l.thread)
+}
+
+/// Says whether one of our own windows has the keyboard.
+pub fn Listener.ours(l: Listener, ours: bool) -> bool needs { User } {
+    // False while the thread is so new that it cannot be told anything.
+    User.post_thread_message(l.tid, WM_OURS, if ours { 1 } else { 0 }, 0) != 0
 }
 
 /// Presses and releases a key nobody uses while `mod` is still held, so letting go of Alt or
@@ -557,6 +565,25 @@ const WM_SYNC: u32 = 0x8011
 /// was sent from returns, so the callback would wait for itself until Windows gave up on it.
 const WM_TURN: u32 = 0x8012
 const WM_MASK: u32 = 0x8013
+/// Windows does not call a keyboard hook while a window of the process that reads raw input from the
+/// keyboard is in front. With keys remapped, the hook matters more: raw input stops while we have the
+/// keyboard, and the hook tells of the taps itself.
+const WM_OURS: u32 = 0x8014
+
+fn hear_ours(ours: bool) needs { User, Hook, std.Unsafe } {
+    let b = block()
+    let changes = b.remaps != 0 && (b.ours != 0) != ours
+    if changes {
+        // RIDEV_REMOVE, or RIDEV_INPUTSINK again.
+        let _ = Hook.raw_devices([RawDevice { usage: 6, flags: if ours { 1 } else { 0x100 }, hwnd: if ours { 0 } else { b.window } }], 1, 16)
+        cell<u32>(KEY_SEEN).write(Hook.ticks())
+        cell<u32>(KEY_RAW).write(Hook.ticks())
+        b.ours = if ours { 1 } else { 0 }
+    }
+    keep(b)
+    // Your key let go meanwhile is not heard.
+    if changes { drop_hold() }
+}
 
 fn later(message: u32, w: u64, l: i64) needs { User, Kernel } { let _ = User.post_thread_message(Kernel.current_thread(), message, w, l) }
 
@@ -594,6 +621,8 @@ fn serve() needs { User, Kernel, Hook, HookEntry, Entry, std.Unsafe } {
             send_wheel(m.lparam.to_i32(), m.wparam != 0)
         } else if m.message == WM_MASK && m.hwnd == 0 {
             mask_modifier()
+        } else if m.message == WM_OURS && m.hwnd == 0 {
+            hear_ours(m.wparam != 0)
         } else {
             let _ = User.dispatch_message(m)
         }
@@ -625,6 +654,8 @@ fn key_hook(code: i32, w: u64, l: i64) -> i64 {
 /// True to swallow the key.
 fn on_key(k: KeyEvent) -> bool needs { User, Kernel, Hook, std.Unsafe } {
     cell<u32>(KEY_SEEN).write(k.time)
+    // What we send in the place of another key is what goes on, and counts for a double tap.
+    if k.extra == OURS { tapped(k) }
     if k.extra == OURS || k.vk > 255 { return false }
     let is_down = (k.flags & 0x80) == 0
     let b = block()
@@ -647,11 +678,23 @@ fn on_key(k: KeyEvent) -> bool needs { User, Kernel, Hook, std.Unsafe } {
     }
     let sent = byte(SENT, k.vk)
     let to = if sent != 0 { sent } else { byte(REMAP, k.vk) }
-    if to == 0 || fake_ctrl(k.vk, k.scan) || !remapped(is_down, sent != 0, down(k.vk.to_i32())) { return false }
+    if to == 0 || fake_ctrl(k.vk, k.scan) || !remapped(is_down, sent != 0, down(k.vk.to_i32())) {
+        tapped(k)
+        return false
+    }
     // Written before sending: what we send comes back through this hook.
     set_byte(SENT, k.vk, if is_down { to } else { 0 })
     send_key(to, is_down)
     true
+}
+
+/// A key that goes on, while raw input cannot tell of it.
+fn tapped(k: KeyEvent) needs { User, std.Unsafe } {
+    let b = block()
+    if b.ours == 0 || k.vk == 0xE8 || k.vk > 255 { return }
+    let fired = b.tap.key(mod_bit(k.vk), (k.flags & 0x80) == 0, k.time)
+    if fired != 0 && (b.taps & fired) != 0 { note(b.control, 1, fired.to_i64()) }
+    keep(b)
 }
 
 @c_fn("loom_mouse_hook")

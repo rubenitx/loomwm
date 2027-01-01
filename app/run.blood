@@ -191,6 +191,7 @@ fn Running.rest(mut r: Running) needs { win.Os, std.Unsafe } {
 
 /// What is due between messages.
 fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    r.hands.front(r.is_open() || r.desk.far)
     r.drag_beat(now)
     r.show_landing(now)
     let arrived = false

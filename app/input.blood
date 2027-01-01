@@ -5,6 +5,8 @@ namespace app
 /// The input thread, and the window being dragged.
 pub struct Hands {
     priv ears: Option<win.Listener> = .None
+    /// What the input thread has been told of who has the keyboard.
+    priv ours: bool = false
     priv drag: Option<Drag> = .None
 }
 
@@ -53,6 +55,12 @@ pub fn Hands.due(h: Hands) -> Option<u64> { if h.drag is .Some(d) { .Some(d.next
 /// The window in the air, if one is being moved.
 pub fn Hands.carrying(h: Hands) -> Option<u64> { if h.drag is .Some(d) { if d.resize { .None } else { .Some(d.id) } } else { .None } }
 
+/// Tells the input thread when one of our windows takes the keyboard, or leaves it.
+pub fn Hands.front(mut h: Hands, ours: bool) needs { win.User } {
+    let .Some(l) = h.ears else { return }
+    if ours != h.ours && l.ours(ours) { h.ours = ours }
+}
+
 /// Which windows a `mod` click can take hold of.
 pub fn Hands.watch(h: Hands, s: loom.Scene) needs { std.Unsafe } {
     let ids: Vec<u64> = []
@@ -76,6 +84,7 @@ fn Running.listen_input(mut r: Running) needs { win.Os, std.Unsafe, std.sys.Stdi
     if r.paused { return }
     let .Some(w) = wants(r.desk.settings, r.control) else { return }
     if win.start_input(w) is .Some(l) {
+        r.hands.ours = false
         r.hands.ears = .Some(move l)
         r.hands.watch(r.desk.scene)
     } else {

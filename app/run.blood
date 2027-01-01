@@ -34,6 +34,9 @@ struct Running {
     start_menu: Vec<win.StartItem> = []
     /// The newest one. It takes the place of the other together with what the search has found in it.
     menu_read: Option<Vec<win.StartItem>> = .None
+    /// Who got the keyboard last, and its process. Nobody when it is there to take you to other windows.
+    front: u64 = 0
+    front_of: u32 = 0
     /// The first half of a character typed in the search, while the other one comes.
     half: u16 = 0
     /// When the Start menu was asked for.
@@ -1054,6 +1057,9 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
     match event {
         // EVENT_FOREGROUND. By the time we hear it, the focus may have moved on again.
         0x0003 => if win.User.foreground() == id {
+            let (had, whose) = (r.front, r.front_of)
+            r.front = if takes_elsewhere(id) { 0 } else { id }
+            r.front_of = win.process_of(id)
             // The overview has lost the keyboard to the Start menu, another program... It gets out of
             // the way, and leaves the keyboard where it is.
             if r.desk.far && win.class_of(id) != win.CLASS_NAME && r.turn_camera(false) {
@@ -1068,6 +1074,12 @@ fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outsi
                     r.gone(was, now)
                     return
                 }
+            }
+            // In an empty workspace, a panel or a note that belongs to none has closed, and Windows goes on to the
+            // next window there is, wherever it is.
+            if had != 0 && had != id && !win.is_there(had) && whose != win.process_of(id) && r.desk.is_unasked(id) {
+                r.desk.focus_real(false)
+                return
             }
             // A dialog stands for the window it belongs to.
             let owner = win.root_owner(id)

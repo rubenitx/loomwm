@@ -178,6 +178,18 @@ fn Desk.consider(mut d: Desk, id: u64) -> Option<loom.Opening> needs { win.Os } 
     .Some(loom.Opening { id, rect, floating: verdict.floating || rigid, space: verdict.space, share: verdict.share, least_w: least.x, least_h: least.y })
 }
 
+/// Whether a window is there to take you to others: the Start menu, Alt Tab, the taskbar, a launcher.
+pub fn takes_elsewhere(id: u64) -> bool needs { win.Os } {
+    let (path, _) = win.program_of(id)
+    is_of_the_shell(path) || loom.judge([], path[file_start(path)..].clone(), "", "").ignore
+}
+
+/// Whether nobody asked for a window that Windows has just given the keyboard to: it is out of sight, and
+/// where you are there is none.
+pub fn Desk.is_unasked(d: Desk, id: u64) -> bool {
+    d.scene.focus.is_none() && seat_in(d.scene, id) is .Some(s) && !s.shown
+}
+
 /// Whether a program is the desk of Windows itself. Without a frame, its windows are the Start menu, the task
 /// view, the widgets... and they come and go by themselves.
 fn is_of_the_shell(path: str) -> bool {

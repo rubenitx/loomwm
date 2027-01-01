@@ -12,6 +12,9 @@ Add-Type -Namespace E2E -Name W -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int w, int he, uint f);
 [DllImport("user32.dll")] public static extern System.IntPtr GetWindowLongPtrW(System.IntPtr h, int i);
+[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.IntPtr extra);
+[DllImport("user32.dll")] public static extern bool RegisterHotKey(System.IntPtr h, int id, uint mods, uint vk);
+[DllImport("user32.dll")] public static extern bool UnregisterHotKey(System.IntPtr h, int id);
 [DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
 [DllImport("kernel32.dll")] public static extern System.IntPtr OpenProcess(uint a, bool i, int pid);
 [DllImport("kernel32.dll")] public static extern System.IntPtr CreateRemoteThread(System.IntPtr p, System.IntPtr a, System.IntPtr s, System.IntPtr at, System.IntPtr arg, uint f, System.IntPtr id);
@@ -39,6 +42,8 @@ function Order { (State | Where-Object Kind -eq 'Tiled' | Sort-Object X | ForEac
 function Pin($h, [int]$to) { [void][E2E.W]::SetWindowPos($h, [IntPtr]$to, 0, 0, 0, 0, 0x13) }
 function On-Top($h) { ([E2E.W]::GetWindowLongPtrW($h, -20).ToInt64() -band 8) -ne 0 }
 function Away-And-Back($h, [switch]$Pinned) { [void][E2E.W]::ShowWindow($h, 6); Start-Sleep 1; if ($Pinned) { Pin $h -1 }; [void][E2E.W]::ShowWindow($h, 9); Start-Sleep 2 }
+function Win-D { foreach ($k in @(0x5B, 0), @(0x44, 0), @(0x44, 2), @(0x5B, 2)) { [E2E.W]::keybd_event($k[0], 0, $k[1], [IntPtr]::Zero); Start-Sleep -Milliseconds 30 }; Start-Sleep -Seconds 3 }
+function Alt-Left-Free { $free = [E2E.W]::RegisterHotKey([IntPtr]::Zero, 1, 1, 0x25); [void][E2E.W]::UnregisterHotKey([IntPtr]::Zero, 1); $free }
 function Running { @(Get-Process loomwm -ErrorAction SilentlyContinue).Count }
 function Out-Of-Sight {
   foreach ($t in 1..5) { $h = Window "W$t"; if ($h -ne [IntPtr]::Zero -and -not ([System.Windows.Forms.Screen]::FromHandle($h).Bounds.IntersectsWith((Rect $h)))) { "W$t" } }
@@ -51,6 +56,9 @@ $forms = "$Out\forms.ps1"
 Set-Content $forms @'
 Add-Type -AssemblyName System.Windows.Forms
 $all = foreach ($i in 1..5) { $f = New-Object System.Windows.Forms.Form; $f.Text = "W$i"; $f.StartPosition = 'Manual'; $f.Size = New-Object System.Drawing.Size 500, 400; $f.Location = New-Object System.Drawing.Point (40 * $i), (60 * $i); $f.Show(); $f }
+$t = New-Object System.Windows.Forms.Timer; $t.Interval = 200
+$t.Add_Tick({ if (Test-Path "$PSScriptRoot\dialog.txt") { Remove-Item "$PSScriptRoot\dialog.txt"; $d = New-Object System.Windows.Forms.Form; $d.Text = 'Dialog of W5'; $d.Size = New-Object System.Drawing.Size 300, 200; $d.StartPosition = 'CenterScreen'; $d.Show($all[4]) } })
+$t.Start()
 [System.Windows.Forms.Application]::Run()
 '@
 $host_ = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-File', $forms -PassThru
@@ -79,6 +87,13 @@ $shell = New-Object -ComObject Shell.Application; $before = Order
 Loom focus-first; Loom focus-right
 $shell.MinimizeAll(); Start-Sleep -Seconds 2; $gone = @(State).Count; $shell.UndoMinimizeALL(); Start-Sleep -Seconds 3
 Check 'everything minimised comes back in order, the keyboard not on the first' ($gone -eq 0 -and (Order) -eq $before) "$gone / $before / $(Order)"
+Win-D; $gone = @(State).Count; Win-D
+Check 'Win+D twice does the same' ($gone -eq 0 -and (Order) -eq $before) "$gone / $before / $(Order)"
+Loom focus-first; Set-Content "$Out\dialog.txt" 1; Start-Sleep -Seconds 2; Loom focus-last; Start-Sleep -Seconds 1; $d = Window 'Dialog of W5'
+Check 'a dialog of a window that was out of view is still in sight when that one comes' ($d -ne [IntPtr]::Zero -and [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.IntersectsWith((Rect $d))) "$(Rect $d)"
+[void][E2E.W]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Seconds 1
+Loom pause; $free = Alt-Left-Free; Loom pause; Start-Sleep -Seconds 1
+Check 'paused it lets go of the shortcuts, and resuming takes them back' ($free -and -not (Alt-Left-Free) -and (Order) -eq $before) "$free $(Alt-Left-Free) / $(Order)"
 # Win+D can bring the window you were in back above everything, which it never asked for.
 $w = Window (Front); Away-And-Back $w -Pinned
 Check 'a window that comes back on top by itself is taken back' ((Order) -eq $before -and -not (On-Top $w)) "$before / $(Order) / on top $(On-Top $w)"

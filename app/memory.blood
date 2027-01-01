@@ -10,6 +10,8 @@ pub fn desk_file() -> Store needs { std.sys.Fs, win.Os } {
 
 /// Writes down where every window is, only when that says something new.
 pub fn Running.keep_desk(mut r: Running) needs { std.sys.Fs, win.Os } {
+    // Nothing has been taken in yet: what was written last time still stands.
+    if r.desk.waiting { return }
     let text = r.desk.save()
     if text == r.memory.text { return }
     let old = std.mem.replace(mut r.memory.text, move text)

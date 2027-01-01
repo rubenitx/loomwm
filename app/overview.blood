@@ -310,7 +310,7 @@ fn many_spaces(bounds: loom.Rect, work: loom.Rect, scale: f64, n: u32, at: u32) 
 }
 
 /// How much of a card is between `top` and `bottom`, 0 to 1.
-fn in_sight(c: loom.Rect, top: i32, bottom: i32) -> f32 {
+fn part_seen(c: loom.Rect, top: i32, bottom: i32) -> f32 {
     std.num.max(std.num.min(c.bottom(), bottom) - std.num.max(c.y, top), 0).to_f32() / c.h.to_f32()
 }
 
@@ -343,7 +343,7 @@ test "C5 every workspace is framed: five whole on 16:9, and from there the edge 
                 let cut_above = false
                 let cut_below = false
                 for c in p.cards {
-                    let seen = in_sight(c.rect, top, bottom)
+                    let seen = part_seen(c.rect, top, bottom)
                     if c.here { assert seen == 1.0 }
                     if cards <= whole { assert seen == 1.0 && c.rect.y - (28.0 * scale.to_f32()).to_i32() >= top }
                     let cut = seen >= 0.2 && seen <= 0.8

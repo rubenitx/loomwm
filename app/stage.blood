@@ -117,6 +117,13 @@ pub fn Stage.has(s: Stage, id: u64) -> bool {
     false
 }
 
+/// The windows of ours with a part in the play, those on their way out aside.
+pub fn Stage.players(s: Stage) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for a in s.actors { if !a.fixed && !a.leaving { out.push(a.id) } }
+    out
+}
+
 /// Where a window is seen right now if it is on the move.
 pub fn Stage.seen(s: Stage, id: u64, now: u64) -> Option<loom.Rect> {
     for a in s.actors {
@@ -155,7 +162,7 @@ fn Stage.cast(s: Stage, mut k: Kit, id: u64, at: loom.Rect, focused: bool, bare:
         let art = k.shadow(if focused { .High } else { .Window }, r, 400.0, s.scale.to_f64())
         shade = k.c.layer()
         shade.fill_parent(art.reach)
-        shade.paint_with(k.c.masked(k.c.color(0xFF000000), art.nine))
+        wash(k, shade, 0xFF000000, art.nine)
         holder.add_top(shade)
     }
     let body = k.c.layer()
@@ -207,6 +214,8 @@ fn Stage.clear(mut s: Stage, k: Kit) needs { win.Os, std.Unsafe } {
     }
     let marks = std.mem.replace(mut s.marks, .None)
     if move marks is .Some(m) { m.close(k) }
+    // The writing stays in its layer after it is closed.
+    let _ = win.call(s.front.kids, win.abi.VISUAL_COLLECTION_REMOVE_ALL)
     s.actors.clear()
     s.cards.clear()
     s.wall = .None

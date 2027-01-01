@@ -10,6 +10,8 @@ Add-Type -Namespace E2E -Name W -MemberDefinition @"
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(System.IntPtr h, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int w, int he, uint f);
+[DllImport("user32.dll")] public static extern System.IntPtr GetWindowLongPtrW(System.IntPtr h, int i);
 [DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
 [DllImport("kernel32.dll")] public static extern System.IntPtr OpenProcess(uint a, bool i, int pid);
 [DllImport("kernel32.dll")] public static extern System.IntPtr CreateRemoteThread(System.IntPtr p, System.IntPtr a, System.IntPtr s, System.IntPtr at, System.IntPtr arg, uint f, System.IntPtr id);
@@ -34,6 +36,9 @@ function Astray {
   State | Where-Object { $_.Shown -and $_.X -lt $screen.Right -and ($_.X + $_.W) -gt 0 -and ([Math]::Abs($_.X - $_.RX) -gt 3 -or [Math]::Abs($_.Y - $_.RY) -gt 3 -or [Math]::Abs($_.W - $_.RW) -gt 40) }
 }
 function Order { (State | Where-Object Kind -eq 'Tiled' | Sort-Object X | ForEach-Object Title) -join ' ' }
+function Pin($h, [int]$to) { [void][E2E.W]::SetWindowPos($h, [IntPtr]$to, 0, 0, 0, 0, 0x13) }
+function On-Top($h) { ([E2E.W]::GetWindowLongPtrW($h, -20).ToInt64() -band 8) -ne 0 }
+function Away-And-Back($h, [switch]$Pinned) { [void][E2E.W]::ShowWindow($h, 6); Start-Sleep 1; if ($Pinned) { Pin $h -1 }; [void][E2E.W]::ShowWindow($h, 9); Start-Sleep 2 }
 function Running { @(Get-Process loomwm -ErrorAction SilentlyContinue).Count }
 function Out-Of-Sight {
   foreach ($t in 1..5) { $h = Window "W$t"; if ($h -ne [IntPtr]::Zero -and -not ([System.Windows.Forms.Screen]::FromHandle($h).Bounds.IntersectsWith((Rect $h)))) { "W$t" } }
@@ -70,8 +75,16 @@ Check 'another workspace and back' (-not (Astray)) (Astray | Out-String)
 
 'habits of Windows'
 $shell = New-Object -ComObject Shell.Application; $before = Order
+# Not the first: Windows brings back the window that had the keyboard its own way.
+Loom focus-first; Loom focus-right
 $shell.MinimizeAll(); Start-Sleep -Seconds 2; $gone = @(State).Count; $shell.UndoMinimizeALL(); Start-Sleep -Seconds 3
-Check 'everything minimised comes back in order' ($gone -eq 0 -and (Order) -eq $before) "$gone / $before / $(Order)"
+Check 'everything minimised comes back in order, the keyboard not on the first' ($gone -eq 0 -and (Order) -eq $before) "$gone / $before / $(Order)"
+# Win+D can bring the window you were in back above everything, which it never asked for.
+$w = Window (Front); Away-And-Back $w -Pinned
+Check 'a window that comes back on top by itself is taken back' ((Order) -eq $before -and -not (On-Top $w)) "$before / $(Order) / on top $(On-Top $w)"
+Pin $w -1; Away-And-Back $w
+Check 'one that was pinned when it left is left alone' ((On-Top $w) -and @(State).Count -eq 4) "$(Order) / on top $(On-Top $w)"
+Pin $w -2; Away-And-Back $w
 Loom focus-first; $w = Window (Front); [void][E2E.W]::ShowWindow($w, 3); Start-Sleep -Seconds 2
 Check 'the maximise button is full width' ((State | Where-Object Focus).W -gt ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width * 0.9) -and -not (Astray)) (State | Where-Object Focus | Out-String)
 Loom wide; $last = Front; [void][E2E.W]::PostMessageW((Window $last), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Seconds 2

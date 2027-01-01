@@ -125,6 +125,15 @@ pub fn tuck(hwnd: u64, away: bool) needs { User, Dwm } {
     let _ = User.show_window_async(hwnd, if away { 7 } else { 4 })
 }
 
+/// Whether it stays above every normal window.
+pub fn is_on_top(hwnd: u64) -> bool needs { User } { (User.get_window_long(hwnd, GWL_EXSTYLE) & EX_TOPMOST.to_i64()) != 0 }
+
+/// Takes it down from there, in its own time and without touching the keyboard.
+pub fn off_top(hwnd: u64) needs { User } {
+    let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS
+    let _ = User.set_window_pos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+}
+
 /// Whether we may move a window: Windows does not let us touch those of a program run as administrator
 /// unless we are too.
 pub fn can_move(hwnd: u64) -> bool needs { User } {

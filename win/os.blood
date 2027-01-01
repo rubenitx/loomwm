@@ -69,6 +69,7 @@ pub shareable extern service User {
     fn allow_foreground(pid: u32) -> i32 = "AllowSetForegroundWindow"
     fn ask_limits(hwnd: u64, msg: u32, w: u64, mut limits: Limits, flags: u32, ms: u32, mut result: u64) -> u64 = "SendMessageTimeoutW"
     fn set_property(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW"
+    fn get_property(hwnd: u64, @ptr name: [u16]) -> u64 = "GetPropW"
     fn placement(hwnd: u64, mut p: Placement) -> i32 = "GetWindowPlacement"
     fn set_placement(hwnd: u64, p: Placement) -> i32 = "SetWindowPlacement"
 }

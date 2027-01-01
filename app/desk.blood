@@ -48,6 +48,8 @@ pub struct Desk {
     pub world: loom.World
     pub settings: loom.Settings
     priv known: Map<u64, Known>
+    /// Windows put aside that were not on top of everything when they left.
+    priv level: Vec<u64> = []
     pub programs: Map<u64, Program>
     pub stages: Vec<Stage> = []
     /// What the screen shows now.
@@ -215,6 +217,9 @@ pub fn Desk.adopt_all(mut d: Desk, saved: str) needs { win.Os } {
 
 /// A window may have appeared, or come back. True when we took it in.
 pub fn Desk.appeared(mut d: Desk, id: u64) -> bool needs { win.Os } {
+    // Windows can bring one back on top of everything (the one you were in, with Win+D). Nobody pins a
+    // window that is out of sight, so it did not ask for it. It is taken in at the next look.
+    if d.level.contains(id) && d.world.is_shelved(id) && win.is_on_top(id) { win.off_top(id) }
     let .Some(o) = d.consider(id) else { return false }
     d.watch_process(id)
     if d.world.is_shelved(id) { d.world.unshelve(o) } else { d.world.open(o) }
@@ -227,7 +232,10 @@ pub fn Desk.left(mut d: Desk, id: u64) -> bool needs { win.Os } {
     let .Some(k) = d.known.lookup(id) else { return false }
     if k.tucked && !gone { return false }
     let _ = d.known.remove(id)
-    if gone { d.world.close(id) } else { d.world.shelve(id) }
+    d.level.retain { x => x != id }
+    if gone { return d.world.close(id) }
+    if !win.is_on_top(id) { d.level.push(id) }
+    d.world.shelve(id)
 }
 
 /// Many programs put a new window where it was the last time, a moment after it appears. We listen to

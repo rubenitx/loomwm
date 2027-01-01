@@ -53,6 +53,16 @@ pub fn Strand.open(k: Kit, m: loom.Monitor) -> Strand needs { win.Os, std.Unsafe
     s
 }
 
+/// The islands leave the way they came.
+pub fn Strand.farewell(mut s: Strand, mut k: Kit, now: u64) needs { win.Os, std.Unsafe, glass.Ruler } {
+    let v = glass.View.new<Tap>()
+    v.stack("bar", glass.Frame { w: .Fill(1.0), h: .Fill(1.0) }, glass.Look {}) { v =>
+        // The places they were in stay; what was in them goes.
+        for side in ["left", "middle", "right"] { v.row(side, glass.Frame { w: .Fill(1.0) }, glass.Look {}) { v => v.enters(.Cut) } }
+    }
+    s.ui.show(mut k, move v, s.bounds.w, (CANVAS_H * s.scale).to_i32(), now)
+}
+
 /// Asks the shell to keep the top of the monitor free for the islands.
 pub fn Strand.reserve(s: Strand) needs { win.Os } {
     let b = s.bounds

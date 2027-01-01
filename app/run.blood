@@ -840,13 +840,15 @@ fn Running.describe(r: Running) -> str needs { win.Os } {
     out
 }
 
-fn Running.finish(mut r: Running) needs { win.Os, std.Unsafe } {
+fn Running.finish(mut r: Running) needs { win.Os, std.Unsafe, glass.Ruler } {
     r.hands.stop()
     r.hint.close(r.kit)
     for h in r.hooks { let _ = win.User.unhook_events(h) }
     let _ = r.desk.stop_watching(std.u64.MAX)
     let _ = win.User.deregister_shell_hook(r.control)
+    for s in mut r.strands { s.farewell(mut r.kit, win.now_ns()) }
     r.desk.give_back()
+    win.Kernel.sleep(210)
     r.aura.close()
     r.dress_taskbar(.Standard)
     r.hush_windows(false)

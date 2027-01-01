@@ -173,6 +173,17 @@ pub fn Strip.reveal(mut s: Strip, f: Stage) {
     s.view = std.num.clamp(s.view, 0, total - inner)
 }
 
+/// The monitor or the gap is another one: the focused column keeps its place along the view, so that a
+/// column that was at an edge stays at it.
+pub fn Strip.refit(mut s: Strip, from: Stage, to: Stage) {
+    if s.columns.is_empty() { return }
+    let was = s.reaches(from)[s.focus]
+    let now = s.reaches(to)[s.focus]
+    let room = (from.inner_w() - was.w).to_i64()
+    let left = if room <= 0 { 0 } else { ((was.x - s.view).to_i64() * (to.inner_w() - now.w).to_i64() / room).to_i32() }
+    s.view = now.x - left
+}
+
 /// Splits `total` pixels in proportion to `weights`, gaps in between, leaving no pixel behind.
 fn split(total: i32, gap: i32, tiles: Vec<Tile>) -> Vec<Reach> {
     let n = tiles.len()

@@ -70,6 +70,20 @@ fn remember(mut w: World, monitor: str, number: u32) {
 /// The monitors as the system reports them now. Spaces of a missing monitor wait on the primary
 /// one and return with it. An empty list is ignored.
 pub fn World.set_monitors(mut w: World, move list: Vec<Monitor>) {
+    let was = stages(w)
+    w.move_to(move list, was)
+}
+
+/// The stage of every workspace, by its number.
+fn stages(w: World) -> Vec<(u32, Stage)> {
+    let out: Vec<(u32, Stage)> = []
+    if w.monitors.is_empty() { return out }
+    for s in 0..w.spaces.len() { out.push((w.spaces[s].number, stage_of(w, s))) }
+    out
+}
+
+/// Sets the monitors, `was` being the stages the workspaces had until now.
+fn World.move_to(mut w: World, move list: Vec<Monitor>, was: Vec<(u32, Stage)>) {
     let sorted = ordered(move list)
     if sorted.is_empty() { return }
     let from = current_number(w)
@@ -101,11 +115,17 @@ pub fn World.set_monitors(mut w: World, move list: Vec<Monitor>) {
         let n = pick_shown(mut w, m, taken)
         w.shown.push(n)
     }
+    for (number, before) in was {
+        let .Some(s) = space_index(w, number) else { continue }
+        let after = stage_of(w, s)
+        w.spaces[s].strip.refit(before, after)
+    }
     finish(mut w, from)
 }
 
 /// New settings for what is already open.
 pub fn World.configure(mut w: World, move layout: Layout) {
+    let was = stages(w)
     w.layout = move layout
     for s in 0..w.spaces.len() {
         let name: Option<str> = .None
@@ -117,5 +137,5 @@ pub fn World.configure(mut w: World, move layout: Layout) {
     }
     if w.monitors.is_empty() { return }
     let list = w.monitors.clone()
-    w.set_monitors(move list)
+    w.move_to(move list, was)
 }

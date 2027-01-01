@@ -186,8 +186,15 @@ pub fn takes_elsewhere(id: u64) -> bool needs { win.Os } {
 
 /// Whether nobody asked for a window that Windows has just given the keyboard to: it is out of sight, and
 /// where you are there is none.
-pub fn Desk.is_unasked(d: Desk, id: u64) -> bool {
-    d.scene.focus.is_none() && seat_in(d.scene, id) is .Some(s) && !s.shown
+pub fn is_unasked(s: loom.Scene, id: u64) -> bool { s.focus.is_none() && seat_in(s, id) is .Some(x) && !x.shown }
+
+test "in an empty workspace nobody asked for a window of another one" {
+    let w = loom.World.new(loom.Layout {})
+    w.set_monitors([loom.Monitor { id: 7, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }])
+    assert w.open(loom.Opening { id: 1 }) && !is_unasked(w.scene(), 1)
+    assert w.run(.Space(2)) == .Changed && is_unasked(w.scene(), 1) && !is_unasked(w.scene(), 9)
+    // With a window to be in, Windows goes on to the one that was before it, or the user says which.
+    assert w.open(loom.Opening { id: 2 }) && !is_unasked(w.scene(), 1) && !is_unasked(w.scene(), 2)
 }
 
 /// Whether a program is the desk of Windows itself. Without a frame, its windows are the Start menu, the task

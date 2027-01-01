@@ -992,6 +992,10 @@ fn Running.title_changed(mut r: Running, now: u64) needs { Outside, std.Unsafe, 
 }
 
 fn Running.happened(mut r: Running, event: u32, id: u64, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
+    // EVENT_FOREGROUND. An island that has lost the keyboard to another program gets out of the way, as the
+    // overview does: deaf, Esc would not close it. The message that says so to our window is not enough,
+    // because it can be read before Windows has finished handing the keyboard over.
+    if event == 0x0003 && r.is_open() && win.User.foreground() == id && win.class_of(id) != win.CLASS_NAME { r.fold(now) }
     if r.paused { return }
     match event {
         // EVENT_FOREGROUND. By the time we hear it, the focus may have moved on again.

@@ -6,6 +6,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
     ffi: Ffi {
         symbols: ["@indirect"]
+        // No console window when it is started from the Start menu.
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     deps: [

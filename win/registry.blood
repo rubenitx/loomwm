@@ -37,7 +37,7 @@ pub fn starts_with_windows() -> bool needs { Registry } {
     v.is_empty() || v[0] % 2 == 0
 }
 
-pub fn start_with_windows(on: bool) needs { Registry, Kernel } {
+pub fn start_with_windows(on: bool) needs { Registry, Proc } {
     let _ = Registry.delete_value(CURRENT_USER, wide(RUN_APPROVED), wide(CLASS_NAME))
     if !on {
         let _ = Registry.delete_value(CURRENT_USER, wide(RUN), wide(CLASS_NAME))
@@ -45,11 +45,4 @@ pub fn start_with_windows(on: bool) needs { Registry, Kernel } {
     }
     let line = wide("\"${own_path()}\"")
     let _ = Registry.write_value(CURRENT_USER, wide(RUN), wide(CLASS_NAME), 1, line, (line.len() * 2).to_u32())
-}
-
-/// Where this program is.
-pub fn own_path() -> str needs { Kernel } {
-    let buf: Vec<u16> = Vec.filled(1024, 0)
-    let n = Kernel.module_path(0, mut buf, 1024)
-    text_from(buf, n.to_u64())
 }

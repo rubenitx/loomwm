@@ -50,12 +50,13 @@ struct Running {
     load: (u64, u64)
     /// The volume, for a moment after it has changed.
     loud: Option<(f32, bool)> = .None
+    guard: Guard
 }
 
 /// Posted to the control window by `loomc`: `wparam` is the index in [[loom.Command.every]].
-pub const WM_COMMAND_INDEX: u32 = 0x8002
-/// Asks for a description of everything in `state.txt`, for tests and bug reports.
-pub const WM_DUMP: u32 = 0x8003
+pub const WM_COMMAND_INDEX: u32 = win.WM_COMMAND_INDEX
+/// Asks for a description of everything, for `loomc state`, tests and bug reports.
+pub const WM_DUMP: u32 = win.WM_DUMP
 const SECOND: u64 = 1_000_000_000
 
 fn note(r: Running, text: str) needs { std.sys.Stdio } { if r.log { std.sys.Stdio.eprintln(text) } }
@@ -69,6 +70,7 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
         desk: Desk.new(move settings), kit: move kit, control, log
         lang: loom.Lang.from_locale(win.locale_name()), typing: win.create(.Panel, "loomwm search", 0, 0, 1, 1)
         shell_message: win.User.register_message(win.wide("SHELLHOOK"))
+        guard: Guard.start()
     }
     let _ = win.User.register_shell_hook(control)
     for (lo, hi) in [(win.EVENT_FOREGROUND, win.EVENT_FOREGROUND), (win.EVENT_DRAG_START, win.EVENT_DRAG_END), (win.EVENT_MINIMIZE_START, win.EVENT_MINIMIZE_END), (win.EVENT_CLOAKED, win.EVENT_UNCLOAKED)] {
@@ -76,6 +78,8 @@ pub fn run(move kit: Kit, move store: Store, log: bool) -> u8 needs { Outside, s
     }
     r.bind_keys()
     r.screens_changed()
+    // The strip is reserved already: dying while adopting must still release it.
+    r.guard.note(r.places())
     r.desk.adopt_all()
     r.refresh(win.now_ns())
     if r.store.fresh {
@@ -159,6 +163,7 @@ fn Running.beat(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Rul
 /// Makes screen, keyboard and islands match the model.
 fn Running.refresh(mut r: Running, now: u64) needs { Outside, std.Unsafe, glass.Ruler } {
     r.desk.arrange(mut r.kit, now)
+    r.guard.note(r.places())
     if !r.desk.far && !r.is_open() { r.desk.focus_real() }
     if r.desk.scene.focus is .Some(id) {
         r.recent.retain { x => x != id }
@@ -284,9 +289,15 @@ fn Running.hear(mut r: Running, m: win.Msg) needs { Outside, std.Unsafe, glass.R
         if m.message == r.shell_message { r.shell(m.wparam.to_u32(), m.lparam.to_u64(), now) }
         if m.message == WM_COMMAND_INDEX {
             let all = loom.Command.every()
-            if m.wparam < all.len() { r.obey(all[m.wparam], now) }
+            if m.wparam < all.len() {
+                note(r, "command ${all[m.wparam].name()}")
+                r.obey(all[m.wparam], now)
+            }
         }
-        if m.message == WM_DUMP { r.describe() }
+        if m.message == WM_DUMP {
+            let text = r.describe()
+            if m.wparam == 0 { std.sys.Stdio.eprintln(text.trim_end()) } else { win.send_text(m.wparam, text) }
+        }
         if m.message == win.WM_RELAY + win.WM_DISPLAYCHANGE || m.message == win.WM_RELAY + win.WM_SETTINGCHANGE || m.message == win.WM_RELAY + win.WM_DPICHANGED {
             r.stale_haze = true
             let light = win.system_is_light()
@@ -613,15 +624,17 @@ fn Running.bind_keys(mut r: Running) needs { win.Os } {
 }
 
 /// A plain account of what we think is going on.
-fn Running.describe(r: Running) needs { win.Os, std.sys.Stdio } {
+fn Running.describe(r: Running) -> str needs { win.Os } {
     let d = r.desk
-    for m in d.world.monitors { std.sys.Stdio.eprintln("monitor ${m.name} ${m.bounds} work ${m.work} scale ${m.scale} shows ${d.world.shown_on(m.id) ?? 0}") }
+    let out: str = ""
+    for m in d.world.monitors { out.push("monitor ${m.name} ${m.bounds} work ${m.work} scale ${m.scale} shows ${d.world.shown_on(m.id) ?? 0}\n") }
     for s in d.scene.seats {
         let real = to_rect(win.frame_of(s.id))
         let name = if d.program_of(s.id) is .Some(p) { p.name.clone() } else { "?" }
         let mark = if d.scene.focus == .Some(s.id) { "*" } else { " " }
-        std.sys.Stdio.eprintln("$mark w${s.space} ${s.kind} shown=${s.shown} want ${s.rect.x},${s.rect.y} ${s.rect.w}x${s.rect.h} real ${real.x},${real.y} ${real.w}x${real.h} $name | ${win.title_of(s.id)}")
+        out.push("$mark w${s.space} ${s.kind} shown=${s.shown} want ${s.rect.x},${s.rect.y} ${s.rect.w}x${s.rect.h} real ${real.x},${real.y} ${real.w}x${real.h} $name | ${win.title_of(s.id)}\n")
     }
+    out
 }
 
 fn Running.finish(mut r: Running) needs { win.Os, std.Unsafe } {
@@ -633,4 +646,5 @@ fn Running.finish(mut r: Running) needs { win.Os, std.Unsafe } {
     for (_, h) in r.lenses { let _ = win.User.destroy_window(h) }
     let _ = win.User.destroy_window(r.typing)
     let _ = win.User.destroy_window(r.control)
+    r.guard.goodbye()
 }

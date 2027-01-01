@@ -471,10 +471,24 @@ pub fn Desk.faces(d: Desk) -> Vec<(u64, u32)> {
 pub fn Desk.give_back(mut d: Desk) needs { win.Os } {
     for s in d.scene.seats {
         let .Some(k) = d.known.lookup(s.id) else { continue }
-        let m = d.bounds_of(s.monitor)
-        let at = if s.shown && s.rect.touches(m) { s.rect.kept_in(m) } else { k.before.kept_in(m) }
-        seat(s.id, at, k.trim, false)
+        seat(s.id, d.home_of(s, k), k.trim, false)
     }
+}
+
+/// Where a window is left when we are not there to move it: visible, on its own monitor.
+fn Desk.home_of(d: Desk, s: loom.Seat, k: Known) -> loom.Rect {
+    let m = d.bounds_of(s.monitor)
+    if s.shown && s.rect.touches(m) { s.rect.kept_in(m) } else { k.before.kept_in(m) }
+}
+
+/// [[Desk.home_of]] for every window, for the guardian.
+pub fn Desk.places(d: Desk) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for s in d.scene.seats {
+        let .Some(k) = d.known.lookup(s.id) else { continue }
+        out.push(Place { id: s.id, trim: k.trim, at: d.home_of(s, k) })
+    }
+    out
 }
 
 // ---------------------------------------------------------------- focus

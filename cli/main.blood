@@ -1,0 +1,125 @@
+/// `loomc`: loomwm from the command line.
+namespace cli
+
+const VERSION: str = "0.2.0"
+
+pub const DONE: u8 = 0
+pub const NOT_RUNNING: u8 = 1
+pub const NOT_A_COMMAND: u8 = 2
+
+/// How long a running loomwm has to answer.
+const PATIENCE_NS: u64 = 3_000_000_000
+
+@derive(Copy, Eq, Show)
+enum Ask { Do(loom.Command), List, State, Help, Version, Unknown }
+
+fn ask(args: [str]) -> Ask {
+    if args.len() != 1 { return .Unknown }
+    match args[0] {
+        "list" => .List
+        "state" => .State
+        "--help" => .Help
+        "--version" => .Version
+        word => if loom.Command.parse(word) is .Some(c) { .Do(c) } else { .Unknown }
+    }
+}
+
+const HELP: str = """
+loomc <command>    tell the running loomwm to do it
+loomc list         every command and what it does
+loomc state        monitors and windows as loomwm sees them
+loomc --help
+loomc --version
+
+Exit code: 0 done, 1 loomwm is not running, 2 not a command.
+"""
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, std.sys.SystemStdio, std.sys.SystemEnv, win.Os } {
+        let args = std.os.args()
+        match ask(args.view_of()) {
+            .Do(c) => {
+                let told = if loom.Command.every().find_index(|x| x == c) is .Some(i) { win.tell(i) } else { false }
+                if told { DONE } else { not_running() }
+            }
+            .State => print_state()
+            .List => {
+                let _ = std.sys.Stdio.write_out(listing(loom.Lang.from_locale(win.locale_name()))) ?? ()
+                DONE
+            }
+            .Help => {
+                let _ = std.sys.Stdio.write_out(HELP) ?? ()
+                DONE
+            }
+            .Version => {
+                let _ = std.sys.Stdio.write_out("loomc $VERSION\n") ?? ()
+                DONE
+            }
+            .Unknown => {
+                std.sys.Stdio.eprintln("loomc: not a command. \"loomc list\" shows them all.")
+                NOT_A_COMMAND
+            }
+        }
+    }
+}
+
+fn not_running() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("loomc: loomwm is not running")
+    NOT_RUNNING
+}
+
+/// Every command and what it does.
+fn listing(l: loom.Lang) -> str {
+    let out: str = ""
+    for c in loom.Command.every() {
+        let name = c.name()
+        out.push("$name${" ".repeat(28 - std.num.min(name.len(), 27))}${l.command(c)}\n")
+    }
+    out
+}
+
+/// Asks the running loomwm what it sees (see `win.WM_DUMP`) and brings the answer here.
+fn print_state() -> u8 needs { win.Os, std.Unsafe, std.sys.Stdio } {
+    let control = win.control_window()
+    let reply = win.reply_window()
+    if control == 0 || reply == 0 || win.User.post_message(control, win.WM_DUMP, reply, 0) == 0 { return not_running() }
+    let until = win.now_ns() + PATIENCE_NS
+    let none: Vec<u64> = [0]
+    let m = win.Msg {}
+    while win.now_ns() < until {
+        // The answer is sent, not posted: it is handled while we look for messages.
+        let _ = win.User.wait_for_input(0, none, 50, 0x04FF, 4)
+        while win.User.peek_message(mut m, 0, 0, 0, 1) != 0 { let _ = win.User.dispatch_message(m) }
+        if win.reply_text(reply) is .Some(text) {
+            let _ = std.sys.Stdio.write_out("${text.trim_end()}\n") ?? ()
+            return DONE
+        }
+    }
+    std.sys.Stdio.eprintln("loomc: loomwm did not answer")
+    NOT_RUNNING
+}
+
+test "every command name is a request to do it" {
+    for c in loom.Command.every() {
+        let args: Vec<str> = [c.name()]
+        assert ask(args.view_of()) == .Do(c)
+    }
+}
+
+test "the words loomc keeps for itself" {
+    assert ask(["list"]) == .List
+    assert ask(["state"]) == .State
+    assert ask(["--help"]) == .Help
+    assert ask(["--version"]) == .Version
+}
+
+test "anything else is not a command" {
+    assert ask([]) == .Unknown
+    assert ask(["fly"]) == .Unknown
+    assert ask(["workspace-10"]) == .Unknown
+    assert ask(["quit", "now"]) == .Unknown
+}
+
+test "scripts can rely on the exit codes" {
+    assert DONE == 0 && NOT_RUNNING == 1 && NOT_A_COMMAND == 2
+}

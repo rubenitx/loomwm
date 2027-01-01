@@ -2,8 +2,17 @@ namespace app
 
 pub fn main() -> u8 {
     provide { std.Unsafe, Outside } {
+        let args = std.os.args()
+        if !args.is_empty() && args[0] == "--guardian" { return keep_watch(args) }
+        // Starting it again, as the Start menu does, shows the settings of the one already running.
+        if !win.first_instance("Local\\loomwm") {
+            if loom.Command.every().find_index(|c| c == .Settings) is .Some(i) { let _ = win.tell(i) }
+            return 0
+        }
+        // A run after a crash goes on in the log that tells of it.
+        if !win.stderr_redirected() { win.log_to_file(history_of(args).is_empty()) }
         let log = false
-        for a in std.os.args() { if a == "--log" { log = true } }
+        for a in args { if a == "--log" { log = true } }
         if !win.register_class() { return 2 }
         let .Some(kit) = Kit.open() else { return 3 }
         let p = kit.p

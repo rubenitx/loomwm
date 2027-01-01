@@ -1,0 +1,264 @@
+/// Processes and the little they share: one instance, a block of memory that outlives its writer, the
+/// log, and text sent from one to another.
+namespace win
+
+@derive(Copy)
+@repr(C)
+pub struct StartupInfo {
+    pub size: u32 = 104
+    pub reserved: u64 = 0
+    pub desktop: u64 = 0
+    pub title: u64 = 0
+    pub place: [u32; 7] = [0; 7]
+    /// `STARTF_USESTDHANDLES` with no handles: the child starts with none, not with stale numbers of ours.
+    pub flags: u32 = 0x100
+    pub show: u32 = 0
+    pub reserved2: u64 = 0
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub error: u64 = 0
+}
+
+@derive(Copy, Default)
+@repr(C)
+pub struct ProcessInfo {
+    pub process: u64 = 0
+    pub thread: u64 = 0
+    pub pid: u32 = 0
+    pub tid: u32 = 0
+}
+
+/// `COPYDATASTRUCT`.
+@derive(Copy)
+@repr(C)
+pub struct CopyData {
+    pub kind: u64 = 0
+    pub size: u32 = 0
+    pub data: u64 = 0
+}
+
+@target(os: "windows")
+pub shareable extern service Proc {
+    fn module_path(module: u64, @ptr mut path: [u16], cap: u32) -> u32 = "GetModuleFileNameW"
+    fn environment(@ptr name: [u16], @ptr mut value: [u16], cap: u32) -> u32 = "GetEnvironmentVariableW"
+    fn create_process(app: u64, @ptr mut command: [u16], process_attrs: u64, thread_attrs: u64, inherit: i32, flags: u32, env: u64, dir: u64, startup: StartupInfo, mut out: ProcessInfo) -> i32 = "CreateProcessW"
+    fn duplicate(from: u64, handle: u64, to: u64, mut out: u64, access: u32, inherit: i32, options: u32) -> i32 = "DuplicateHandle"
+    fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    fn create_mutex(attrs: u64, owned: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn create_mapping(file: u64, attrs: u64, protect: u32, high: u32, low: u32, @ptr name: [u16]) -> u64 = "CreateFileMappingW"
+    fn open_mapping(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenFileMappingW"
+    fn map_view(mapping: u64, access: u32, high: u32, low: u32, bytes: u64) -> u64 = "MapViewOfFile"
+    fn barrier() = "FlushProcessWriteBuffers"
+    fn std_handle(which: i32) -> u64 = "GetStdHandle"
+    fn set_std_handle(which: i32, handle: u64) -> i32 = "SetStdHandle"
+    fn file_type(handle: u64) -> u32 = "GetFileType"
+    fn create_directory(@ptr path: [u16], attrs: u64) -> i32 = "CreateDirectoryW"
+    fn move_file(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW"
+    fn create_file(@ptr path: [u16], access: u32, share: u32, attrs: u64, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn read_memory(process: u64, from: u64, mut out: CopyData, bytes: u64, read: u64) -> i32 = "ReadProcessMemory"
+    fn copy_memory(to: u64, from: u64, bytes: u64) = "RtlMoveMemory"
+    fn free(at: u64) -> u64 = "LocalFree"
+    fn send_data(hwnd: u64, msg: u32, w: u64, data: CopyData, flags: u32, ms: u32, mut result: u64) -> u64 = "SendMessageTimeoutW"
+}
+
+@target(os: "windows")
+pub shareable extern service Reply {
+    @c_symbol("loom_reply") fn procedure() -> std.ffi.CFn<u64>
+}
+
+// ---------------------------------------------------------------- processes
+
+/// The path of the program that is running.
+pub fn own_path() -> str needs { Proc } {
+    let buf: Vec<u16> = Vec.filled(1024, 0)
+    let n = Proc.module_path(0, mut buf, 1024)
+    text_from(buf, n.to_u64())
+}
+
+/// Starts a program without handing it any of our handles. Its process handle, 0 when it failed.
+pub fn start(command: str) -> u64 needs { Proc, Kernel } {
+    let line = wide(command)
+    let out = ProcessInfo {}
+    if Proc.create_process(0, mut line, 0, 0, 0, 0, 0, 0, StartupInfo {}, mut out) == 0 { return 0 }
+    let _ = Kernel.close(out.thread)
+    out.process
+}
+
+/// Gives another process its own hold on one of our handles, so what it names outlives us.
+pub fn lend(handle: u64, process: u64) needs { Proc } {
+    let theirs: u64 = 0
+    // -1 is this process; 2: DUPLICATE_SAME_ACCESS.
+    let _ = Proc.duplicate(0xFFFF_FFFF_FFFF_FFFF, handle, process, mut theirs, 0, 0, 2)
+}
+
+/// Sleeps until that process ends. Its exit code; nothing when it could not be opened, so it is gone.
+pub fn wait_for_end(pid: u32) -> Option<u32> needs { Proc, Kernel } {
+    // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    let process = Kernel.open_process(0x0010_1000, 0, pid)
+    if process == 0 { return .None }
+    let _ = Proc.wait(process, 0xFFFF_FFFF)
+    let code: u32 = 0
+    let ok = Proc.exit_code(process, mut code)
+    let _ = Kernel.close(process)
+    if ok == 0 { .None } else { .Some(code) }
+}
+
+/// True for the first process that asks with this name, as long as it lives.
+pub fn first_instance(name: str) -> bool needs { Proc } {
+    let mutex = Proc.create_mutex(0, 0, wide(name))
+    // Whoever owns it makes the wait time out (258); a dead owner leaves it free to take.
+    mutex == 0 || Proc.wait(mutex, 0) != 258
+}
+
+// ---------------------------------------------------------------- shared memory
+
+/// A block of words shared by name. It is never unmapped: it lasts as long as the process.
+@derive(Copy)
+pub struct Section {
+    pub handle: u64 = 0
+    /// Where it is mapped, 0 when it could not be.
+    pub at: u64 = 0
+}
+
+pub fn share(name: str, words: u64) -> Section needs { Proc } {
+    // -1: backed by the page file; 4: PAGE_READWRITE.
+    let handle = Proc.create_mapping(0xFFFF_FFFF_FFFF_FFFF, 0, 4, 0, (words * 8).to_u32(), wide(name))
+    mapped(handle, words)
+}
+
+pub fn look(name: str, words: u64) -> Section needs { Proc } {
+    // 6: FILE_MAP_READ | FILE_MAP_WRITE
+    mapped(Proc.open_mapping(6, 0, wide(name)), words)
+}
+
+fn mapped(handle: u64, words: u64) -> Section needs { Proc } {
+    if handle == 0 { return Section {} }
+    Section { handle, at: Proc.map_view(handle, 6, 0, 0, words * 8) }
+}
+
+/// Writes words from `first` on. Whoever reads after our death sees these before anything written later.
+pub fn write_words(s: Section, first: u64, words: [u64]) needs { Proc, std.Unsafe } {
+    if s.at == 0 { return }
+    let p = std.ffi.MutPtr.from_raw<u64>(s.at)
+    Proc.barrier()
+    for i in 0..words.len() { p.write_at(first + i, words[i]) }
+    Proc.barrier()
+}
+
+pub fn read_words(s: Section, first: u64, n: u64) -> Vec<u64> needs { std.Unsafe } {
+    let out: Vec<u64> = []
+    if s.at == 0 { return out }
+    let p = std.ffi.MutPtr.from_raw<u64>(s.at)
+    for i in 0..n { out.push(p.read_at(first + i)) }
+    out
+}
+
+// ---------------------------------------------------------------- the log
+
+/// `%LOCALAPPDATA%\loomwm`, created if it was not there.
+fn log_folder() -> str needs { Proc } {
+    let buf: Vec<u16> = Vec.filled(1024, 0)
+    let n = Proc.environment(wide("LOCALAPPDATA"), mut buf, 1024)
+    if n == 0 || n >= 1024 { return "" }
+    let local = text_from(buf, n.to_u64())
+    let folder = "$local\\loomwm"
+    let _ = Proc.create_directory(wide(folder), 0)
+    folder
+}
+
+/// Whether what we write to stderr already goes to a file or a pipe.
+pub fn stderr_redirected() -> bool needs { Proc } {
+    let h = Proc.std_handle(-12)
+    if h == 0 || h == 0xFFFF_FFFF_FFFF_FFFF { return false }
+    let kind = Proc.file_type(h)
+    // 1: disk, 3: pipe.
+    kind == 1 || kind == 3
+}
+
+/// Sends our stderr, trap messages included, to the end of `log.txt`. A `fresh` run first keeps the
+/// previous log as `log.old.txt`.
+pub fn log_to_file(fresh: bool) needs { Proc } {
+    let folder = log_folder()
+    if folder.is_empty() { return }
+    let log = wide("$folder\\log.txt")
+    // 1: MOVEFILE_REPLACE_EXISTING
+    if fresh { let _ = Proc.move_file(log, wide("$folder\\log.old.txt"), 1) }
+    // 4: FILE_APPEND_DATA, so two processes can write it; 7: share everything; 4: OPEN_ALWAYS.
+    let file = Proc.create_file(log, 4, 7, 0, 4, 0x80, 0)
+    if file != 0xFFFF_FFFF_FFFF_FFFF { let _ = Proc.set_std_handle(-12, file) }
+}
+
+// ---------------------------------------------------------------- talking to the running one
+
+/// Posted to the control window of the running loomwm: `wparam` is the index in `loom.Command.every`.
+pub const WM_COMMAND_INDEX: u32 = 0x8002
+/// Asks it what it thinks is going on. `wparam` is the [[reply_window]] to tell, or 0 to print it.
+pub const WM_DUMP: u32 = 0x8003
+
+/// The message window of the loomwm that is running, 0 when there is none.
+pub fn control_window() -> u64 needs { User } {
+    for h in top_windows() {
+        if class_of(h) == CLASS_NAME && title_of(h) == "loomwm control" { return h }
+    }
+    0
+}
+
+/// Asks the running loomwm to run the command with that index. False when there is none.
+pub fn tell(command: u64) -> bool needs { User } {
+    let control = control_window()
+    if control == 0 { return false }
+    // It may need the focus for what it opens, and only we can hand it over.
+    let pid: u32 = 0
+    let _ = User.get_window_thread_process(control, mut pid)
+    let _ = User.allow_foreground(pid)
+    User.post_message(control, WM_COMMAND_INDEX, command, 0) != 0
+}
+
+/// Sends text to a window made by [[reply_window]]. Gives up on one that does not answer.
+pub fn send_text(to: u64, text: str) needs { Proc, Kernel, std.Unsafe } {
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let at = Kernel.local_alloc(0x40, n + 1)
+    if at == 0 { return }
+    let p = std.ffi.MutPtr.from_raw<u8>(at)
+    for i in 0..n { p.write_at(i, bytes[i]) }
+    let result: u64 = 0
+    // 0x004A: WM_COPYDATA; 2: SMTO_ABORTIFHUNG.
+    let _ = Proc.send_data(to, 0x004A, 0, CopyData { size: n.to_u32(), data: at }, 2, 1000, mut result)
+    let _ = Proc.free(at)
+}
+
+/// The data of `WM_COPYDATA` is only there during the call, so it is copied and left on the window.
+@c_fn("loom_reply")
+fn reply_procedure(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 needs { User, Kernel, Proc } {
+    if msg != 0x004A { return User.def_window_proc(hwnd, msg, w, l) }
+    // Our own memory, read this way because a callback cannot follow a raw pointer.
+    let head = CopyData {}
+    if Proc.read_memory(0xFFFF_FFFF_FFFF_FFFF, l.to_u64(), mut head, 24, 0) == 0 { return 0 }
+    // Zeroed and one longer: the text ends at its first zero.
+    let copy = Kernel.local_alloc(0x40, head.size.to_u64() + 1)
+    if copy == 0 { return 0 }
+    Proc.copy_memory(copy, head.data, head.size.to_u64())
+    let _ = User.set_window_long(hwnd, GWL_USERDATA, copy.to_i64())
+    1
+}
+
+/// A message-only window that waits for one text.
+pub fn reply_window() -> u64 needs { User, Kernel, Reply, std.Unsafe } {
+    let name = "loomwm reply"
+    let instance = Kernel.module_handle(0)
+    let _ = User.register_class(WndClassEx { wndproc: std.ffi.CFn.raw(Reply.procedure()), instance, class_name: pinned(name) })
+    // -3: HWND_MESSAGE
+    User.create_window(0, wide(name), wide(name), 0, 0, 0, 0, 0, 0xFFFF_FFFF_FFFF_FFFD, 0, instance, 0)
+}
+
+/// The text that arrived at a [[reply_window]], if one has.
+pub fn reply_text(hwnd: u64) -> Option<str> needs { User, std.Unsafe } {
+    let at = User.get_window_long(hwnd, GWL_USERDATA).to_u64()
+    if at == 0 { return .None }
+    let p = std.ffi.MutPtr.from_raw<u8>(at)
+    let bytes: Vec<u8> = []
+    while p.read_at(bytes.len()) != 0 { bytes.push(p.read_at(bytes.len())) }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}

@@ -20,6 +20,14 @@ pub struct Spot {
     pub near: loom.Rect
 }
 
+/// Whose a window is. So small, its content hardly tells.
+pub struct Tag {
+    pub id: u64
+    /// Number of its picture; 0 until it has been read.
+    pub icon: u64
+    pub name: str
+}
+
 pub struct Plan {
     pub zoom: f32
     pub cards: Vec<Card>
@@ -37,29 +45,31 @@ pub const CAMERA: motion.Spring = motion.Spring { duration: 0.36, bounce: 0.0 }
 /// Logical pixels above the first workspace, where its name is, and below the last.
 const HEAD: i32 = 42
 const FOOT: i32 = 22
+/// How far above its card a name starts.
+const NAME_UP: f32 = 26.0
 
 fn scaled(n: i32, z: f32) -> i32 { (n.to_f32() * z).round().to_i32() }
 
-/// How far the camera goes for `cards` workspaces, and the pixels between them. One or two leave it
-/// where where you are and where you could go fit whole; each one more takes it a step back, to five.
-fn frame(bounds: loom.Rect, work: loom.Rect, scale: f32, cards: i32) -> (f32, i32) {
-    let many = std.num.clamp(cards, 2, 5)
+/// How far the camera goes for `whole` workspaces and, with `fresh`, the card of the one that does not
+/// exist yet, a third as tall; and the pixels between cards. One or two leave it where where you are
+/// and where you could go fit whole; each one more takes it a step back, to five.
+fn frame(bounds: loom.Rect, work: loom.Rect, scale: f32, whole: i32, fresh: bool) -> (f32, i32) {
+    let many = std.num.clamp(whole + (if fresh { 1 } else { 0 }), 2, 5)
     let gap = scaled(GAPS[(many - 2).to_u64()], scale)
     let tall = std.num.max(bounds.h, 1).to_f32()
-    if many == 2 {
-        let room = work.h - scaled(HEAD + GAPS[0] + FOOT, scale)
-        return (std.num.clamp(room.to_f32() / 2.0 / tall, 0.2, 0.42), gap)
-    }
+    // What has to fit, in thirds of a card.
+    let thirds = if !fresh { 3 * many } else if whole < 5 { 3 * whole + 1 } else { 15 }
     let room = work.h - scaled(HEAD + FOOT, scale) - gap * (many - 1)
-    (std.num.clamp((room / many).to_f32() / tall, FARTHEST, 0.42), gap)
+    let least: f32 = if many == 2 { 0.2 } else { FARTHEST }
+    (std.num.clamp((room * 3 / thirds).to_f32() / tall, least, 0.42), gap)
 }
 
-/// Where the first of `n` cards `tall` goes, and how far apart they are, looking at number `at`. All
-/// of them in the middle when they fit; else, wherever there are more, the card at that edge is seen cut
-/// in half.
-fn paged(work: loom.Rect, scale: f32, tall: i32, gap: i32, n: i32, at: i32) -> (i32, i32) {
+/// Where the first of `n` cards goes, and how far apart they are, looking at number `at`: each is
+/// `tall`, and the last one `last`. All of them in the middle when they fit; else, wherever there are
+/// more, the card at that edge is seen cut in half.
+fn paged(work: loom.Rect, scale: f32, tall: i32, last: i32, gap: i32, n: i32, at: i32) -> (i32, i32) {
     let (from, to) = (work.y + scaled(HEAD, scale), work.bottom() - scaled(FOOT, scale))
-    let all = n * (tall + gap) - gap
+    let all = (n - 1) * (tall + gap) + last
     if all <= to - from { return (from + (to - from - all) / 2, tall + gap) }
     let (a, b) = (work.y, work.bottom())
     let whole = std.num.clamp((b - a) / (tall + scaled(GAPS[3], scale)) - 1, 1, std.num.max(n - 1, 1))
@@ -68,8 +78,8 @@ fn paged(work: loom.Rect, scale: f32, tall: i32, gap: i32, n: i32, at: i32) -> (
     if first == 0 { return (from, (b - tall / 2 - from) / whole) }
     // At the end, the last one at the bottom and the one before the first cut above.
     if first == n - whole {
-        let step = (to - a - tall / 2) / whole
-        return (to - tall - (n - 1) * step, step)
+        let step = (to - a - last + tall / 2) / whole
+        return (to - last - (n - 1) * step, step)
     }
     let step = (b - a) / (whole + 1)
     (a - tall / 2 - (first - 1) * step, step)
@@ -100,12 +110,12 @@ pub fn overview(w: loom.World, scene: loom.Scene, monitor: u64) -> Plan {
     // One more, empty, to drop something in or to start afresh.
     let more = !numbers.is_empty() && last == numbers[numbers.len() - 1] && last < loom.LAST_SPACE
     let cards = numbers.len().to_i32() + (if more { 1 } else { 0 })
-    let (zoom, gap) = frame(bounds, work, scale, cards)
+    let (zoom, gap) = frame(bounds, work, scale, numbers.len().to_i32(), more)
     let out = Plan { zoom, cards: [], spots: [] }
     let cw = scaled(bounds.w, zoom)
     let ch = scaled(bounds.h, zoom)
     let left = bounds.x + (bounds.w - cw) / 2
-    let (top, step) = paged(work, scale, ch, gap, cards, here.to_i32())
+    let (top, step) = paged(work, scale, ch, if more { ch / 3 } else { ch }, gap, cards, here.to_i32())
     for i in 0..numbers.len() {
         let n = numbers[i]
         let row = i.to_i32() - here.to_i32()
@@ -126,18 +136,20 @@ pub fn overview(w: loom.World, scene: loom.Scene, monitor: u64) -> Plan {
             }
         }
     }
-    if more { out.cards.push(Card { number: next_free(w, last), name: "", rect: loom.Rect.of(left, top + numbers.len().to_i32() * step, cw, ch), here: false, fresh: true }) }
+    if more { out.cards.push(Card { number: next_free(w, last), name: "", rect: loom.Rect.of(left, top + numbers.len().to_i32() * step, cw, ch / 3), here: false, fresh: true }) }
     out
 }
 
 test "a pile that fits is in the middle, and one that does not is seen to go on" {
     let work = loom.Rect.of(0, 0, 1000, 1000)
-    assert paged(work, 1.0, 200, 30, 3, 0) == (180, 230)
+    assert paged(work, 1.0, 200, 200, 30, 3, 0) == (180, 230)
+    // A short last card takes only its room.
+    assert paged(work, 1.0, 200, 66, 30, 3, 0) == (247, 230)
     // Seven: at the start the first where its name is read, in the middle halves at both ends, and at the end the last one low.
-    assert paged(work, 1.0, 200, 30, 7, 0) == (42, 286)
-    let (top, step) = paged(work, 1.0, 200, 30, 7, 3)
+    assert paged(work, 1.0, 200, 200, 30, 7, 0) == (42, 286)
+    let (top, step) = paged(work, 1.0, 200, 200, 30, 7, 3)
     assert top + step == -100 && top + 5 * step == 1000 - 100
-    let (end, by) = paged(work, 1.0, 200, 30, 7, 6)
+    let (end, by) = paged(work, 1.0, 200, 200, 30, 7, 6)
     assert end + 6 * by == 978 - 200
 }
 
@@ -178,9 +190,9 @@ pub fn Plan.card_at(p: Plan, x: i32, y: i32) -> Option<u32> {
     .None
 }
 
-/// What is written over the picture: the name of each workspace, the light around the window you
-/// are on and what it is.
-pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>, app_name: str, title: str, light: u32, dropping: Option<loom.Rect>, lang: loom.Lang) -> glass.View<u32> {
+/// What is written over the picture: the name of each workspace, whose each window is, the light around
+/// the one you are on and what it is about.
+pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, tags: Vec<Tag>, focus: Option<u64>, title: str, light: u32, dropping: Option<loom.Rect>, lang: loom.Lang) -> glass.View<u32> {
     let t = glass.OBSIDIAN
     let v = glass.View.new<u32>()
     v.springs_all(CAMERA)
@@ -189,19 +201,19 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>
         for c in p.cards {
             let x = (c.rect.x - bounds.x).to_f32() / scale
             let y = (c.rect.y - bounds.y).to_f32() / scale
-            v.item(c.number.to_u64(), .Row, glass.Frame { at: .Some((x + 2.0, y - 28.0)), gap: 8.0, align: .Center }, glass.Look { fade: if c.here { 1.0 } else { 0.62 } }) { v =>
-                v.enters(.Rise(10.0), 0.05)
-                if c.fresh {
-                    v.glyph(.Plus, 14.0, t.ink2)
-                    v.text(lang.say("Nuevo escritorio", "New workspace"), glass.Face { size: 13.0, weight: 550 }, t.ink2)
-                } else {
-                    v.text("${c.number}", glass.Face { size: 14.0, weight: 650 }, t.ink)
-                    if !c.name.is_empty() { v.text(c.name, glass.Face { size: 14.0, weight: 500 }, t.ink2) }
-                }
-            }
+            // The one that does not exist yet has no screen to show: what it is goes inside.
             if c.fresh {
                 let (w, h) = (c.rect.w.to_f32() / scale, c.rect.h.to_f32() / scale)
-                v.block("fresh", glass.Frame { at: .Some((x, y)), w: .Fixed(w), h: .Fixed(h) }, glass.Look { top: 0x12FFFFFF, radius: 16.0, rim: 0.25 })
+                v.row("fresh", glass.Frame { at: .Some((x, y)), w: .Fixed(w), h: .Fixed(h), gap: 8.0, align: .Center, justify: .Center }, glass.Look { top: 0x12FFFFFF, radius: 16.0, rim: 0.25 }) { v =>
+                    v.glyph(.Plus, 14.0, t.ink2)
+                    v.text(lang.say("Nuevo escritorio", "New workspace"), glass.Face { size: 13.0, weight: 550 }, t.ink2)
+                }
+                continue
+            }
+            v.item(c.number.to_u64(), .Row, glass.Frame { at: .Some((x + 2.0, y - NAME_UP)), gap: 8.0, align: .Center }, glass.Look { fade: if c.here { 1.0 } else { 0.62 } }) { v =>
+                v.enters(.Rise(10.0), 0.05)
+                v.text("${c.number}", glass.Face { size: 14.0, weight: 650 }, t.ink)
+                if !c.name.is_empty() { v.text(c.name, glass.Face { size: 14.0, weight: 500 }, t.ink2) }
             }
         }
         if dropping is .Some(r) {
@@ -212,31 +224,58 @@ pub fn overview_marks(p: Plan, bounds: loom.Rect, scale: f32, focus: Option<u64>
                 v.springs(motion.Spring { duration: 0.20, bounce: 0.0 })
             }
         }
-        let .Some(id) = focus else { return }
-        for s in p.spots {
-            if s.id != id { continue }
-            let r = s.drawn(p.zoom)
-            let x = (r.x - bounds.x).to_f32() / scale
-            let y = (r.y - bounds.y).to_f32() / scale
-            let w = r.w.to_f32() / scale
-            let h = r.h.to_f32() / scale
-            light_around(mut v, r, bounds, scale, light, 1.0)
-            // Small cards have narrow windows and little room under them: what it is keeps its size, wider
-            // than its window, and rides on its lower edge instead of covering the name below.
-            let far = p.cards.len() > 2
-            let under = if p.cards.len() > 1 { (p.cards[1].rect.y - p.cards[0].rect.bottom()).to_f32() / scale } else { 100.0 }
-            let wide = if far { std.num.max(w, 420.0) } else { w }
-            let at = (x - (wide - w) / 2.0, if under < 46.0 { y + h - 28.0 } else { y + h + 8.0 })
-            v.row("what", glass.Frame { at: .Some(at), w: .Fixed(wide), justify: .Center }, glass.Look {}) { v =>
-                v.enters(.Rise(6.0), 0.26)
-                v.row("pill", glass.Frame { h: .Fixed(30.0), pad: glass.Edges.xy(14.0, 0.0), gap: 8.0, align: .Center, max_w: 420.0 }, glass.Look { top: t.body, bottom: t.body_low, radius: 15.0, rim: t.rim, depth: .Island }) { v =>
-                    v.text(app_name, glass.Face { size: 13.0, weight: 650 }, t.ink)
-                    if !title.is_empty() { v.text(title, glass.Face { size: 13.0, weight: 480 }, t.ink2) }
-                }
+        // The one you are on goes last, above the others.
+        for on in [false, true] {
+            for s in p.spots {
+                if (focus == .Some(s.id)) != on { continue }
+                let r = s.drawn(p.zoom)
+                if on { light_around(mut v, r, bounds, scale, light, 1.0) }
+                for x in tags { if x.id == s.id { tag_view(mut v, x, r, pill_at(p, r, bounds, scale), if on { .Some(title.clone()) } else { .None }, bounds, scale) } }
             }
         }
     }
     v
+}
+
+/// A little island on the lower edge of a window with the icon of its program, which opens with its name
+/// and title while you are on it.
+fn tag_view(mut v: glass.View<u32>, x: Tag, r: loom.Rect, place: (f32, f32), title: Option<str>, bounds: loom.Rect, scale: f32) {
+    let t = glass.OBSIDIAN
+    let (top, tall) = place
+    // In small cards windows are narrow: what it is keeps its size, wider than its window.
+    let wide = std.num.max(r.w.to_f32() / scale, PILL_MOST)
+    let middle = (r.center_x() - bounds.x).to_f32() / scale
+    let side = tall * 0.6
+    let air = (tall - side) / 2.0
+    v.item(x.id, .Row, glass.Frame { at: .Some((middle - wide / 2.0, top)), w: .Fixed(wide), justify: .Center }, glass.Look {}) { v =>
+        v.enters(.Rise(6.0), 0.18)
+        v.row("pill", glass.Frame { h: .Fixed(tall), pad: glass.Edges { left: air, right: if title.is_some() { 14.0 } else { air }, ..glass.Edges {} }, gap: 8.0, align: .Center, max_w: PILL_MOST }, glass.Look { top: t.body, bottom: t.body_low, radius: tall / 2.0, rim: t.rim, depth: .Island, clip: true }) { v =>
+            if x.icon != 0 { v.picture(x.icon, side, glass.Look {}) } else { v.glyph(.Window, side, t.ink2) }
+            if title is .Some(about) {
+                v.text(x.name, glass.Face { size: 13.0, weight: 650 }, t.ink)
+                if !about.is_empty() { v.text(about, glass.Face { size: 13.0, weight: 480 }, t.ink2) }
+            }
+        }
+    }
+}
+const PILL_MOST: f32 = 440.0
+
+/// Where the pill of a window drawn at `r` goes, in logical units: it rides on the lower edge, covering
+/// 18 of them, and is shorter when the name of the workspace below leaves no room for all of it.
+fn pill_at(p: Plan, r: loom.Rect, bounds: loom.Rect, scale: f32) -> (f32, f32) {
+    let edge = r.bottom()
+    let below: Option<loom.Rect> = .None
+    for c in p.cards {
+        if c.rect.y >= r.center_y() {
+            if below.is_none() { below = .Some(c.rect) }
+        } else {
+            // A floating window may hang out of its card.
+            edge = std.num.min(r.bottom(), c.rect.bottom())
+        }
+    }
+    let bottom = (edge - bounds.y).to_f32() / scale
+    let room: f32 = if below is .Some(c) { (c.y - bounds.y).to_f32() / scale - NAME_UP - bottom - 2.0 } else { 12.0 }
+    (bottom - 18.0, std.num.clamp(18.0 + room, 20.0, 30.0))
 }
 
 fn light_around(mut v: glass.View<u32>, r: loom.Rect, bounds: loom.Rect, scale: f32, light: u32, fade: f32) {
@@ -269,10 +308,11 @@ test "every window is drawn inside or beside its own card" {
     let p = overview(w, w.scene(), 7)
     assert p.cards.len() == 3 && p.cards[2].fresh && p.cards[2].number == 3
     assert p.spots.len() == 3
-    // The workspace you are on is in the middle of what the islands and the taskbar leave.
+    // The pile is in the middle of what the islands and the taskbar leave.
     for c in p.cards {
-        if c.here { assert c.number == 2 && (c.rect.center_x() - 960).abs() <= 1 && (c.rect.center_y() - 548).abs() <= 1 }
+        if c.here { assert c.number == 2 && (c.rect.center_x() - 960).abs() <= 1 }
     }
+    assert (p.cards[0].rect.y - (44 + 42) - (44 + 988 - 22 - p.cards[2].rect.bottom())).abs() <= 1
     let s = p.spots[2]
     assert s.id == 3 && p.cards[1].rect.contains(s.rect.x + 4, s.rect.y + 4)
     assert s.near == w.scene().seats[2].rect
@@ -332,9 +372,10 @@ test "C5 every workspace is framed: five whole on 16:9, and from there the edge 
                 let cards = p.cards.len()
                 assert cards == std.num.min(n.to_u64() + 1, 9)
                 if at == 1 {
-                    // One step back for the third, the fourth and the fifth; from there on, no further.
-                    if cards >= 3 && cards <= whole { assert p.zoom < before }
-                    if cards > 5 { assert p.zoom == before } else { assert p.zoom <= before }
+                    // One step back for the second, the third, the fourth and the fifth; from there on,
+                    // no further.
+                    if n >= 2 && n.to_u64() <= whole { assert p.zoom < before }
+                    if n > 5 { assert p.zoom == before } else { assert p.zoom <= before }
                     before = p.zoom
                 }
                 let (top, bottom) = (work.y, work.bottom())
@@ -356,10 +397,10 @@ test "C5 every workspace is framed: five whole on 16:9, and from there the edge 
                         if cut { cut_below = true }
                     }
                 }
-                if cards > whole {
+                if n.to_u64() > whole {
                     let here: u64 = at.to_u64()
                     if here <= 1 { assert cut_below }
-                    if here >= n.to_u64() && cards > whole + 1 { assert cut_above }
+                    if here >= n.to_u64() { assert cut_above }
                 }
                 if hidden_above { assert cut_above }
                 if hidden_below { assert cut_below }
@@ -368,9 +409,57 @@ test "C5 every workspace is framed: five whole on 16:9, and from there the edge 
     }
 }
 
-test "C5 with one or two workspaces the camera goes as far as it always did" {
-    let w = many_spaces(loom.Rect.of(0, 0, 1920, 1080), loom.Rect.of(0, 44, 1920, 988), 1.0, 1, 1)
-    let p = overview(w, w.scene(), 7)
-    assert p.zoom == (988.0f32 - 120.0) / 2.0 / 1080.0
-    assert p.cards[1].rect.y - p.cards[0].rect.bottom() == 56
+fn stepped_back(n: u32) -> Plan {
+    let w = many_spaces(loom.Rect.of(0, 0, 1920, 1080), loom.Rect.of(0, 44, 1920, 988), 1.0, n, 1)
+    overview(w, w.scene(), 7)
+}
+
+test "the new workspace is a card a third as tall, and the camera stays that much closer" {
+    // As far as it goes with one, and from 0.18 to some 0.22 with three.
+    assert stepped_back(1).zoom == 0.42
+    let p = stepped_back(3)
+    assert p.zoom > 0.218 && p.zoom < 0.23
+    for c in p.cards { assert c.rect.w == p.cards[0].rect.w && c.rect.h == (if c.fresh { p.cards[0].rect.h / 3 } else { p.cards[0].rect.h }) }
+    // All of it in the middle, and five whole ones still fit.
+    assert (p.cards[0].rect.y - (44 + 42) - (44 + 988 - 22 - p.cards[3].rect.bottom())).abs() <= 1
+    for c in stepped_back(4).cards { assert part_seen(c.rect, 44, 1032) == 1.0 }
+}
+
+test "the pill of a window covers little of it and never touches the name below" {
+    let full = loom.Rect.of(0, 0, 1920, 1080)
+    for (work, scale) in [(loom.Rect.of(0, 44, 1920, 988), 1.0f64), (loom.Rect.of(0, 55, 1920, 1025), 1.25), (loom.Rect.of(0, 66, 1920, 942), 1.5)] {
+        for n in 1..=7u32 {
+            for at in 1..=n {
+                let w = many_spaces(full, work, scale, n, at)
+                let p = overview(w, w.scene(), 7)
+                let k = scale.to_f32()
+                let checked = false
+                provide { glass.Ruler.Plain } {
+                    let tags: Vec<Tag> = p.spots.map(|s| Tag { id: s.id, icon: 7, name: "Edge" })
+                    let v = overview_marks(p, full, k, tags, .Some(at.to_u64()), "On looms", 0xFFFFFFFF, .None, .Es).laid(1920.0 / k, 1080.0 / k, k)
+                    for i in 0..v.nodes.len() {
+                        if !(v.nodes[i].look.depth is .Island) { continue }
+                        let pill = v.place_of(i)
+                        // The window it rides on: a line of writing makes it longer.
+                        let mine = false
+                        for s in p.spots {
+                            let r = s.drawn(p.zoom)
+                            let bottom = r.bottom().to_f32() / k
+                            if bottom - pill.y > 18.01 || pill.y >= bottom { continue }
+                            assert (pill.x + pill.w / 2.0 - r.center_x().to_f32() / k).abs() < 1.0 && pill.h >= 20.0 && (pill.w > pill.h + 1.0) == (s.id == at.to_u64())
+                            mine = true
+                        }
+                        assert mine
+                        for j in 0..v.nodes.len() {
+                            if !(v.nodes[j].kind is .Text { .. }) || v.nodes[j].parent == i { continue }
+                            let word = v.place_of(j)
+                            if word.y >= pill.y { assert word.y >= pill.y + pill.h }
+                        }
+                        checked = true
+                    }
+                }
+                assert checked
+            }
+        }
+    }
 }

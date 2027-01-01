@@ -430,6 +430,7 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
     let battery = win.battery()
     for i in 0..r.strands.len() {
         let b = bar_of(r.desk, r.strands[i].monitor, r.peek, r.calls)
+        if b.window != 0 { b.title = tidy_title(win.title_of(b.window), b.app_name) }
         b.clock = clock.clone()
         b.date = date.clone()
         b.battery = battery
@@ -453,8 +454,8 @@ fn Running.draw_islands(mut r: Running, now: u64) needs { Outside, std.Unsafe, g
     }
 }
 
-/// What the islands of a monitor say.
-fn bar_of(d: Desk, monitor: u64, peek: u64, calls: Vec<u64>) -> Bar needs { win.User } {
+/// What the islands of a monitor say, but for the title of `window`, which Windows has.
+fn bar_of(d: Desk, monitor: u64, peek: u64, calls: Vec<u64>) -> Bar {
     let shown = d.world.shown_on(monitor) ?? 1
     let here = d.world.focused_monitor() == .Some(monitor)
     let groups: Vec<Group> = []
@@ -469,18 +470,16 @@ fn bar_of(d: Desk, monitor: u64, peek: u64, calls: Vec<u64>) -> Bar needs { win.
         if cells.is_empty() && s.number != shown && s.name.is_none() { continue }
         groups.push(Group { number: s.number, name: s.name.clone() ?? "", cells })
     }
-    let b = Bar { groups, shown, shows: d.settings.island }
+    let b = Bar { groups, shown, peek, shows: d.settings.island }
     let focus = if here { d.scene.focus } else { space_named(d, shown) }
+    // The light is where the keyboard is, whatever the pointer asks about.
+    if focus is .Some(id) { b.light = d.light_of(id) }
     // Pointing at an icon asks what it is.
     let named: Option<u64> = .None
     for g in b.groups { for c in g.cells { if c.window == peek { named = .Some(peek) } } }
     let about = if named.is_some() { named } else { focus }
     if about is .Some(id) {
-        if d.program_of(id) is .Some(p) {
-            b.app_name = p.name.clone()
-            b.light = match d.settings.look.light { .App => p.light, .Color(c) => 0xFF00_0000 | c }
-        }
-        b.title = tidy_title(win.title_of(id), b.app_name)
+        if d.program_of(id) is .Some(p) { b.app_name = p.name.clone() }
         b.window = id
     }
     b
@@ -515,6 +514,24 @@ fn turns(sign: str) -> bool {
         n += 1
     }
     n == 1
+}
+
+test "pointing at another window names it and leaves the light with the one in hand" {
+    let (settings, _) = loom.Settings.load("")
+    let d = Desk.new(move settings, .En)
+    d.world.set_monitors([loom.Monitor { id: 7, name: "A", bounds: loom.Rect.of(0, 0, 1920, 1080), work: loom.Rect.of(0, 44, 1920, 988), primary: true }])
+    for (id, name, light) in [(1u64, "Code", 0xFF11_2233u32), (2, "Edge", 0xFF44_5566)] {
+        assert d.world.open(loom.Opening { id, rect: loom.Rect.of(0, 0, 800, 600) })
+        d.programs.insert(id, Program { name: name.clone(), path: "", face: "", light })
+        d.known.insert(id, Known { id, program: id, trim: win.Trim {}, scale: 1.0, at: .None, before: loom.Rect {}, least: win.Point {} })
+    }
+    d.scene = d.world.scene()
+    let held = d.scene.focus ?? 0
+    let other = 3 - held
+    let rest = bar_of(d, 7, 0, [])
+    let pointing = bar_of(d, 7, other, [])
+    assert rest.window == held && pointing.window == other && pointing.app_name != rest.app_name
+    assert pointing.light == rest.light && rest.light == d.light_of(held)
 }
 
 test "a title is what the window is about" {
@@ -751,17 +768,19 @@ fn Running.entries(r: Running) -> Vec<Entry> needs { win.User } {
         if !r.desk.manages(id) { continue }
         let name: str = ""
         if r.desk.program_of(id) is .Some(p) { name = p.name.clone() }
-        out.push(Entry { hit: .Window(id), title: name.clone(), detail: tidy_title(win.title_of(id), name), icon: r.desk.icon_of(id) })
+        let tag: str = ""
+        for s in r.desk.world.spaces { for seat in r.desk.scene.seats { if seat.id == id && seat.space == s.number { tag = space_tag(s.number, s.name.clone() ?? "") } } }
+        out.push(Entry { hit: .Window(id), title: name.clone(), detail: tidy_title(win.title_of(id), name), tag, icon: r.desk.icon_of(id) })
     }
     for i in 0..r.start_menu.len() {
         let key = glass.name_key(r.start_menu[i].target)
-        out.push(Entry { hit: .Program(i), title: r.start_menu[i].name.clone(), detail: r.lang.say("Programa", "Program"), icon: if r.kit.has_picture(key) { key } else { 0 } })
+        out.push(Entry { hit: .Program(i), title: r.start_menu[i].name.clone(), detail: "", tag: r.lang.say("Programa", "Program"), icon: if r.kit.has_picture(key) { key } else { 0 } })
     }
     for c in loom.Command.every() {
         if c == .Search { continue }
         let chord: Option<loom.Chord> = .None
         for s in r.desk.settings.shortcuts { if s.command == c && chord.is_none() { chord = .Some(s.chord) } }
-        out.push(Entry { hit: .Do(c), title: r.lang.command(c), detail: r.lang.say("Acción", "Action"), also: r.lang.also(c), chord })
+        out.push(Entry { hit: .Do(c), title: r.lang.command(c), detail: "", tag: r.lang.say("Acción", "Action"), also: r.lang.also(c), chord })
     }
     out
 }

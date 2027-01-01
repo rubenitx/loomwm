@@ -424,17 +424,21 @@ fn Desk.arrange_far(mut d: Desk, mut k: Kit, move next: loom.Scene, followers: V
 
 fn Desk.marks_for(d: Desk, p: Plan, scene: loom.Scene, monitor: u64, bounds: loom.Rect, scale: f32) -> glass.View<u32> needs { win.Os } {
     let dropping = d.dropping_mark(p, bounds)
+    let tags: Vec<Tag> = []
+    for s in p.spots {
+        // The one in your hand goes without it.
+        if d.carried is .Some(c) { if c.moved && c.id == s.id { continue } }
+        if d.program_of(s.id) is .Some(x) { tags.push(Tag { id: s.id, icon: x.icon, name: x.name.clone() }) }
+    }
     let on: Option<u64> = if d.carrying() { .None } else if d.hover is .Some(h) { .Some(h) } else if d.world.focused_monitor() == .Some(monitor) { scene.focus } else { .None }
-    let name: str = ""
     let title: str = ""
     let light = glass.PLAIN_LIGHT
     if on is .Some(id) {
-        if d.program_of(id) is .Some(x) { name = x.name.clone() }
         light = d.light_of(id)
-        title = tidy_title(win.title_of(id), name)
+        title = tidy_title(win.title_of(id), if d.program_of(id) is .Some(x) { x.name.clone() } else { "" })
     }
     if d.carried is .Some(c) { light = d.light_of(c.id) }
-    overview_marks(p, bounds, scale, on, name, title, light, dropping, d.lang)
+    overview_marks(p, bounds, scale, tags, on, title, light, dropping, d.lang)
 }
 
 pub fn Desk.carrying(d: Desk) -> bool { if d.carried is .Some(c) { c.moved } else { false } }

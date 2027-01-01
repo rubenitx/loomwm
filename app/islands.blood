@@ -48,6 +48,8 @@ pub struct Bar {
     /// Open when the middle island has become the search, or the settings.
     pub search: Option<Search> = .None
     pub panel: Option<Panel> = .None
+    /// The window whose icon the pointer is on.
+    pub peek: u64 = 0
     /// Open when the island on the right has become the panel under the clock.
     pub status: Option<Status> = .None
     /// The volume and whether it is muted, for a moment after the wheel has changed it.
@@ -107,6 +109,10 @@ pub const ISLAND_TOP: f32 = 8.0
 const EDGE: f32 = 12.0
 const WIDE_CELL: f32 = 28.0
 const SMALL_CELL: f32 = 21.0
+/// The icon pointed at and those beside it, as in the Dock: from their base up, with a little bounce.
+const POINTED: f32 = 1.28
+const BESIDE: f32 = 1.1
+const SWELL: motion.Spring = motion.Spring { duration: 0.26, bounce: 0.38 }
 
 fn island(t: glass.Theme) -> glass.Look {
     glass.Look { top: t.body, bottom: t.body_low, radius: 18.0, rim: t.rim, depth: .Island, clip: true }
@@ -212,32 +218,41 @@ pub fn islands(b: Bar, scale: f32 = 1.0, signs: Signs = Signs {}) -> glass.View<
             v.enters(.Cut)
             let empty = !b.shows.clock && (!b.shows.battery || b.battery.is_none())
             if b.status is .Some(s) {
-                v.stack("status", glass.Frame { w: .Fixed(STATUS_W), h: .Fixed(status_height(b)) }, glass.Look { top: t.body, bottom: t.body_low, radius: 28.0, rim: t.rim, depth: .High, clip: true }) { v =>
+                v.stack("status", glass.Frame { w: .Fixed(STATUS_W), h: .Fixed(status_height(s)) }, glass.Look { top: t.body, bottom: t.body_low, radius: 28.0, rim: t.rim, depth: .High, clip: true }) { v =>
                     v.springs(motion.Spring { duration: 0.44, bounce: 0.14 })
                     v.stack("open", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(STATUS_W), h: .Fixed(STATUS_H), centred: true }, glass.Look {}) { v => status_view(mut v, s, b) }
                 }
                 return
             }
             if side < 230.0 || b.panel.is_some() || empty { return }
-            v.row("status", glass.Frame { h: .Fixed(ISLAND_H), pad: glass.Edges.xy(15.0, 0.0), gap: 10.0, align: .Center }, island(t)) { v =>
+            v.row("status", glass.Frame { h: .Fixed(ISLAND_H), pad: glass.Edges.all(4.0) }, island(t)) { v =>
                 v.enters(.Rise(-30.0), 0.10)
+                // All of it answers, up to its edge.
                 v.tap(.Status)
-                if b.loud is .Some((level, muted)) {
-                    v.glyph(if muted { .Mute } else { .Volume }, 17.0, t.ink)
-                    v.stack("loud", glass.Frame { w: .Fixed(74.0), h: .Fixed(4.0) }, glass.Look { top: t.raised_hot, radius: 2.0 }) { v =>
-                        v.springs_all(motion.Spring { duration: 0.16, bounce: 0.0 })
-                        v.block("level", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(std.num.max(level * 74.0, 4.0)), h: .Fixed(4.0) }, glass.Look { top: if muted { t.ink3 } else { b.light }, radius: 2.0 })
+                v.row("now", glass.Frame { h: .Fixed(28.0), pad: glass.Edges.xy(11.0, 0.0), gap: 10.0, align: .Center }, glass.Look { radius: 14.0 }) { v =>
+                    v.tap(.Status)
+                    v.hot(glass.Look { radius: 14.0, top: t.raised })
+                    if b.loud is .Some((level, muted)) { loudness(mut v, b, level, muted) }
+                    if b.shows.battery { if b.battery is .Some((percent, charging)) { battery(mut v, t, percent, charging) } }
+                    if b.shows.clock {
+                        v.text(b.date, glass.Face { size: 13.0, weight: 500 }, t.ink2)
+                        v.text(b.clock, glass.Face { size: 13.0, weight: 650 }, t.ink)
                     }
-                }
-                if b.shows.battery { if b.battery is .Some((percent, charging)) { battery(mut v, t, percent, charging) } }
-                if b.shows.clock {
-                    v.text(b.date, glass.Face { size: 13.0, weight: 500 }, t.ink2)
-                    v.text(b.clock, glass.Face { size: 13.0, weight: 650 }, t.ink)
                 }
             }
         }
     }
     v
+}
+
+/// The volume, while it changes.
+fn loudness(mut v: glass.View<Tap>, b: Bar, level: f32, muted: bool) {
+    let t = b.theme
+    v.glyph(if muted { .Mute } else { .Volume }, 17.0, t.ink)
+    v.stack("loud", glass.Frame { w: .Fixed(74.0), h: .Fixed(4.0) }, glass.Look { top: t.raised_hot, radius: 2.0 }) { v =>
+        v.springs_all(motion.Spring { duration: 0.16, bounce: 0.0 })
+        v.block("level", glass.Frame { at: .Some((0.0, 0.0)), w: .Fixed(std.num.max(level * 74.0, 4.0)), h: .Fixed(4.0) }, glass.Look { top: if muted { t.ink3 } else { b.light }, radius: 2.0 })
+    }
 }
 
 /// The window in hand: our mark, which opens the menu, and what you are working on.
@@ -329,16 +344,24 @@ fn spaces(mut v: glass.View<Tap>, b: Bar, scale: f32) needs { glass.Ruler } {
         let cell = if open { WIDE_CELL } else { SMALL_CELL }
         if g.before > 0 { more(mut v, "before ${g.number}", g.before, x + first - MORE, t) }
         if g.after > 0 { more(mut v, "after ${g.number}", g.after, x + first + g.cells.len().to_f32() * cell, t) }
+        let near = false
+        for c in g.cells { if c.window == b.peek { near = true } }
         for i in 0..g.cells.len() {
             let c = g.cells[i]
+            let pointed = c.window == b.peek
+            let grown: f32 = if pointed { POINTED } else if near { BESIDE } else { 1.0 }
             let left = x + first + i.to_f32() * cell
-            v.item(c.window, .Stack, glass.Frame { at: .Some((left, 4.0)), w: .Fixed(cell), h: .Fixed(28.0), align: .Center, justify: .Center }, glass.Look { radius: 8.0 }) { v =>
+            let side: f32 = if open { 19.0 } else { 15.0 }
+            let up = glass.Edges { bottom: side * (grown - 1.0), ..glass.Edges {} }
+            v.item(c.window, .Stack, glass.Frame { at: .Some((left, 4.0)), w: .Fixed(cell), h: .Fixed(28.0), pad: up, align: .Center, justify: .Center }, glass.Look { radius: 8.0 }) { v =>
                 v.enters(.Pop(0.5))
                 v.tap(.Window(c.window))
-                v.hot(glass.Look { radius: 8.0, scale: 1.1 })
-                let side: f32 = if open { 19.0 } else { 15.0 }
-                let fade: f32 = if c.calls || (open && c.seen) { 1.0 } else if open { 0.5 } else { 0.8 }
-                v.picture(c.icon, side, glass.Look { fade })
+                let fade: f32 = if pointed || c.calls || (open && c.seen) { 1.0 } else if open { 0.5 } else { 0.8 }
+                // The icon has its own spring: the cells glide as they did.
+                let glide = v.spring
+                v.springs_all(SWELL)
+                v.picture(c.icon, side, glass.Look { fade, scale: grown })
+                v.spring = glide
                 if c.calls {
                     v.stack("call", glass.Frame { at: .Some((cell - 10.0, 4.0)), w: .Fixed(7.0), h: .Fixed(7.0) }, glass.Look { top: CALL, radius: 3.5, glow: CALL }) { v =>
                         v.enters(.Pop(0.0))
@@ -450,6 +473,51 @@ test "C15 a long workspace name takes about fourteen letters on the island and e
     assert said("Correo") == "Correo"
     provide { glass.Ruler.Plain } {
         assert group_size(Group { number: 1, name: long, cells: [] }, true, 1.0) == group_size(Group { number: 1, name: "Contabilidad…", cells: [] }, true, 1.0)
+    }
+}
+
+test "the icon pointed at grows as in the Dock and its neighbours a little, and nothing else moves" {
+    let laid: fn(u64) -> glass.View<Tap> = { peek =>
+        let out = glass.View.new<Tap>()
+        provide { glass.Ruler.Plain } {
+            let a = many(1, 3, 0)
+            a.cells[1].seen = false
+            out = islands(Bar { groups: [a, many(2, 2, 9)], shown: 1, peek }).laid(1920.0, 84.0)
+        }
+        out
+    }
+    let (rest, pointed) = (laid(0), laid(1001))
+    assert rest.nodes.len() == pointed.nodes.len()
+    let sizes: Vec<f32> = []
+    let dim: Vec<f32> = []
+    for i in 0..pointed.nodes.len() {
+        let x = pointed.nodes[i]
+        let before = rest.nodes[i].area
+        if x.press is .Some(.Window(_)) { assert x.hot.is_none() && x.look.scale == 1.0 }
+        if !(x.kind is .Picture { .. }) {
+            assert x.area == before
+            continue
+        }
+        // It grows round its middle, which goes up as much as the base would go down: the line under it is never covered.
+        let base = x.area.y + x.area.h / 2.0 + x.area.h * x.look.scale / 2.0
+        assert (base - before.y - before.h).abs() < 0.01 && x.area.x == before.x
+        sizes.push(x.look.scale)
+        dim.push(x.look.fade)
+    }
+    // The three of the open group, then the two of another.
+    assert sizes == [1.1f32, 1.28, 1.1, 1.0, 1.0]
+    assert dim[1] == 1.0
+}
+
+test "the island with the time lights up under the pointer, and its letters stay as they are" {
+    provide { glass.Ruler.Plain } {
+        let found = false
+        for x in islands(Bar { groups: [], clock: "10:00" }).laid(1920.0, 84.0).nodes {
+            if !(x.press is .Some(.Status)) { continue }
+            let .Some(hot) = x.hot else { continue }
+            found = hot.top != 0 && hot.scale == 1.0 && x.area.h == 28.0
+        }
+        assert found
     }
 }
 

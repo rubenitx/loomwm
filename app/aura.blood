@@ -34,8 +34,7 @@ pub fn Aura.mark(mut a: Aura, mut k: Kit, id: u64, light: u32, at: loom.Rect, sc
     let goal: u64 = if how is .Off { 0 } else { id }
     if goal != a.on || light != a.light {
         if a.on != 0 && a.on != goal { edge(a.on, USUAL) }
-        // COLORREF: blue above, red below.
-        if goal != 0 { edge(goal, ((light & 0xFF) << 16) | (light & 0xFF00) | ((light >> 16) & 0xFF)) }
+        if goal != 0 { edge(goal, colour_of(light)) }
     }
     let spills = how is .Aura && goal != 0
     if spills && (goal != a.on || at != a.at || light != a.light || !a.lit) {
@@ -60,6 +59,10 @@ pub fn Aura.mark(mut a: Aura, mut k: Kit, id: u64, light: u32, at: loom.Rect, sc
     a.light = light
 }
 
+/// Puts the light on the edge again. Programs made with Electron put an edge of their own each time they
+/// are given the keyboard, and it takes the place of ours.
+pub fn Aura.insist(a: Aura) needs { win.Dwm } { if a.on != 0 { edge(a.on, colour_of(a.light)) } }
+
 /// Takes the glow away while its window is on the move.
 pub fn Aura.dim(mut a: Aura) needs { win.Os } {
     if !a.lit { return }
@@ -73,6 +76,13 @@ pub fn Aura.close(mut a: Aura) needs { win.Os, std.Unsafe } {
     a.ui.free()
     a.root.free()
     let _ = win.User.destroy_window(a.hwnd)
+}
+
+/// `COLORREF`: blue above, red below.
+fn colour_of(light: u32) -> u32 { ((light & 0xFF) << 16) | (light & 0xFF00) | ((light >> 16) & 0xFF) }
+
+test "a light is told to Windows with its red and blue the other way round" {
+    assert colour_of(0xFF88_FF6F) == 0x006F_FF88
 }
 
 fn edge(hwnd: u64, color: u32) needs { win.Dwm } { let _ = win.Dwm.set_attribute(hwnd, EDGE_COLOR, win.Word { value: color }, 4) }
